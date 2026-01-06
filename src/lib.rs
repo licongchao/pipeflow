@@ -15,7 +15,6 @@
 //!
 //! ```yaml
 //! # pipeline.yaml
-//! name: "api-to-db"
 //!
 //! sources:
 //!   - id: api_poller
@@ -27,7 +26,8 @@
 //! transforms:
 //!   - id: mapper
 //!     type: remap
-//!     input: api_poller
+//!     inputs:
+//!       - api_poller
 //!     config:
 //!       mappings:
 //!         price: "$.data.price"
@@ -35,7 +35,8 @@
 //! sinks:
 //!   - id: db_writer
 //!     type: database
-//!     input: mapper
+//!     inputs:
+//!       - mapper
 //!     config:
 //!       connection: "${DATABASE_URL}"
 //!       table: metrics
@@ -54,7 +55,7 @@
 #![deny(unsafe_code)]
 
 pub mod buffer;
-pub mod channel;
+
 pub mod config;
 pub mod engine;
 pub mod error;
@@ -69,8 +70,8 @@ pub use message::{DeadLetter, Message, MessageMeta};
 
 /// Prelude module for convenient imports
 pub mod prelude {
-    pub use crate::config::PipelineConfig;
-    pub use crate::engine::Pipeline;
+    pub use crate::config::Config;
+    pub use crate::engine::Engine;
     pub use crate::error::{Error, Result};
     pub use crate::message::{DeadLetter, Message, MessageMeta};
     pub use crate::sink::Sink;

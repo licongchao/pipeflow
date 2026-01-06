@@ -48,17 +48,44 @@ impl DiskBuffer for JsonlBuffer {
     }
 
     async fn pop(&self) -> Result<Option<Message>> {
-        // TODO: Implement proper pop with tracking
+        // TODO(core): Implement proper pop with tracking
+        //
+        // Implementation requirements:
+        // 1. Read the first unacknowledged message from the buffer file
+        // 2. Track which messages are "in-flight" (popped but not acked)
+        // 3. Return None if buffer is empty or all messages are in-flight
+        //
+        // Design considerations:
+        // - Need separate tracking file or in-memory state for in-flight messages
+        // - Must handle process restart: re-deliver in-flight messages
+        // - Consider using a write-ahead log pattern
+        //
+        // Current behavior: Always returns None (buffer is effectively disabled)
         Ok(None)
     }
 
     async fn ack(&self, _id: Uuid) -> Result<()> {
-        // TODO: Implement ack tracking
+        // TODO(core): Implement ack tracking
+        //
+        // Implementation requirements:
+        // 1. Mark the message with given ID as successfully delivered
+        // 2. Eventually compact the buffer file to remove acked messages
+        //
+        // Design considerations:
+        // - Could use a separate .ack file or embed status in main file
+        // - Compaction should be triggered periodically, not on every ack
+        // - Must be crash-safe: don't lose ack state on restart
+        //
+        // Current behavior: No-op (messages are never removed from buffer)
         Ok(())
     }
 
     async fn pending_count(&self) -> usize {
-        // TODO: Implement count
+        // TODO(core): Implement count
+        //
+        // Should return: total messages in file - acked messages
+        //
+        // Current behavior: Always returns 0
         0
     }
 }

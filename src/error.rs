@@ -9,10 +9,6 @@ pub enum Error {
     #[error("Configuration error: {0}")]
     Config(String),
 
-    /// Channel error (send/receive failures)
-    #[error("Channel error: {0}")]
-    Channel(String),
-
     /// Transform processing error
     #[error("Transform error: {0}")]
     Transform(String),
@@ -42,21 +38,15 @@ pub enum Error {
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
 
-    /// Database error
-    #[cfg(feature = "database")]
-    #[error("Database error: {0}")]
-    Database(#[from] sqlx::Error),
+    /// WalkDir error
+    #[error("WalkDir error: {0}")]
+    WalkDir(#[from] walkdir::Error),
 }
 
 impl Error {
     /// Create a configuration error
     pub fn config(msg: impl Into<String>) -> Self {
         Self::Config(msg.into())
-    }
-
-    /// Create a channel error
-    pub fn channel(msg: impl Into<String>) -> Self {
-        Self::Channel(msg.into())
     }
 
     /// Create a transform error
@@ -77,3 +67,61 @@ impl Error {
 
 /// Result type alias for pipeline operations
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_error_config() {
+        let err = Error::config("invalid config");
+        assert!(matches!(err, Error::Config(_)));
+        assert!(err.to_string().contains("Configuration error"));
+        assert!(err.to_string().contains("invalid config"));
+    }
+
+    #[test]
+    fn test_error_transform() {
+        let err = Error::transform("transform failed");
+        assert!(matches!(err, Error::Transform(_)));
+        assert!(err.to_string().contains("Transform error"));
+    }
+
+    #[test]
+    fn test_error_source() {
+        let err = Error::source("source error");
+        assert!(matches!(err, Error::Source(_)));
+        assert!(err.to_string().contains("Source error"));
+    }
+
+    #[test]
+    fn test_error_sink() {
+        let err = Error::sink("sink error");
+        assert!(matches!(err, Error::Sink(_)));
+        assert!(err.to_string().contains("Sink error"));
+    }
+
+    #[test]
+    fn test_error_from_io() {
+        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file not found");
+        let err: Error = io_err.into();
+        assert!(matches!(err, Error::Io(_)));
+        assert!(err.to_string().contains("IO error"));
+    }
+
+    #[test]
+    fn test_error_from_json() {
+        let invalid_json = "{ invalid }";
+        let json_err = serde_json::from_str::<serde_json::Value>(invalid_json).unwrap_err();
+        let err: Error = json_err.into();
+        assert!(matches!(err, Error::Json(_)));
+    }
+
+    #[test]
+    fn test_error_from_yaml() {
+        let invalid_yaml = "invalid: [yaml: content";
+        let yaml_err = serde_yaml::from_str::<serde_yaml::Value>(invalid_yaml).unwrap_err();
+        let err: Error = yaml_err.into();
+        assert!(matches!(err, Error::Yaml(_)));
+    }
+}

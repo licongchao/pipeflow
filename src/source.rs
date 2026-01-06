@@ -3,9 +3,9 @@
 use async_trait::async_trait;
 use tokio::sync::broadcast;
 
-use crate::channel::Sender;
 use crate::error::Result;
 use crate::message::Message;
+use tokio::sync::mpsc::Sender;
 
 pub mod http_client;
 pub mod internal;

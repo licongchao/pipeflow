@@ -1,0 +1,80 @@
+# HTTP Pipeline Example
+# Demonstrates both HTTP client (polling) and server (webhook) sources.
+#
+# Run: pipeflow run examples/http-pipeline.yaml
+#
+# Test webhook:
+#   curl -X POST http://localhost:8080/webhook \
+#     -H "Content-Type: application/json" \
+#     -d '{"event": "push", "repo": "pipeflow"}'
+#
+# Environment variables:
+#   API_TOKEN - Bearer token for HTTP client (optional)
+
+global:
+  buffer:
+    size: 1024
+    strategy: block
+
+pipeline:
+  sources:
+    # HTTP client: poll external API
+    - id: api_poller
+      type: http_client
+      config:
+        url: "https://api.example.com/v1/data"
+        method: GET
+        interval_secs: 60
+        timeout_secs: 30
+        headers:
+          Accept: "application/json"
+          Authorization: "Bearer ${API_TOKEN}"
+
+    # HTTP server: receive webhooks
+    - id: webhook
+      type: http_server
+      config:
+        address: "0.0.0.0:8080"
+        path: "/webhook"
+
+  transforms:
+    # Process API responses
+    - id: api_mapper
+      type: remap
+      inputs:
+        - api_poller
+      config:
+        mappings:
+          timestamp: "$.data.timestamp"
+          value: "$.data.value"
+          source: "'api'"
+
+    # Enrich webhook events
+    - id: webhook_enricher
+      type: remap
+      inputs:
+        - webhook
+      config:
+        mappings:
+          event_type: "$.event"
+          payload: "$"
+          received_at: "$.__meta.timestamp"
+          source: "'webhook'"
+
+  sinks:
+    # API data to file
+    - id: api_output
+      type: file
+      inputs:
+        - api_mapper
+      config:
+        path: "./output/api_data.jsonl"
+        format: jsonl
+
+    # Webhook events to console
+    - id: webhook_output
+      type: console
+      inputs:
+        - webhook_enricher
+      config:
+        format: pretty

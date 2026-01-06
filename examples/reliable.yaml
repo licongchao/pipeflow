@@ -1,0 +1,76 @@
+# Reliable Delivery Pipeline Example
+# Demonstrates fault-tolerant processing with DLQ and disk buffering.
+#
+# Run: pipeflow run examples/reliable.yaml
+#
+# Test:
+#   curl -X POST http://localhost:8080/orders \
+#     -H "Content-Type: application/json" \
+#     -H "X-Idempotency-Key: order-001" \
+#     -d '{"order_id": "123", "amount": 99.99, "customer_id": "c456"}'
+#
+# Key features:
+#   - Dead Letter Queue (DLQ) for failed messages
+#   - Disk buffering for durability
+#   - Backpressure handling
+
+global:
+  buffer:
+    size: 2048
+    strategy: block
+
+pipeline:
+  sources:
+    - id: orders
+      type: http_server
+      config:
+        address: "0.0.0.0:8080"
+        path: "/orders"
+        required_headers:
+          - "X-Idempotency-Key"
+
+  transforms:
+    # Validate required fields (invalid → DLQ)
+    - id: validator
+      type: filter
+      inputs:
+        - orders
+      config:
+        condition: '$.order_id != null && $.amount > 0'
+        on_reject: dlq
+
+    # Enrich with metadata
+    - id: enricher
+      type: remap
+      inputs:
+        - validator
+      config:
+        mappings:
+          order_id: "$.order_id"
+          customer_id: "$.customer_id"
+          amount: "$.amount"
+          processed_at: "$.__meta.timestamp"
+
+  sinks:
+    # Primary output with disk buffer
+    - id: primary
+      type: file
+      inputs:
+        - enricher
+      buffer:
+        strategy: disk
+        disk:
+          path: "./buffer"
+          max_size_mb: 100
+      config:
+        path: "./output/orders.jsonl"
+        format: jsonl
+        sync: true
+
+    # Console monitor
+    - id: monitor
+      type: console
+      inputs:
+        - enricher
+      config:
+        format: compact

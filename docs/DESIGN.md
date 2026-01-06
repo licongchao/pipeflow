@@ -16,16 +16,14 @@ Source → Transform → Sink
 | Data Format | `Message { meta, payload }` | Generic metadata + JSON payload |
 | Remap DSL | JSONPath-like | Simple field mapping, e.g., `$.data.price` |
 | Window State | Non-persistent | Restart clears windows, acceptable trade-off |
-| Backpressure | Bounded buffer, configurable | Block / DropOldest strategies |
-| Disk Buffer | JSONL files | Simple, human-readable, sequential scan on recovery |
-| Error Handling | Dead Letter Queue | All errors written to `dead_letters.jsonl` |
+| Error Handling | Dead Letter Queue | All errors routed to `internal::dlq` source |
+| Config | YAML + DAG validation | Declarative, cycle detection at load time |
 
 ## Core Data Model
 
 ### Message
 
 ```rust
-/// Message flowing through the pipeline
 pub struct Message {
     pub meta: MessageMeta,
     pub payload: serde_json::Value,
@@ -44,7 +42,6 @@ pub struct MessageMeta {
 ### DeadLetter
 
 ```rust
-/// Error message written to DLQ
 pub struct DeadLetter {
     pub original: Message,
     pub error: String,
@@ -59,16 +56,69 @@ pub struct DeadLetter {
 
 ### Sources
 
-| Type          | Description                              | Key Config            |
-| ------------- | ---------------------------------------- | --------------------- |
-| `internal`    | Receives from sinks, enables event chain | name, max_chain_depth |
-| `http_client` | HTTP polling                             | url, interval, header |
-| `http_server` | HTTP push/webhook                        | bind, path, auth      |
-| `database`    | Database polling/CDC                     | connection, query     |
-| `file`        | File watching                            | path, mode            |
-| `websocket`   | WebSocket streaming                      | url, subscribe_msg    |
+| Type          | Description                  | Key Config            |
+| ------------- | ---------------------------- | --------------------- |
+| `internal`    | Built-in internal sources    | (see below)           |
+| `http_client` | HTTP polling                 | url, interval, header |
+| `http_server` | HTTP push/webhook            | bind, path, auth      |
+| `database`    | Database polling/CDC         | connection, query     |
+| `file`        | File watching                | path, mode            |
+| `websocket`   | WebSocket streaming          | url, subscribe_msg    |
 
-**Built-in**: `internal::dead_letter` - Default DLQ source
+#### Internal Sources
+
+Internal sources have fixed IDs that map to specific system channels:
+
+| Source ID          | Data Structure | Description                        |
+| ------------------ | -------------- | ---------------------------------- |
+| `internal::dlq`    | `DeadLetter`   | Receives failed messages from DLQ  |
+| `internal::event`  | `Event`        | Receives internal system events    |
+| `internal::alert`  | `Alert`        | Receives alert notifications       |
+
+**Event Structure**:
+
+```rust
+pub struct Event {
+    pub name: String,                        // Event name/type
+    pub payload: serde_json::Value,          // Event data
+    pub labels: HashMap<String, String>,     // Key-value tags
+    pub timestamp: i64,                      // Timestamp (ms)
+}
+```
+
+**Alert Structure**:
+
+```rust
+pub struct Alert {
+    pub name: String,
+    pub severity: AlertSeverity,             // Info | Warning | Error | Critical
+    pub message: String,
+    pub labels: HashMap<String, String>,
+    pub timestamp: i64,
+}
+
+pub enum AlertSeverity {
+    Info,
+    Warning,
+    Error,
+    Critical,
+}
+```
+
+**Configuration Example**:
+
+```yaml
+pipeline:
+  sources:
+    - id: internal::dlq    # Must use built-in ID
+      type: internal
+
+    - id: internal::event
+      type: internal
+
+    - id: internal::alert
+      type: internal
+```
 
 ### Transforms
 
@@ -89,42 +139,80 @@ pub struct DeadLetter {
 
 ### Sinks
 
-| Type              | Description              | Disk Buffer |
-| ----------------- | ------------------------ | ----------- |
-| `internal`        | Send to internal source  | No          |
-| `blackhole`       | Discard                  | No          |
-| `console`         | Print to stdout          | No          |
-| `file`            | Write to file            | No          |
-| `database`        | Database insert          | Yes         |
-| `redis`           | Redis operations         | Yes         |
-| `notify`          | Email/Telegram/Webhook   | Yes         |
-| `http_api`        | HTTP API calls           | Yes         |
-| `internal_action` | Internal function calls  | No          |
+| Type              | Description              |
+| ----------------- | ------------------------ |
+| `internal`        | Send to internal source  |
+| `blackhole`       | Discard (default DLQ)    |
+| `console`         | Print to stdout          |
+| `file`            | Write to file            |
+| `database`        | Database insert          |
+| `redis`           | Redis operations         |
+| `notify`          | Email/Telegram/Webhook   |
+| `http_api`        | HTTP API calls           |
 
-## Key Mechanisms
+## Buffer
 
-### Backpressure
+Buffer is a unified mechanism that handles:
+
+- **Memory buffering**: Bounded channel between nodes
+- **Backpressure**: Flow control when downstream is slow
+- **Disk persistence**: Optional WAL for reliable delivery
+
+### Configuration Hierarchy
+
+Buffers can be configured at two levels:
+
+1. **Global level** (`global.buffer`): Default for all nodes
+2. **Node level** (`buffer`): Override per source/transform/sink
 
 ```yaml
-channel:
-  capacity: 1024
-  strategy: block  # block | drop_oldest
+global:
+  buffer:
+    size: 1024              # Channel capacity (default: 1024)
+    strategy: block         # block | drop | disk
+
+pipeline:
+  sources:
+    - id: high_volume_source
+      type: http_server
+      buffer:               # Override global settings
+        size: 4096
+        strategy: drop      # Drop oldest when full
+
+  transforms:
+    - id: slow_processor
+      type: aggregate
+      inputs: [high_volume_source]
+      buffer:
+        size: 2048
+
+  sinks:
+    - id: critical_db
+      type: database
+      inputs: [slow_processor]
+      buffer:
+        strategy: disk      # Enable disk buffer for reliability
 ```
 
-- **Block**: Upstream blocks until downstream consumes
-- **DropOldest**: Drops oldest messages when buffer is full
+### Buffer Strategies
 
-### Disk Buffer
+| Strategy | Behavior | Use Case |
+|----------|----------|----------|
+| `block`  | Sender blocks until space available | Default, preserves all messages |
+| `drop`   | Drop oldest messages when full | High-throughput, lossy acceptable |
+| `disk`   | Persist to disk before sending | Reliable delivery required |
+
+### Disk Buffer (WAL)
+
+When `strategy: disk` is enabled:
 
 ```yaml
-sink:
-  id: db_writer
-  type: database
-  buffer:
-    type: disk
-    path: "/var/lib/pipeflow/buffer"
-    max_size_mb: 1024
-    flush_interval_secs: 5
+buffer:
+  strategy: disk
+  disk:
+    path: "./buffer"              # Buffer directory
+    max_size_mb: 1024             # Max disk usage
+    flush_interval_secs: 5        # Flush interval
 ```
 
 **Implementation**:
@@ -133,7 +221,9 @@ sink:
 - Write-ahead: Persist before sending
 - Recovery: Sequential scan on restart
 
-### Dead Letter Queue (DLQ)
+## Dead Letter Queue (DLQ)
+
+All processing errors are automatically routed to the DLQ:
 
 ```text
 ┌─────────┐     ┌───────────┐     ┌──────┐
@@ -149,26 +239,32 @@ sink:
                      │
                      ▼
             ┌─────────────────┐
-            │  file sink      │  (default: dead_letters.jsonl)
+            │  blackhole/file │  (configurable)
             └─────────────────┘
 ```
 
-Default configuration:
+The `internal::dlq` source can be connected to any sink for custom handling:
 
 ```yaml
-dead_letter:
-  enabled: true
-  default_sink:
-    type: file
-    path: "./dead_letters.jsonl"
-    rotate:
-      max_size_mb: 100
-      max_files: 5
+pipeline:
+  sources:
+    - id: internal::dlq
+      type: internal
+
+  sinks:
+    - id: dlq_file
+      type: file
+      inputs: [internal::dlq]
+      config:
+        path: "./dead_letters.jsonl"
+        rotate:
+          max_size_mb: 100
+          max_files: 5
 ```
 
 ### Cycle Prevention
 
-Internal sources track `chain_depth` to prevent infinite loops:
+Internal routing tracks `chain_depth` to prevent infinite loops:
 
 ```rust
 if message.meta.chain_depth >= config.max_chain_depth {
@@ -176,108 +272,6 @@ if message.meta.chain_depth >= config.max_chain_depth {
     continue;
 }
 message.meta.chain_depth += 1;
-```
-
-## Configuration Schema
-
-```yaml
-name: "my-pipeline"
-version: "1.0"
-
-channel:
-  capacity: 1024
-  strategy: block
-
-dead_letter:
-  enabled: true
-  default_sink:
-    type: file
-    path: "./dead_letters.jsonl"
-
-sources:
-  - id: api_poller
-    type: http_client
-    config:
-      url: "https://api.example.com/data"
-      method: GET
-      interval_secs: 60
-      headers:
-        Authorization: "Bearer ${API_KEY}"
-
-transforms:
-  - id: mapper
-    type: remap
-    input: api_poller
-    config:
-      mappings:
-        price: "$.data.price"
-        symbol: "$.data.symbol"
-
-  - id: filter_high
-    type: filter
-    input: mapper
-    config:
-      condition:
-        greater_than: { field: "price", value: 1000 }
-
-sinks:
-  - id: db_writer
-    type: database
-    input: mapper
-    buffer:
-      type: disk
-      path: "/var/lib/pipeflow/db_buffer"
-    config:
-      connection: "${DATABASE_URL}"
-      table: metrics
-
-  - id: alerter
-    type: notify
-    input: filter_high
-    config:
-      telegram:
-        bot_token: "${TG_TOKEN}"
-        chat_id: "${TG_CHAT}"
-```
-
-## Module Structure
-
-```text
-src/
-├── lib.rs                      # Public API
-├── message.rs                  # Message, MessageMeta, DeadLetter
-├── config.rs                   # YAML configuration parsing
-├── engine.rs                   # DAG builder and executor
-├── channel.rs                  # Backpressure channel
-├── buffer.rs                   # JSONL disk buffer
-├── error.rs                    # Error types (thiserror)
-│
-├── source.rs                   # Source trait
-├── source/
-│   ├── internal.rs             # Internal source (includes DLQ)
-│   ├── http_client.rs
-│   ├── http_server.rs
-│   ├── database.rs
-│   ├── file.rs
-│   └── websocket.rs
-│
-├── transform.rs                # Transform trait
-├── transform/
-│   ├── remap.rs
-│   ├── filter.rs
-│   └── aggregate.rs
-│
-├── sink.rs                     # Sink trait
-└── sink/
-    ├── internal.rs
-    ├── blackhole.rs
-    ├── console.rs
-    ├── file.rs
-    ├── database.rs
-    ├── redis.rs
-    ├── notify.rs
-    ├── http_api.rs
-    └── internal_action.rs
 ```
 
 ## Core Traits
@@ -314,73 +308,3 @@ pub trait DiskBuffer: Send + Sync {
     async fn pending_count(&self) -> usize;
 }
 ```
-
-## Dependencies
-
-| Purpose       | Crate               |
-| ------------- | ------------------- |
-| Async Runtime | `tokio`             |
-| Channel       | `tokio::sync::mpsc` |
-| JSON          | `serde_json`        |
-| YAML          | `serde_yaml`        |
-| HTTP Client   | `reqwest`           |
-| HTTP Server   | `axum`              |
-| WebSocket     | `tokio-tungstenite` |
-| Database      | `sqlx`              |
-| Redis         | `redis` (async)     |
-| Tracing       | `tracing`           |
-| Error         | `thiserror`         |
-| UUID          | `uuid` (v7)         |
-| Cron          | `cron`              |
-
-## Implementation Phases
-
-### Phase 1: Core Framework
-
-1. Message data model
-2. Core traits: Source, Transform, Sink
-3. Channel with backpressure
-4. Pipeline Engine (DAG builder/executor)
-5. YAML configuration parsing
-6. JSONL disk buffer
-7. DLQ mechanism
-
-### Phase 2: Basic Nodes
-
-- Sources: `http_client`, `internal`
-- Transforms: `remap`, `filter`
-- Sinks: `console`, `file`, `internal`
-
-### Phase 3: Complete Nodes
-
-- Sources: `websocket`, `http_server`, `database`
-- Transforms: `aggregate`
-- Sinks: `database`, `redis`, `notify`, `http_api`
-
-## Comparison with Vector
-
-| Feature        | Vector              | pipeflow           |
-| -------------- | ------------------- | ------------------ |
-| Sources        | 100+                | ~10                |
-| Transforms     | 30+                 | 3                  |
-| Sinks          | 80+                 | ~10                |
-| Transform DSL  | VRL (full language) | JSONPath (simple)  |
-| Schema Support | Avro, JSON Schema   | JSON only          |
-| Built-in DLQ   | No                  | **Yes**            |
-| Hot Reload     | Yes                 | No                 |
-| Binary Size    | ~50MB               | ~10MB              |
-| Learning Curve | Steep               | Easy               |
-
-### When to Use pipeflow
-
-- Simple HTTP API data collection
-- Lightweight alerting pipelines
-- Resource-constrained environments
-- Quick prototyping
-- When you need built-in DLQ
-
-### When to Use Vector
-
-- Large-scale log aggregation (Kafka, ES)
-- Complex data transformations (VRL)
-- Enterprise observability pipelines

@@ -1,0 +1,22 @@
+# Basic Pipeline Example
+# The simplest pipeline - generates messages and prints to console.
+#
+# Run: pipeflow run examples/basic.yaml
+
+global:
+  buffer:
+    size: 1024
+    strategy: block
+
+pipeline:
+  sources:
+    - id: internal::event
+      type: internal
+
+  sinks:
+    - id: stdout
+      type: console
+      inputs:
+        - internal::event
+      config:
+        format: pretty  # pretty | compact | raw

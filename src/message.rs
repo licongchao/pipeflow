@@ -124,12 +124,108 @@ impl DeadLetter {
     }
 
     /// Create a dead letter for chain depth exceeded
-    pub fn chain_depth_exceeded(original: Message, node_id: impl Into<String>) -> Self {
+    pub fn chain_depth_exceeded(
+        original: Message,
+        node_id: impl Into<String>,
+        node_type: NodeType,
+    ) -> Self {
+        let depth = original.meta.chain_depth;
         Self::new(
             original,
-            "Maximum chain depth exceeded",
+            format!("Maximum chain depth exceeded (depth: {})", depth),
             node_id,
-            NodeType::Source,
+            node_type,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_message_new() {
+        let msg = Message::new("test_source", serde_json::json!({"key": "value"}));
+
+        assert_eq!(msg.meta.source_node, "test_source");
+        assert_eq!(msg.meta.chain_depth, 0);
+        assert!(msg.meta.correlation_id.is_none());
+        assert_eq!(msg.payload["key"], "value");
+    }
+
+    #[test]
+    fn test_message_derive() {
+        let original = Message::new("src1", serde_json::json!({"data": 1}));
+        let original_id = original.meta.id;
+
+        let derived = original.derive("src2", serde_json::json!({"data": 2}));
+
+        assert_eq!(derived.meta.source_node, "src2");
+        assert_eq!(derived.meta.chain_depth, 1);
+        assert_eq!(derived.meta.correlation_id, Some(original_id));
+        assert_eq!(derived.payload["data"], 2);
+    }
+
+    #[test]
+    fn test_message_derive_chain_depth_increments() {
+        let m1 = Message::new("src1", serde_json::json!({}));
+        let m2 = m1.derive("src2", serde_json::json!({}));
+        let m3 = m2.derive("src3", serde_json::json!({}));
+
+        assert_eq!(m1.meta.chain_depth, 0);
+        assert_eq!(m2.meta.chain_depth, 1);
+        assert_eq!(m3.meta.chain_depth, 2);
+    }
+
+    #[test]
+    fn test_message_meta_with_tag() {
+        let meta = MessageMeta::new("source")
+            .with_tag("env", "prod")
+            .with_tag("region", "us-east");
+
+        assert_eq!(meta.tags.get("env"), Some(&"prod".to_string()));
+        assert_eq!(meta.tags.get("region"), Some(&"us-east".to_string()));
+    }
+
+    #[test]
+    fn test_dead_letter_new() {
+        let msg = Message::new("src", serde_json::json!({}));
+        let dl = DeadLetter::new(msg, "test error", "node1", NodeType::Transform);
+
+        assert_eq!(dl.error, "test error");
+        assert_eq!(dl.node_id, "node1");
+        assert_eq!(dl.node_type, NodeType::Transform);
+        assert_eq!(dl.retry_count, 0);
+    }
+
+    #[test]
+    fn test_dead_letter_chain_depth_exceeded() {
+        let mut msg = Message::new("src", serde_json::json!({}));
+        msg.meta.chain_depth = 10;
+
+        let dl = DeadLetter::chain_depth_exceeded(msg, "sink1", NodeType::Sink);
+
+        assert!(dl.error.contains("Maximum chain depth exceeded"));
+        assert!(dl.error.contains("depth: 10"));
+        assert_eq!(dl.node_type, NodeType::Sink);
+    }
+
+    #[test]
+    fn test_node_type_serde() {
+        let json = serde_json::to_string(&NodeType::Source).unwrap();
+        assert_eq!(json, "\"source\"");
+
+        let nt: NodeType = serde_json::from_str("\"transform\"").unwrap();
+        assert_eq!(nt, NodeType::Transform);
+    }
+
+    #[test]
+    fn test_message_serialization() {
+        let msg = Message::new("test", serde_json::json!({"x": 123}));
+        let json = serde_json::to_string(&msg).unwrap();
+        let deserialized: Message = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(deserialized.meta.source_node, "test");
+        assert_eq!(deserialized.payload["x"], 123);
     }
 }
