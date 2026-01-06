@@ -2,9 +2,10 @@
 
 ## Overview
 
-pipeflow is a lightweight, configuration-driven data pipeline framework for Rust. It follows the classic ETL pattern with a DAG (Directed Acyclic Graph) execution model.
+pipeflow is a lightweight, configuration-driven data pipeline framework for Rust.
+It follows the classic ETL pattern with a DAG (Directed Acyclic Graph) execution model.
 
-```
+```text
 Source → Transform → Sink
 ```
 
@@ -58,45 +59,47 @@ pub struct DeadLetter {
 
 ### Sources
 
-| Type | Description | Key Config |
-|------|-------------|------------|
-| `internal` | Receives from sinks, enables event chains | name, max_chain_depth |
-| `http_client` | HTTP polling | url, interval, headers |
-| `http_server` | HTTP push/webhook | bind, path, auth |
-| `database` | Database polling/CDC | connection, query, interval |
-| `file` | File watching | path, mode (tail/read) |
-| `websocket` | WebSocket streaming | url, subscribe_msg |
+| Type          | Description                              | Key Config            |
+| ------------- | ---------------------------------------- | --------------------- |
+| `internal`    | Receives from sinks, enables event chain | name, max_chain_depth |
+| `http_client` | HTTP polling                             | url, interval, header |
+| `http_server` | HTTP push/webhook                        | bind, path, auth      |
+| `database`    | Database polling/CDC                     | connection, query     |
+| `file`        | File watching                            | path, mode            |
+| `websocket`   | WebSocket streaming                      | url, subscribe_msg    |
 
 **Built-in**: `internal::dead_letter` - Default DLQ source
 
 ### Transforms
 
-| Type | Description | I/O Ratio |
-|------|-------------|-----------|
-| `remap` | Field mapping | 1:1 |
-| `filter` | Conditional filtering | 1:0/1 |
-| `aggregate` | Window-based aggregation | n:m |
+| Type        | Description               | I/O Ratio |
+| ----------- | ------------------------- | --------- |
+| `remap`     | Field mapping             | 1:1       |
+| `filter`    | Conditional filtering     | 1:0/1     |
+| `aggregate` | Window-based aggregation  | n:m       |
 
 **Aggregate Window Types**:
+
 - `count`: Fixed count window
 - `time`: Fixed time window (tumbling)
 
 **Aggregate Strategies**:
+
 - none, distinct, max, min, avg, sum, random, first, last, count
 
 ### Sinks
 
-| Type | Description | Disk Buffer |
-|------|-------------|-------------|
-| `internal` | Send to internal source | No |
-| `blackhole` | Discard | No |
-| `console` | Print to stdout | No |
-| `file` | Write to file | No |
-| `database` | Database insert | Yes |
-| `redis` | Redis operations | Yes |
-| `notify` | Email/Telegram/Webhook | Yes |
-| `http_api` | HTTP API calls | Yes |
-| `internal_action` | Internal function calls | No |
+| Type              | Description              | Disk Buffer |
+| ----------------- | ------------------------ | ----------- |
+| `internal`        | Send to internal source  | No          |
+| `blackhole`       | Discard                  | No          |
+| `console`         | Print to stdout          | No          |
+| `file`            | Write to file            | No          |
+| `database`        | Database insert          | Yes         |
+| `redis`           | Redis operations         | Yes         |
+| `notify`          | Email/Telegram/Webhook   | Yes         |
+| `http_api`        | HTTP API calls           | Yes         |
+| `internal_action` | Internal function calls  | No          |
 
 ## Key Mechanisms
 
@@ -125,13 +128,14 @@ sink:
 ```
 
 **Implementation**:
+
 - JSONL file format (one JSON per line)
 - Write-ahead: Persist before sending
 - Recovery: Sequential scan on restart
 
 ### Dead Letter Queue (DLQ)
 
-```
+```text
 ┌─────────┐     ┌───────────┐     ┌──────┐
 │ Source  │────▶│ Transform │────▶│ Sink │
 └────┬────┘     └─────┬─────┘     └───┬──┘
@@ -150,6 +154,7 @@ sink:
 ```
 
 Default configuration:
+
 ```yaml
 dead_letter:
   enabled: true
@@ -237,7 +242,7 @@ sinks:
 
 ## Module Structure
 
-```
+```text
 src/
 ├── lib.rs                      # Public API
 ├── message.rs                  # Message, MessageMeta, DeadLetter
@@ -312,25 +317,26 @@ pub trait DiskBuffer: Send + Sync {
 
 ## Dependencies
 
-| Purpose | Crate |
-|---------|-------|
-| Async Runtime | `tokio` |
-| Channel | `tokio::sync::mpsc` |
-| JSON | `serde_json` |
-| YAML | `serde_yaml` |
-| HTTP Client | `reqwest` |
-| HTTP Server | `axum` |
-| WebSocket | `tokio-tungstenite` |
-| Database | `sqlx` |
-| Redis | `redis` (async) |
-| Tracing | `tracing` |
-| Error | `thiserror` |
-| UUID | `uuid` (v7) |
-| Cron | `cron` |
+| Purpose       | Crate               |
+| ------------- | ------------------- |
+| Async Runtime | `tokio`             |
+| Channel       | `tokio::sync::mpsc` |
+| JSON          | `serde_json`        |
+| YAML          | `serde_yaml`        |
+| HTTP Client   | `reqwest`           |
+| HTTP Server   | `axum`              |
+| WebSocket     | `tokio-tungstenite` |
+| Database      | `sqlx`              |
+| Redis         | `redis` (async)     |
+| Tracing       | `tracing`           |
+| Error         | `thiserror`         |
+| UUID          | `uuid` (v7)         |
+| Cron          | `cron`              |
 
 ## Implementation Phases
 
 ### Phase 1: Core Framework
+
 1. Message data model
 2. Core traits: Source, Transform, Sink
 3. Channel with backpressure
@@ -340,28 +346,30 @@ pub trait DiskBuffer: Send + Sync {
 7. DLQ mechanism
 
 ### Phase 2: Basic Nodes
+
 - Sources: `http_client`, `internal`
 - Transforms: `remap`, `filter`
 - Sinks: `console`, `file`, `internal`
 
 ### Phase 3: Complete Nodes
+
 - Sources: `websocket`, `http_server`, `database`
 - Transforms: `aggregate`
 - Sinks: `database`, `redis`, `notify`, `http_api`
 
 ## Comparison with Vector
 
-| Feature | Vector | pipeflow |
-|---------|--------|----------|
-| Sources | 100+ | ~10 |
-| Transforms | 30+ | 3 |
-| Sinks | 80+ | ~10 |
-| Transform DSL | VRL (full language) | JSONPath (simple) |
-| Schema Support | Avro, JSON Schema | JSON only |
-| Built-in DLQ | No | **Yes** |
-| Hot Reload | Yes | No |
-| Binary Size | ~50MB | ~10MB |
-| Learning Curve | Steep | Easy |
+| Feature        | Vector              | pipeflow           |
+| -------------- | ------------------- | ------------------ |
+| Sources        | 100+                | ~10                |
+| Transforms     | 30+                 | 3                  |
+| Sinks          | 80+                 | ~10                |
+| Transform DSL  | VRL (full language) | JSONPath (simple)  |
+| Schema Support | Avro, JSON Schema   | JSON only          |
+| Built-in DLQ   | No                  | **Yes**            |
+| Hot Reload     | Yes                 | No                 |
+| Binary Size    | ~50MB               | ~10MB              |
+| Learning Curve | Steep               | Easy               |
 
 ### When to Use pipeflow
 
