@@ -2,7 +2,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// Shared message wrapper for efficient passing through broadcast channels.
+/// Using Arc avoids cloning the entire Message (which may contain large payloads)
+/// when broadcasting to multiple subscribers.
+pub type SharedMessage = Arc<Message>;
 
 /// Message flowing through the pipeline
 #[derive(Debug, Clone, Serialize, Deserialize)]

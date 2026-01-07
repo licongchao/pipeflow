@@ -12,11 +12,13 @@ Source → Transform → Sink
 
 ## Features
 
-- **YAML Configuration**: Declarative pipeline definition with DAG validation
-- **Flexible Buffering**: Per-node buffer configuration with backpressure control
-- **Dead Letter Queue**: Automatic error routing to `internal::dlq` source
-- **Internal Sources**: Built-in `dlq`, `event`, and `alert` sources for system integration
-- **Chain Depth Protection**: Prevents infinite loops in internal routing
+- **YAML Configuration**: Declarative pipeline definition with DAG validation (duplicate IDs, missing inputs, cycles)
+- **Fan-out**: One source can broadcast to multiple sinks
+- **Configurable Channel Capacity**: Tune `output_buffer_size` (source broadcast) and `input_buffer_size` (sink fan-in)
+- **Built-in Nodes**:
+  - Sources: `http_client`
+  - Sinks: `console`, `file`, `blackhole`
+- **CLI**: `run`, `config validate`, `config show`
 
 ## Quick Start
 
@@ -32,9 +34,10 @@ Create a pipeline configuration file `pipeline.yaml`:
 
 ```yaml
 global:
-  buffer:
-    size: 1024
-    strategy: block # block | drop
+  # output_buffer_size: broadcast channel capacity for sources (default: 1024)
+  output_buffer_size: 1024
+  # input_buffer_size: default sink input buffer size (default: 1024)
+  input_buffer_size: 1024
 
 pipeline:
   sources:
@@ -69,14 +72,14 @@ async fn main() -> Result<()> {
 
 ### Sources
 
-| Type          | Description              | Status      |
-| ------------- | ------------------------ | ----------- |
-| `internal`    | Built-in internal source | Implemented |
-| `http_client` | HTTP polling             | Implemented |
-| `http_server` | HTTP push/webhook        | Planned     |
-| `database`    | Database polling/CDC     | Planned     |
-| `file`        | File watching            | Planned     |
-| `websocket`   | WebSocket streaming      | Planned     |
+| Type          | Description                                             | Status      |
+| ------------- | ------------------------------------------------------- | ----------- |
+| `internal`    | Built-in internal sources (`internal::dlq/event/alert`) | Planned     |
+| `http_client` | HTTP polling                                            | Implemented |
+| `http_server` | HTTP push/webhook                                       | Planned     |
+| `database`    | Database polling/CDC                                    | Planned     |
+| `file`        | File watching                                           | Planned     |
+| `websocket`   | WebSocket streaming                                     | Planned     |
 
 **Internal Sources** (fixed IDs):
 
@@ -107,55 +110,36 @@ async fn main() -> Result<()> {
 
 ## Buffer Configuration
 
-Buffers control message flow between nodes:
+Pipeflow uses channels to connect nodes:
 
 ```yaml
 global:
-  buffer:
-    size: 1024 # Channel capacity
-    strategy: block # Backpressure strategy
+  output_buffer_size: 1024 # broadcast channel capacity for sources
+  input_buffer_size: 1024 # default sink input buffer size
 
 pipeline:
   sinks:
     - id: reliable_db
       type: database
       inputs: [transform]
-      buffer: # Override global settings
-        strategy: disk # Enable disk buffer
-        disk:
-          path: "./buffer"
-          max_size_mb: 1024
+      input_buffer_size: 2048 # Override global settings
 ```
 
-| Strategy | Behavior                            |
-| -------- | ----------------------------------- |
-| `block`  | Sender blocks until space available |
-| `drop`   | Drop oldest messages when full      |
-| `disk`   | Write-ahead log for reliability     |
+Notes:
+
+- Sources can override `output_buffer_size` per source.
+- Sinks can override `input_buffer_size` per sink.
 
 ## Dead Letter Queue
 
-Failed messages are automatically routed to `internal::dlq`:
-
-```yaml
-pipeline:
-  sources:
-    - id: internal::dlq
-      type: internal
-
-  sinks:
-    - id: dlq_handler
-      type: file
-      inputs: [internal::dlq]
-      config:
-        path: "./dead_letters.jsonl"
-```
+Dead Letter Queue (DLQ) routing is planned but not implemented yet.
+See `docs/DESIGN.md` for the intended design.
 
 ## CLI Commands
 
 ```bash
 # Run pipeline
-pipeflow run config.yaml [config2.yaml ...]
+pipeflow run config.yaml
 
 # Validate configuration
 pipeflow config validate config.yaml
@@ -166,21 +150,34 @@ pipeflow config show config.yaml --format yaml
 
 ## Development Status
 
-| Component         | Status      |
-| ----------------- | ----------- |
-| Core Engine       | Implemented |
-| Config Validation | Implemented |
-| HTTP Client Source| Implemented |
-| Internal Sources  | Implemented |
-| Console Sink      | Implemented |
-| Blackhole Sink    | Implemented |
-| Transforms        | Planned     |
-| Other Nodes       | Planned     |
-| CLI               | Planned     |
+| Component          | Status      |
+| ------------------ | ----------- |
+| Core Engine        | Implemented |
+| Config Validation  | Implemented |
+| HTTP Client Source | Implemented |
+| Internal Sources   | Planned     |
+| Console Sink       | Implemented |
+| Blackhole Sink     | Implemented |
+| Transforms         | Planned     |
+| Other Nodes        | Planned     |
+| CLI                | Implemented |
 
 ## Documentation
 
 See [docs/DESIGN.md](docs/DESIGN.md) for detailed design documentation.
+
+## Testing
+
+```bash
+# Unit + integration tests
+cargo test --all-features
+
+# Lint (clippy)
+cargo clippy --all-targets --all-features -- -D warnings
+
+# Format check
+cargo fmt --all -- --check
+```
 
 ## License
 

@@ -1,0 +1,49 @@
+# =============================================================================
+# Mixed Topology Example (Intersecting Pipelines)
+# =============================================================================
+#
+# demonstrates a complex mixed topology with 3 Sources and 2 Sinks.
+#
+# Pipeline A: [Metrics CPU, Metrics Mem] -> Console
+# Pipeline B: [Metrics Mem, Audit Login] -> File
+#
+# Note that 'Metrics Mem' is shared between both pipelines.
+#
+# Usage:
+#   pipeflow run examples/mixed_topology.yaml
+#
+# =============================================================================
+
+pipeline:
+  sources:
+    - id: metrics_cpu
+      type: http_client
+      config:
+        url: "https://httpbin.org/json?id=cpu"
+        interval: "5s"
+
+    - id: metrics_mem   # Shared Source
+      type: http_client
+      config:
+        url: "https://httpbin.org/json?id=mem"
+        interval: "5s"
+
+    - id: audit_login
+      type: http_client
+      config:
+        url: "https://httpbin.org/json?id=audit"
+        interval: "10s"
+
+  sinks:
+    - id: console_metrics
+      type: console
+      inputs: [metrics_cpu, metrics_mem] # Pipeline A
+      config:
+        format: json
+
+    - id: file_audit
+      type: file
+      inputs: [metrics_mem, audit_login] # Pipeline B
+      config:
+        path: "./output_audit.jsonl"
+        append: true

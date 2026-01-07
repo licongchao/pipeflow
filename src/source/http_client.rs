@@ -11,10 +11,9 @@ use reqwest::Client;
 use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::broadcast;
-use tokio::sync::mpsc::Sender;
 
 use crate::error::{Error, Result};
-use crate::message::Message;
+use crate::message::{Message, SharedMessage};
 use crate::source::Source;
 
 /// Configuration for the HTTP client source
@@ -208,12 +207,16 @@ impl HttpClientSource {
     }
 
     /// Fetch data and send it downstream. Returns `false` if the channel is closed.
-    async fn fetch_and_send(&self, sender: &Sender<Message>) -> bool {
+    async fn fetch_and_send(&self, sender: &broadcast::Sender<SharedMessage>) -> bool {
         match self.fetch().await {
             Ok(payload) => {
-                let message = Message::new(&self.id, payload);
-                if sender.send(message).await.is_err() {
-                    tracing::error!(source_id = %self.id, "Channel closed, stopping source");
+                let message: SharedMessage = std::sync::Arc::new(Message::new(&self.id, payload));
+                if sender.send(message).is_err() {
+                    // `broadcast::Sender::send` fails when there are no active receivers.
+                    // In this engine, that typically means the pipeline has no sinks wired
+                    // (or all sinks have exited), so the safe default is to stop the source
+                    // to avoid useless polling.
+                    tracing::debug!(source_id = %self.id, "No active subscribers, stopping source");
                     return false;
                 }
                 tracing::debug!(source_id = %self.id, "Fetched and sent message");
@@ -238,7 +241,7 @@ impl Source for HttpClientSource {
 
     async fn run(
         &self,
-        sender: Sender<Message>,
+        sender: broadcast::Sender<SharedMessage>,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
         tracing::info!(
@@ -698,7 +701,7 @@ mod tests {
         };
 
         let source = HttpClientSource::new("test_stream", config).unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+        let (tx, mut rx) = broadcast::channel(10);
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         // Spawn the source task

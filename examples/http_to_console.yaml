@@ -15,19 +15,14 @@
 # Global Configuration (Optional)
 # -----------------------------------------------------------------------------
 # Applies default settings to all pipeline components.
-# Individual components can override these values in their own `buffer` section.
+# Individual sources can override output_buffer_size, sinks can override input_buffer_size.
 global:
-  buffer:
-    # capacity: Number of messages the internal buffer can hold
-    # Default: 1024
-    size: 1024
+  # output_buffer_size: Buffer size of broadcast outputs from sources (default: 1024)
+  # Higher values reduce backpressure but increase memory usage.
+  output_buffer_size: 1024
 
-    # strategy: How to handle backpressure when buffer is full
-    # Options:
-    #   - block: Wait until space is available (default, recommended for reliability)
-    #   - drop:  Drop oldest messages to make room (for high-throughput, loss-tolerant)
-    #   - disk:  Offload to disk (not fully implemented)
-    strategy: block
+  # input_buffer_size: Default buffer size for sink inputs (default: 1024)
+  input_buffer_size: 1024
 
 # -----------------------------------------------------------------------------
 # Pipeline Definition
@@ -41,10 +36,8 @@ pipeline:
     - id: api_poller
       type: http_client
 
-      # Source-specific buffer override (Optional)
-      # buffer:
-      #   size: 512
-      #   strategy: drop
+      # Source-specific output buffer size override (Optional)
+      # output_buffer_size: 512
 
       config:
         # =====================================================================
@@ -78,7 +71,8 @@ pipeline:
         # --- Optional (explicit values shown, all have defaults) ---
         interval: "10s"
         method: "GET"
-        headers: {}
+        headers:
+          {}
           # Example headers:
           # Accept: "application/json"
           # Authorization: "Bearer ${API_TOKEN}"
@@ -114,10 +108,8 @@ pipeline:
       # Can be source IDs or transform IDs
       inputs: [api_poller]
 
-      # Sink-specific buffer override (Optional)
-      # buffer:
-      #   size: 256
-      #   strategy: block
+      # Sink-specific input buffer size override (Optional)
+      # input_buffer_size: 256
 
       config:
         # =====================================================================

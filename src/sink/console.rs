@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
-use crate::message::Message;
+use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// Output format for the console sink
@@ -50,13 +50,13 @@ impl Sink for ConsoleSink {
         &self.id
     }
 
-    async fn process(&self, msg: Message) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<()> {
         let output = match self.config.format {
             OutputFormat::Pretty => {
-                serde_json::to_string_pretty(&msg).unwrap_or_else(|_| format!("{:?}", msg))
+                serde_json::to_string_pretty(msg.as_ref()).unwrap_or_else(|_| format!("{:?}", msg))
             }
             OutputFormat::Json => {
-                serde_json::to_string(&msg).unwrap_or_else(|_| format!("{:?}", msg))
+                serde_json::to_string(msg.as_ref()).unwrap_or_else(|_| format!("{:?}", msg))
             }
         };
 
@@ -104,8 +104,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_process_message() {
+        use crate::message::Message;
+        use std::sync::Arc;
+
         let sink = ConsoleSink::new("test", ConsoleSinkConfig::default());
-        let msg = Message::new("source", serde_json::json!({"key": "value"}));
+        let msg = Arc::new(Message::new("source", serde_json::json!({"key": "value"})));
 
         // Should not error
         let result = sink.process(msg).await;

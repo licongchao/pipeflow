@@ -100,7 +100,7 @@ async fn cmd_run(path: PathBuf) -> Result<()> {
 
     let config = Config::from_file(&path)?;
     let mut engine = Engine::from_config(config)?;
-    engine.build()?;
+    engine.build().await?;
     engine.run().await?;
 
     Ok(())

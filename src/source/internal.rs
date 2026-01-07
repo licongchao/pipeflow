@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::error::Result;
-use crate::message::{DeadLetter, Message};
+use crate::message::{DeadLetter, Message, SharedMessage};
 use crate::source::Source;
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::Receiver;
 
 // ============================================================================
 // Built-in internal source IDs
@@ -99,7 +99,7 @@ impl Source for DlqSource {
 
     async fn run(
         &self,
-        sender: Sender<Message>,
+        sender: broadcast::Sender<SharedMessage>,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
         let mut receiver = self.receiver.lock().await;
@@ -124,10 +124,11 @@ impl Source for DlqSource {
                                     })
                                 });
 
-                            let message = Message::new(DLQ_SOURCE_ID, payload);
+                            let message: SharedMessage =
+                                std::sync::Arc::new(Message::new(DLQ_SOURCE_ID, payload));
 
-                            if let Err(e) = sender.send(message).await {
-                                tracing::error!("Failed to send DLQ message downstream: {}", e);
+                            if sender.send(message).is_err() {
+                                tracing::error!("Failed to send DLQ message downstream (no receivers)");
                                 break;
                             }
                         }
@@ -170,7 +171,7 @@ impl Source for EventSource {
 
     async fn run(
         &self,
-        sender: Sender<Message>,
+        sender: broadcast::Sender<SharedMessage>,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
         let mut receiver = self.receiver.lock().await;
@@ -195,10 +196,11 @@ impl Source for EventSource {
                                     })
                                 });
 
-                            let message = Message::new(EVENT_SOURCE_ID, payload);
+                            let message: SharedMessage =
+                                std::sync::Arc::new(Message::new(EVENT_SOURCE_ID, payload));
 
-                            if let Err(e) = sender.send(message).await {
-                                tracing::error!("Failed to send event message downstream: {}", e);
+                            if sender.send(message).is_err() {
+                                tracing::error!("Failed to send event message downstream (no receivers)");
                                 break;
                             }
                         }
@@ -298,7 +300,7 @@ impl Source for AlertSource {
 
     async fn run(
         &self,
-        sender: Sender<Message>,
+        sender: broadcast::Sender<SharedMessage>,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
         let mut receiver = self.receiver.lock().await;
@@ -323,10 +325,11 @@ impl Source for AlertSource {
                                     })
                                 });
 
-                            let message = Message::new(ALERT_SOURCE_ID, payload);
+                            let message: SharedMessage =
+                                std::sync::Arc::new(Message::new(ALERT_SOURCE_ID, payload));
 
-                            if let Err(e) = sender.send(message).await {
-                                tracing::error!("Failed to send alert message downstream: {}", e);
+                            if sender.send(message).is_err() {
+                                tracing::error!("Failed to send alert message downstream (no receivers)");
                                 break;
                             }
                         }

@@ -34,7 +34,11 @@ lint-rust:                               ## Lint Rust code with clippy
 
 lint-md:                                 ## Lint Markdown files
 	@echo "Linting Markdown files..."
-	@markdownlint .
+	@if command -v markdownlint >/dev/null 2>&1; then \
+		markdownlint .; \
+	else \
+		echo "markdownlint not found; skipping Markdown lint. Install it with 'npm i -g markdownlint-cli'."; \
+	fi
 
 check:                                   ## Type-check without building
 	@echo "Type-checking code..."

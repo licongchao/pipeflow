@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tracing::info;
 
 use crate::error::{Error, Result};
-use crate::message::Message;
+use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// File sink configuration
@@ -79,8 +79,8 @@ impl Sink for FileSink {
         &self.id
     }
 
-    async fn process(&self, msg: Message) -> Result<()> {
-        let json = serde_json::to_string(&msg)
+    async fn process(&self, msg: SharedMessage) -> Result<()> {
+        let json = serde_json::to_string(msg.as_ref())
             .map_err(|e| Error::sink(format!("Failed to serialize message: {}", e)))?;
 
         let mut writer = self.writer.lock().await;
@@ -104,6 +104,8 @@ impl Sink for FileSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::Message;
+    use std::sync::Arc;
 
     #[test]
     fn test_config_deserialize_minimal() {
@@ -165,7 +167,7 @@ append: false
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
-        let msg = Message::new("source", serde_json::json!({"key": "value"}));
+        let msg = Arc::new(Message::new("source", serde_json::json!({"key": "value"})));
 
         sink.process(msg).await.unwrap();
 
@@ -191,7 +193,7 @@ append: false
         let sink = FileSink::new("test_sink", config).await.unwrap();
 
         for i in 0..3 {
-            let msg = Message::new("source", serde_json::json!({"index": i}));
+            let msg = Arc::new(Message::new("source", serde_json::json!({"index": i})));
             sink.process(msg).await.unwrap();
         }
 

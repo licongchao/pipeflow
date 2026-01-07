@@ -58,7 +58,7 @@ pipeline:
 
     let config = Config::from_yaml(&yaml).unwrap();
     let mut engine = Engine::from_config(config).unwrap();
-    engine.build().unwrap();
+    engine.build().await.unwrap();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine_handle = tokio::spawn(async move {
@@ -131,7 +131,7 @@ pipeline:
 
     let config = Config::from_yaml(&yaml).unwrap();
     let mut engine = Engine::from_config(config).unwrap();
-    engine.build().unwrap();
+    engine.build().await.unwrap();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine_handle = tokio::spawn(async move {
@@ -192,7 +192,7 @@ pipeline:
 
     let config = Config::from_yaml(&yaml).unwrap();
     let mut engine = Engine::from_config(config).unwrap();
-    engine.build().unwrap();
+    engine.build().await.unwrap();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine_handle = tokio::spawn(async move {

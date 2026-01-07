@@ -9,15 +9,19 @@ It follows the classic ETL pattern with a DAG (Directed Acyclic Graph) execution
 Source → Transform → Sink
 ```
 
+Note: This is a design document. Some sections describe planned functionality that
+is not implemented yet. For the current behavior and supported node types, see
+`README.md`.
+
 ## Design Decisions
 
-| Decision | Choice | Rationale |
-|----------|--------|-----------|
-| Data Format | `Message { meta, payload }` | Generic metadata + JSON payload |
-| Remap DSL | JSONPath-like | Simple field mapping, e.g., `$.data.price` |
-| Window State | Non-persistent | Restart clears windows, acceptable trade-off |
-| Error Handling | Dead Letter Queue | All errors routed to `internal::dlq` source |
-| Config | YAML + DAG validation | Declarative, cycle detection at load time |
+| Decision       | Choice                      | Rationale                                    |
+| -------------- | --------------------------- | -------------------------------------------- |
+| Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload              |
+| Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`   |
+| Window State   | Non-persistent              | Restart clears windows, acceptable trade-off |
+| Error Handling | Dead Letter Queue           | All errors routed to `internal::dlq` source  |
+| Config         | YAML + DAG validation       | Declarative, cycle detection at load time    |
 
 ## Core Data Model
 
@@ -56,24 +60,24 @@ pub struct DeadLetter {
 
 ### Sources
 
-| Type          | Description                  | Key Config            | Status      |
-| ------------- | ---------------------------- | --------------------- | ----------- |
-| `internal`    | Built-in internal sources    | (see below)           | Implemented |
-| `http_client` | HTTP polling                 | url, interval, header | Implemented |
-| `http_server` | HTTP push/webhook            | bind, path, auth      | Planned     |
-| `database`    | Database polling/CDC         | connection, query     | Planned     |
-| `file`        | File watching                | path, mode            | Planned     |
-| `websocket`   | WebSocket streaming          | url, subscribe_msg    | Planned     |
+| Type          | Description               | Key Config            | Status      |
+| ------------- | ------------------------- | --------------------- | ----------- |
+| `internal`    | Built-in internal sources | (see below)           | Implemented |
+| `http_client` | HTTP polling              | url, interval, header | Implemented |
+| `http_server` | HTTP push/webhook         | bind, path, auth      | Planned     |
+| `database`    | Database polling/CDC      | connection, query     | Planned     |
+| `file`        | File watching             | path, mode            | Planned     |
+| `websocket`   | WebSocket streaming       | url, subscribe_msg    | Planned     |
 
 #### Internal Sources
 
 Internal sources have fixed IDs that map to specific system channels:
 
-| Source ID          | Data Structure | Description                        |
-| ------------------ | -------------- | ---------------------------------- |
-| `internal::dlq`    | `DeadLetter`   | Receives failed messages from DLQ  |
-| `internal::event`  | `Event`        | Receives internal system events    |
-| `internal::alert`  | `Alert`        | Receives alert notifications       |
+| Source ID         | Data Structure | Description                       |
+| ----------------- | -------------- | --------------------------------- |
+| `internal::dlq`   | `DeadLetter`   | Receives failed messages from DLQ |
+| `internal::event` | `Event`        | Receives internal system events   |
+| `internal::alert` | `Alert`        | Receives alert notifications      |
 
 **Event Structure**:
 
@@ -110,7 +114,7 @@ pub enum AlertSeverity {
 ```yaml
 pipeline:
   sources:
-    - id: internal::dlq    # Must use built-in ID
+    - id: internal::dlq # Must use built-in ID
       type: internal
 
     - id: internal::event
@@ -122,11 +126,11 @@ pipeline:
 
 ### Transforms
 
-| Type        | Description               | I/O Ratio | Status  |
-| ----------- | ------------------------- | --------- | ------- |
-| `remap`     | Field mapping             | 1:1       | Planned |
-| `filter`    | Conditional filtering     | 1:0/1     | Planned |
-| `aggregate` | Window-based aggregation  | n:m       | Planned |
+| Type        | Description              | I/O Ratio | Status  |
+| ----------- | ------------------------ | --------- | ------- |
+| `remap`     | Field mapping            | 1:1       | Planned |
+| `filter`    | Conditional filtering    | 1:0/1     | Planned |
+| `aggregate` | Window-based aggregation | n:m       | Planned |
 
 **Aggregate Window Types**:
 
@@ -139,16 +143,16 @@ pipeline:
 
 ### Sinks
 
-| Type              | Description              | Status      |
-| ----------------- | ------------------------ | ----------- |
-| `blackhole`       | Discard (default DLQ)    | Implemented |
-| `console`         | Print to stdout          | Implemented |
-| `internal`        | Send to internal source  | Planned     |
-| `file`            | Write to file            | Implemented |
-| `database`        | Database insert          | Planned     |
-| `redis`           | Redis operations         | Planned     |
-| `notify`          | Email/Telegram/Webhook   | Planned     |
-| `http_api`        | HTTP API calls           | Planned     |
+| Type        | Description             | Status      |
+| ----------- | ----------------------- | ----------- |
+| `blackhole` | Discard (default DLQ)   | Implemented |
+| `console`   | Print to stdout         | Implemented |
+| `internal`  | Send to internal source | Planned     |
+| `file`      | Write to file           | Implemented |
+| `database`  | Database insert         | Planned     |
+| `redis`     | Redis operations        | Planned     |
+| `notify`    | Email/Telegram/Webhook  | Planned     |
+| `http_api`  | HTTP API calls          | Planned     |
 
 ## Buffer
 
@@ -156,7 +160,7 @@ Buffer is a unified mechanism that handles:
 
 - **Memory buffering**: Bounded channel between nodes
 - **Backpressure**: Flow control when downstream is slow
-- **Disk persistence**: Optional WAL for reliable delivery
+- **Disk persistence**: Optional WAL for reliable delivery (planned)
 
 ### Configuration Hierarchy
 
@@ -168,16 +172,16 @@ Buffers can be configured at two levels:
 ```yaml
 global:
   buffer:
-    size: 1024              # Channel capacity (default: 1024)
-    strategy: block         # block | drop | disk
+    size: 1024 # Channel capacity (default: 1024)
+    strategy: block # block | drop | disk
 
 pipeline:
   sources:
     - id: high_volume_source
       type: http_server
-      buffer:               # Override global settings
+      buffer: # Override global settings
         size: 4096
-        strategy: drop      # Drop oldest when full
+        strategy: drop # Drop oldest when full
 
   transforms:
     - id: slow_processor
@@ -191,28 +195,28 @@ pipeline:
       type: database
       inputs: [slow_processor]
       buffer:
-        strategy: disk      # Enable disk buffer for reliability
+        strategy: disk # Enable disk buffer for reliability
 ```
 
 ### Buffer Strategies
 
-| Strategy | Behavior | Use Case |
-|----------|----------|----------|
-| `block`  | Sender blocks until space available | Default, preserves all messages |
-| `drop`   | Drop oldest messages when full | High-throughput, lossy acceptable |
-| `disk`   | Persist to disk before sending | Reliable delivery required |
+| Strategy | Behavior                            | Use Case                          |
+| -------- | ----------------------------------- | --------------------------------- |
+| `block`  | Sender blocks until space available | Default, preserves all messages   |
+| `drop`   | Drop oldest messages when full      | High-throughput, lossy acceptable |
+| `disk`   | Persist to disk before sending      | Reliable delivery required        |
 
 ### Disk Buffer (WAL)
 
-When `strategy: disk` is enabled:
+Planned. When `strategy: disk` is enabled:
 
 ```yaml
 buffer:
   strategy: disk
   disk:
-    path: "./buffer"              # Buffer directory
-    max_size_mb: 1024             # Max disk usage
-    flush_interval_secs: 5        # Flush interval
+    path: "./buffer" # Buffer directory
+    max_size_mb: 1024 # Max disk usage
+    flush_interval_secs: 5 # Flush interval
 ```
 
 **Implementation**:
@@ -223,7 +227,7 @@ buffer:
 
 ## Dead Letter Queue (DLQ)
 
-All processing errors are automatically routed to the DLQ:
+Planned. All processing errors are automatically routed to the DLQ:
 
 ```text
 ┌─────────┐     ┌───────────┐     ┌──────┐

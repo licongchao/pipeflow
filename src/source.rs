@@ -4,8 +4,7 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use crate::error::Result;
-use crate::message::Message;
-use tokio::sync::mpsc::Sender;
+use crate::message::SharedMessage;
 
 pub mod http_client;
 pub mod internal;
@@ -19,5 +18,11 @@ pub trait Source: Send + Sync {
     /// Start the source and send messages to the provided sender
     ///
     /// This method runs until shutdown is signaled or an unrecoverable error occurs.
-    async fn run(&self, sender: Sender<Message>, shutdown: broadcast::Receiver<()>) -> Result<()>;
+    /// Sources should wrap messages in Arc before sending to avoid expensive clones
+    /// when broadcasting to multiple sinks.
+    async fn run(
+        &self,
+        sender: broadcast::Sender<SharedMessage>,
+        shutdown: broadcast::Receiver<()>,
+    ) -> Result<()>;
 }

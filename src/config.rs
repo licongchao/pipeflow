@@ -38,7 +38,7 @@ impl Config {
         Ok(serde_yaml::from_str(yaml)?)
     }
 
-    /// Load configuration from a file, including referenced pipelines
+    /// Load configuration from a YAML file and validate it.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let content = std::fs::read_to_string(path)?;
@@ -177,42 +177,43 @@ impl Config {
     }
 }
 
+/// Default buffer size for broadcast outputs (fan-out channels).
+const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 1024;
+
+/// Default input buffer size for sinks.
+const DEFAULT_INPUT_BUFFER_SIZE: usize = 1024;
+
 /// Global configuration
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GlobalConfig {
-    /// Default buffer configuration for all nodes
-    #[serde(default)]
-    pub buffer: BufferConfig,
-}
-
-/// Buffer strategy
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BufferStrategy {
-    /// Block sender until space available
-    #[default]
-    Block,
-    /// Drop oldest messages to make room
-    Drop,
-    /// Offload to disk (not fully implemented)
-    Disk,
-}
-
-/// Buffer configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BufferConfig {
-    /// Buffer size (capacity)
-    pub size: Option<usize>,
-    /// Buffer strategy
-    pub strategy: Option<BufferStrategy>,
+pub struct GlobalConfig {
+    /// Default broadcast output buffer size for sources/transforms (default: 1024)
+    #[serde(default, alias = "sender_buffer_size", alias = "broadcast_capacity")]
+    pub output_buffer_size: Option<usize>,
+
+    /// Default input buffer size for sinks (default: 1024)
+    #[serde(default)]
+    pub input_buffer_size: Option<usize>,
 }
 
-impl Default for BufferConfig {
+impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
-            size: Some(1024),
-            strategy: Some(BufferStrategy::Block),
+            output_buffer_size: Some(DEFAULT_OUTPUT_BUFFER_SIZE),
+            input_buffer_size: Some(DEFAULT_INPUT_BUFFER_SIZE),
         }
+    }
+}
+
+impl GlobalConfig {
+    /// Get output buffer size with fallback to default
+    pub fn output_buffer_size(&self) -> usize {
+        self.output_buffer_size
+            .unwrap_or(DEFAULT_OUTPUT_BUFFER_SIZE)
+    }
+
+    /// Get input buffer size with fallback to default
+    pub fn input_buffer_size(&self) -> usize {
+        self.input_buffer_size.unwrap_or(DEFAULT_INPUT_BUFFER_SIZE)
     }
 }
 
@@ -224,8 +225,9 @@ pub struct SourceConfig {
     /// Source type
     #[serde(rename = "type")]
     pub source_type: String,
-    /// Buffer configuration (optional override)
-    pub buffer: Option<BufferConfig>,
+    /// Broadcast output buffer size (overrides global setting)
+    #[serde(default, alias = "sender_buffer_size", alias = "broadcast_capacity")]
+    pub output_buffer_size: Option<usize>,
     /// Source-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
@@ -242,8 +244,12 @@ pub struct TransformConfig {
     /// Input node IDs
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Buffer configuration (optional override)
-    pub buffer: Option<BufferConfig>,
+    /// Broadcast output buffer size (overrides global setting)
+    #[serde(default, alias = "sender_buffer_size", alias = "broadcast_capacity")]
+    pub output_buffer_size: Option<usize>,
+    /// Input buffer size (overrides global setting)
+    #[serde(default)]
+    pub input_buffer_size: Option<usize>,
     /// Transform-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
@@ -260,8 +266,9 @@ pub struct SinkConfig {
     /// Input node IDs
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Buffer configuration (optional override)
-    pub buffer: Option<BufferConfig>,
+    /// Input buffer size (overrides global setting)
+    #[serde(default)]
+    pub input_buffer_size: Option<usize>,
     /// Sink-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
@@ -428,10 +435,10 @@ pipeline:
     }
 
     #[test]
-    fn test_buffer_config_default() {
-        let cfg = BufferConfig::default();
-        assert_eq!(cfg.size, Some(1024));
-        assert_eq!(cfg.strategy, Some(BufferStrategy::Block));
+    fn test_global_config_default() {
+        let cfg = GlobalConfig::default();
+        assert_eq!(cfg.output_buffer_size(), 1024);
+        assert_eq!(cfg.input_buffer_size(), 1024);
     }
 
     #[test]
@@ -471,9 +478,61 @@ pipeline:
     }
 
     #[test]
-    fn test_buffer_strategy_serde() {
-        let yaml = r#"strategy: drop"#;
-        let cfg: BufferConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(cfg.strategy, Some(BufferStrategy::Drop));
+    fn test_global_config_serde() {
+        let yaml = r#"
+output_buffer_size: 2048
+input_buffer_size: 512
+"#;
+        let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.output_buffer_size(), 2048);
+        assert_eq!(cfg.input_buffer_size(), 512);
+    }
+
+    #[test]
+    fn test_global_config_serde_accepts_legacy_broadcast_capacity_key() {
+        let yaml = r#"
+broadcast_capacity: 2048
+"#;
+        let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.output_buffer_size(), 2048);
+    }
+
+    #[test]
+    fn test_global_config_serde_accepts_legacy_sender_buffer_size_key() {
+        let yaml = r#"
+sender_buffer_size: 2048
+"#;
+        let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.output_buffer_size(), 2048);
+    }
+
+    #[test]
+    fn test_source_config_output_buffer_size() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      output_buffer_size: 256
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        assert_eq!(config.pipeline.sources[0].output_buffer_size, Some(256));
+    }
+
+    #[test]
+    fn test_sink_config_input_buffer_size() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  sinks:
+    - id: sink1
+      type: console
+      inputs: [src1]
+      input_buffer_size: 128
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        assert_eq!(config.pipeline.sinks[0].input_buffer_size, Some(128));
     }
 }

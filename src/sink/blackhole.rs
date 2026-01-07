@@ -1,12 +1,11 @@
 //! Blackhole sink that discards all messages
 //!
-//! Used as the default sink for internal sources (dlq, metrics, alert)
-//! when no explicit sink is configured.
+//! This sink is useful for benchmarking or intentionally ignoring data.
 
 use async_trait::async_trait;
 
 use crate::error::Result;
-use crate::message::Message;
+use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// Blackhole sink that silently discards all messages
@@ -27,7 +26,7 @@ impl Sink for BlackholeSink {
         &self.id
     }
 
-    async fn process(&self, _msg: Message) -> Result<()> {
+    async fn process(&self, _msg: SharedMessage) -> Result<()> {
         // Silently discard the message
         Ok(())
     }
@@ -36,14 +35,16 @@ impl Sink for BlackholeSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::message::Message;
     use serde_json::json;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn test_blackhole_sink() {
         let sink = BlackholeSink::new("test_blackhole");
         assert_eq!(sink.id(), "test_blackhole");
 
-        let msg = Message::new("source", json!({"data": 123}));
+        let msg = Arc::new(Message::new("source", json!({"data": 123})));
         let result = sink.process(msg).await;
         assert!(result.is_ok());
     }

@@ -63,7 +63,7 @@ pipeline:
 
     let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
     let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().expect("Failed to build Engine");
+    engine.build().await.expect("Failed to build Engine");
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine_handle = tokio::spawn(async move {
@@ -129,7 +129,7 @@ pipeline:
 
     let config = Config::from_yaml(&yaml).unwrap();
     let mut engine = Engine::from_config(config).unwrap();
-    engine.build().unwrap();
+    engine.build().await.unwrap();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine_handle = tokio::spawn(async move {
@@ -186,7 +186,7 @@ pipeline:
 
     let config = Config::from_yaml(&yaml).unwrap();
     let mut engine = Engine::from_config(config).unwrap();
-    engine.build().unwrap();
+    engine.build().await.unwrap();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine_handle = tokio::spawn(async move {
