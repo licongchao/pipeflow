@@ -34,7 +34,7 @@ Create a pipeline configuration file `pipeline.yaml`:
 global:
   buffer:
     size: 1024
-    strategy: block       # block | drop | disk
+    strategy: block # block | drop | disk
 
 pipeline:
   sources:
@@ -91,16 +91,16 @@ pipeflow run pipeline.yaml
 
 ### Sinks
 
-| Type        | Description             |
-| ----------- | ----------------------- |
-| `blackhole` | Discard messages        |
-| `console`   | Print to stdout         |
-| `file`      | Write to file           |
-| `database`  | Database insert         |
-| `redis`     | Redis operations        |
-| `notify`    | Email/Telegram/Webhook  |
-| `http_api`  | HTTP API calls          |
-| `internal`  | Route to internal source|
+| Type        | Description              |
+| ----------- | ------------------------ |
+| `blackhole` | Discard messages         |
+| `console`   | Print to stdout          |
+| `file`      | Write to file            |
+| `database`  | Database insert          |
+| `redis`     | Redis operations         |
+| `notify`    | Email/Telegram/Webhook   |
+| `http_api`  | HTTP API calls           |
+| `internal`  | Route to internal source |
 
 ## Buffer Configuration
 
@@ -109,26 +109,26 @@ Buffers control message flow between nodes:
 ```yaml
 global:
   buffer:
-    size: 1024            # Channel capacity
-    strategy: block       # Backpressure strategy
+    size: 1024 # Channel capacity
+    strategy: block # Backpressure strategy
 
 pipeline:
   sinks:
     - id: reliable_db
       type: database
       inputs: [transform]
-      buffer:             # Override global settings
-        strategy: disk    # Enable disk buffer
+      buffer: # Override global settings
+        strategy: disk # Enable disk buffer
         disk:
           path: "./buffer"
           max_size_mb: 1024
 ```
 
-| Strategy | Behavior                          |
-|----------|-----------------------------------|
+| Strategy | Behavior                            |
+| -------- | ----------------------------------- |
 | `block`  | Sender blocks until space available |
-| `drop`   | Drop oldest messages when full    |
-| `disk`   | Write-ahead log for reliability   |
+| `drop`   | Drop oldest messages when full      |
+| `disk`   | Write-ahead log for reliability     |
 
 ## Dead Letter Queue
 
@@ -163,13 +163,13 @@ pipeflow config show config.yaml --format yaml
 
 ## Development Status
 
-| Component | Status |
-|-----------|--------|
-| Core Engine | In Progress |
-| Internal Sources | Implemented |
-| Blackhole Sink | Implemented |
+| Component         | Status      |
+| ----------------- | ----------- |
+| Core Engine       | In Progress |
+| Internal Sources  | Implemented |
+| Blackhole Sink    | Implemented |
 | Config Validation | Implemented |
-| Other Nodes | Planned |
+| Other Nodes       | Planned     |
 
 ## Documentation
 

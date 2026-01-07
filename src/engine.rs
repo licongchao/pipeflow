@@ -6,7 +6,7 @@ use tokio::sync::broadcast;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::message::DeadLetter;
+use crate::message::{DeadLetter, Message};
 use crate::sink::Sink;
 use crate::source::Source;
 use crate::source::internal::{Alert, Event};
@@ -105,8 +105,9 @@ impl Engine {
 
         match config.source_type.as_str() {
             "http_client" => {
-                // TODO: Build HTTP client source (polling)
-                Err(Error::config("http_client source not yet implemented"))
+                use crate::source::http_client::HttpClientSource;
+                let source = HttpClientSource::from_config(&config.id, &config.config)?;
+                Ok(Arc::new(source))
             }
             "http_server" => {
                 // TODO: Build HTTP server source (webhook receiver)
@@ -170,8 +171,9 @@ impl Engine {
 
         match config.sink_type.as_str() {
             "console" => {
-                // TODO: Build console sink
-                Err(Error::config("console sink not yet implemented"))
+                use crate::sink::console::ConsoleSink;
+                let sink = ConsoleSink::from_config(&config.id, &config.config);
+                Ok(Arc::new(sink))
             }
             "file" => {
                 // TODO: Build file sink
@@ -190,36 +192,143 @@ impl Engine {
         }
     }
 
+    /// Run the pipeline with a custom shutdown signal
+    ///
+    /// This method is primarily used for testing or when programmatically controlling
+    /// the pipeline lifecycle. For standard execution, use `run()`.
+    ///
+    /// # Arguments
+    ///
+    /// * `shutdown_signal` - A future that completes when the pipeline should shut down
+    pub async fn run_with_signal<F>(self, shutdown_signal: F) -> Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        tracing::info!("Starting pipeline execution");
+
+        // Get buffer size from global config
+        let buffer_size = self.config.global.buffer.size.unwrap_or(1024);
+
+        // Build source_id -> (sender, receiver) mapping
+        // Each source gets one channel; sinks that reference it will clone the receiver
+        let mut source_channels: HashMap<String, mpsc::Sender<Message>> = HashMap::new();
+        let mut source_receivers: HashMap<String, mpsc::Receiver<Message>> = HashMap::new();
+
+        for source_id in self.sources.keys() {
+            let (tx, rx) = mpsc::channel(buffer_size);
+            source_channels.insert(source_id.clone(), tx);
+            source_receivers.insert(source_id.clone(), rx);
+        }
+
+        // Spawn source tasks
+        let mut source_handles = Vec::new();
+        for (source_id, source) in &self.sources {
+            let sender = source_channels
+                .get(source_id)
+                .expect("source channel must exist")
+                .clone();
+            let shutdown_rx = self.shutdown_tx.subscribe();
+            let source = Arc::clone(source);
+            let source_id_clone = source_id.clone();
+
+            let handle = tokio::spawn(async move {
+                if let Err(e) = source.run(sender, shutdown_rx).await {
+                    tracing::error!(source_id = %source_id_clone, error = %e, "Source task failed");
+                }
+            });
+            source_handles.push(handle);
+        }
+
+        // Spawn sink tasks
+        // For each sink, find its input sources and consume from their channels
+        let mut sink_handles = Vec::new();
+        for (sink_id, sink) in &self.sinks {
+            // Find the sink config to get its inputs
+            let sink_config = self
+                .config
+                .pipeline
+                .sinks
+                .iter()
+                .find(|s| &s.id == sink_id)
+                .expect("sink config must exist");
+
+            // For simplicity, we handle the first input only
+            // (full fan-in support would require merging multiple receivers)
+            if let Some(input_id) = sink_config.inputs.first() {
+                if let Some(rx) = source_receivers.remove(input_id) {
+                    let sink = Arc::clone(sink);
+                    let sink_id_clone = sink_id.clone();
+                    let mut rx = rx;
+
+                    let handle = tokio::spawn(async move {
+                        tracing::info!(sink_id = %sink_id_clone, "Sink task started");
+                        while let Some(msg) = rx.recv().await {
+                            if let Err(e) = sink.process(msg).await {
+                                tracing::error!(
+                                    sink_id = %sink_id_clone,
+                                    error = %e,
+                                    "Sink failed to process message"
+                                );
+                            }
+                        }
+                        tracing::info!(sink_id = %sink_id_clone, "Sink task completed");
+                    });
+                    sink_handles.push(handle);
+                } else {
+                    tracing::warn!(
+                        sink_id = %sink_id,
+                        input_id = %input_id,
+                        "Sink input source not found or already consumed"
+                    );
+                }
+            } else {
+                tracing::warn!(sink_id = %sink_id, "Sink has no inputs configured");
+            }
+        }
+
+        tracing::info!(
+            sources = self.sources.len(),
+            sinks = self.sinks.len(),
+            "Pipeline running"
+        );
+
+        // Wait for shutdown signal
+        shutdown_signal.await;
+
+        tracing::info!("Shutdown signal received, stopping pipeline...");
+
+        // Send shutdown signal to all sources
+        let _ = self.shutdown_tx.send(());
+
+        // Drop all senders to close channels and unblock receivers
+        drop(source_channels);
+
+        // Wait for all tasks to complete with timeout
+        let shutdown_timeout = tokio::time::Duration::from_secs(5);
+
+        for handle in source_handles {
+            let _ = tokio::time::timeout(shutdown_timeout, handle).await;
+        }
+        for handle in sink_handles {
+            let _ = tokio::time::timeout(shutdown_timeout, handle).await;
+        }
+
+        tracing::info!("Pipeline shutdown complete");
+        Ok(())
+    }
+
     /// Run the pipeline
     ///
-    /// # Current Status: NOT IMPLEMENTED
-    ///
-    /// This method currently does nothing. The pipeline execution logic
-    /// needs to be implemented before this framework is usable.
+    /// Executes the pipeline by:
+    /// 1. Building channel connections between sources and sinks
+    /// 2. Spawning async tasks for each source and sink
+    /// 3. Waiting for shutdown signal (Ctrl+C)
+    /// 4. Gracefully shutting down all tasks
     pub async fn run(self) -> Result<()> {
-        // TODO(core): Implement pipeline execution
-        //
-        // Implementation steps required:
-        // 1. Create bounded channels between nodes based on config.channel settings
-        // 2. Wire up the DAG topology:
-        //    - Each source output connects to its downstream transforms/sinks
-        //    - Each transform output connects to its downstream transforms/sinks
-        // 3. Spawn async tasks for each node:
-        //    - Sources: produce messages on their output channels
-        //    - Transforms: consume from input, process, send to output
-        //    - Sinks: consume from input, write to destination
-        // 4. Handle graceful shutdown via broadcast channel
-        // 5. Implement error propagation to Dead Letter Queue
-        // 6. Handle backpressure based on channel strategy
-        //
-        // Key considerations:
-        // - Fan-out: One source can feed multiple downstream nodes
-        // - Message tracking: Preserve correlation_id through chain
-        // - Chain depth: Check and reject messages exceeding max depth
-        // - DLQ: Route failed messages to dead letter sink
-        tracing::warn!("Engine::run() is not implemented - pipeline will not execute");
-        tracing::info!("Engine started (no-op)");
-        Ok(())
+        let signal = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        self.run_with_signal(signal).await
     }
 
     /// Shutdown the pipeline gracefully
@@ -242,5 +351,15 @@ impl Engine {
     /// Get the event sender for emitting internal events
     pub fn event_sender(&self) -> &Sender<Event> {
         &self.event_sender
+    }
+
+    /// Replace a source node for testing/interception
+    pub fn replace_source(&mut self, id: &str, source: Arc<dyn Source>) {
+        self.sources.insert(id.to_string(), source);
+    }
+
+    /// Replace a sink node for testing/verification
+    pub fn replace_sink(&mut self, id: &str, sink: Arc<dyn Sink>) {
+        self.sinks.insert(id.to_string(), sink);
     }
 }

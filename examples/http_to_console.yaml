@@ -1,0 +1,19 @@
+# HTTP Client to Console Pipeline Example
+#
+# This pipeline polls an HTTP API every 10 seconds and prints
+# the JSON response to the console.
+
+pipeline:
+  sources:
+    - id: api_poller
+      type: http_client
+      config:
+        url: "https://httpbin.org/json"
+        interval: 10
+
+  sinks:
+    - id: console_out
+      type: console
+      inputs: [api_poller]
+      config:
+        format: pretty

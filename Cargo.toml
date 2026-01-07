@@ -24,7 +24,7 @@ path = "src/lib.rs"
 # CLI
 clap = { version = "4", features = ["derive"] }
 # Async runtime
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "signal"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -55,3 +55,7 @@ full = ["http-client", "database"]
 http-client = ["dep:reqwest"]
 database = ["dep:sqlx"]
 file = []
+
+[dev-dependencies]
+wiremock = "0.6"
+tokio-test = "0.4"
