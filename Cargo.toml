@@ -46,6 +46,7 @@ async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 rand = "0.9"
+futures = "0.3.31"
 
 [features]
 default = ["http-client", "file"]
@@ -63,3 +64,5 @@ test-utils = []
 wiremock = "0.6"
 tokio-test = "0.4"
 pipeflow = { path = ".", features = ["test-utils"] }
+futures = "0.3.31"
+tempfile = "3.24.0"

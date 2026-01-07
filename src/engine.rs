@@ -120,8 +120,12 @@ impl Engine {
                 Ok(Arc::new(sink))
             }
             "file" => {
-                // TODO: Build file sink
-                Err(Error::config("file sink not yet implemented"))
+                use crate::sink::file::{FileSink, FileSinkConfig};
+                let file_config: FileSinkConfig = serde_yaml::from_value(config.config.clone())
+                    .map_err(|e| Error::config(format!("Invalid file config: {}", e)))?;
+                // FileSink::new is async, so we need to block on it during build
+                let sink = futures::executor::block_on(FileSink::new(&config.id, file_config))?;
+                Ok(Arc::new(sink))
             }
             "blackhole" => Ok(Arc::new(BlackholeSink::new(&config.id))),
             "database" => {
@@ -435,7 +439,8 @@ pipeline:
     }
 
     #[test]
-    fn test_build_file_sink_not_implemented() {
+    fn test_build_file_sink_requires_path() {
+        // File sink with no path should fail
         let sink_config = SinkConfig {
             id: "file_test".to_string(),
             sink_type: "file".to_string(),
@@ -448,10 +453,8 @@ pipeline:
         let engine = Engine::from_config(config).unwrap();
         let result = engine.build_sink(&sink_config);
 
-        match result {
-            Err(e) => assert!(e.to_string().contains("not yet implemented")),
-            Ok(_) => panic!("expected error for file sink"),
-        }
+        // Should error because path is required
+        assert!(result.is_err(), "File sink should require path config");
     }
 
     // ========== create_source_channels tests ==========

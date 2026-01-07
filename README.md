@@ -98,7 +98,7 @@ async fn main() -> Result<()> {
 | ----------- | ------------------------ | ----------- |
 | `blackhole` | Discard messages         | Implemented |
 | `console`   | Print to stdout          | Implemented |
-| `file`      | Write to file            | Planned     |
+| `file`      | Write to file            | Implemented |
 | `database`  | Database insert          | Planned     |
 | `redis`     | Redis operations         | Planned     |
 | `notify`    | Email/Telegram/Webhook   | Planned     |

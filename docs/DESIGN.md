@@ -144,7 +144,7 @@ pipeline:
 | `blackhole`       | Discard (default DLQ)    | Implemented |
 | `console`         | Print to stdout          | Implemented |
 | `internal`        | Send to internal source  | Planned     |
-| `file`            | Write to file            | Planned     |
+| `file`            | Write to file            | Implemented |
 | `database`        | Database insert          | Planned     |
 | `redis`           | Redis operations         | Planned     |
 | `notify`          | Email/Telegram/Webhook   | Planned     |
