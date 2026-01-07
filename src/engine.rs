@@ -3,15 +3,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::message::{DeadLetter, Message};
+use crate::message::Message;
 use crate::sink::Sink;
 use crate::source::Source;
-use crate::source::internal::{Alert, Event};
 use crate::transform::Transform;
-use tokio::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::mpsc;
 
 /// Engine represents an executable data pipeline
 pub struct Engine {
@@ -20,18 +20,6 @@ pub struct Engine {
     transforms: HashMap<String, Arc<dyn Transform>>,
     sinks: HashMap<String, Arc<dyn Sink>>,
     shutdown_tx: broadcast::Sender<()>,
-    /// DLQ channel sender - used by sinks to send failed messages
-    dlq_sender: Sender<DeadLetter>,
-    /// DLQ channel receiver - consumed when building the DLQ source
-    dlq_receiver: Option<Receiver<DeadLetter>>,
-    /// Alert channel sender - used internally to emit alerts
-    alert_sender: Sender<Alert>,
-    /// Alert channel receiver - consumed when building the alert source
-    alert_receiver: Option<Receiver<Alert>>,
-    /// Event channel sender - used internally to emit events
-    event_sender: Sender<Event>,
-    /// Event channel receiver - consumed when building the event source
-    event_receiver: Option<Receiver<Event>>,
 }
 
 impl Engine {
@@ -39,27 +27,12 @@ impl Engine {
     pub fn from_config(config: Config) -> Result<Self> {
         let (shutdown_tx, _) = broadcast::channel(1);
 
-        // Internal channels use helper to derive config
-        let internal_buffer_config = config.global.buffer.clone();
-
-        let (dlq_sender, dlq_receiver) = mpsc::channel(internal_buffer_config.size.unwrap_or(1024));
-        let (alert_sender, alert_receiver) =
-            mpsc::channel(internal_buffer_config.size.unwrap_or(1024));
-        let (event_sender, event_receiver) =
-            mpsc::channel(internal_buffer_config.size.unwrap_or(1024));
-
         Ok(Self {
             config,
             sources: HashMap::new(),
             transforms: HashMap::new(),
             sinks: HashMap::new(),
             shutdown_tx,
-            dlq_sender,
-            dlq_receiver: Some(dlq_receiver),
-            alert_sender,
-            alert_receiver: Some(alert_receiver),
-            event_sender,
-            event_receiver: Some(event_receiver),
         })
     }
 
@@ -99,14 +72,13 @@ impl Engine {
     }
 
     fn build_source(&mut self, config: &crate::config::SourceConfig) -> Result<Arc<dyn Source>> {
-        use crate::source::internal::{
-            ALERT_SOURCE_ID, AlertSource, DLQ_SOURCE_ID, DlqSource, EVENT_SOURCE_ID, EventSource,
-        };
-
         match config.source_type.as_str() {
             "http_client" => {
-                use crate::source::http_client::HttpClientSource;
-                let source = HttpClientSource::from_config(&config.id, &config.config)?;
+                use crate::source::http_client::{HttpClientConfig, HttpClientSource};
+                let http_config: HttpClientConfig =
+                    serde_yaml::from_value(config.config.clone())
+                        .map_err(|e| Error::config(format!("Invalid http_client config: {}", e)))?;
+                let source = HttpClientSource::new(&config.id, http_config)?;
                 Ok(Arc::new(source))
             }
             "http_server" => {
@@ -115,31 +87,10 @@ impl Engine {
             }
             "internal" => {
                 // Internal sources must use built-in IDs (validated in config)
-                match config.id.as_str() {
-                    DLQ_SOURCE_ID => {
-                        let receiver = self
-                            .dlq_receiver
-                            .take()
-                            .ok_or_else(|| Error::config("DLQ source can only be created once"))?;
-                        Ok(Arc::new(DlqSource::new(receiver)))
-                    }
-                    EVENT_SOURCE_ID => {
-                        let receiver = self.event_receiver.take().ok_or_else(|| {
-                            Error::config("Event source can only be created once")
-                        })?;
-                        Ok(Arc::new(EventSource::new(receiver)))
-                    }
-                    ALERT_SOURCE_ID => {
-                        let receiver = self.alert_receiver.take().ok_or_else(|| {
-                            Error::config("Alert source can only be created once")
-                        })?;
-                        Ok(Arc::new(AlertSource::new(receiver)))
-                    }
-                    _ => Err(Error::config(format!(
-                        "Unknown internal source ID: {}",
-                        config.id
-                    ))),
-                }
+                Err(Error::config(format!(
+                    "internal source not yet implemented: {}",
+                    config.id
+                )))
             }
             other => Err(Error::config(format!("Unknown source type: {}", other))),
         }
@@ -149,21 +100,11 @@ impl Engine {
         &self,
         config: &crate::config::TransformConfig,
     ) -> Result<Arc<dyn Transform>> {
-        match config.transform_type.as_str() {
-            "remap" => {
-                // TODO: Build remap transform
-                Err(Error::config("remap transform not yet implemented"))
-            }
-            "filter" => {
-                // TODO: Build filter transform
-                Err(Error::config("filter transform not yet implemented"))
-            }
-            "aggregate" => {
-                // TODO: Build aggregate transform
-                Err(Error::config("aggregate transform not yet implemented"))
-            }
-            other => Err(Error::config(format!("Unknown transform type: {}", other))),
-        }
+        // TODO: Implement transform types (remap, filter, aggregate)
+        Err(Error::config(format!(
+            "Transform type '{}' not yet implemented",
+            config.transform_type
+        )))
     }
 
     fn build_sink(&self, config: &crate::config::SinkConfig) -> Result<Arc<dyn Sink>> {
@@ -171,8 +112,11 @@ impl Engine {
 
         match config.sink_type.as_str() {
             "console" => {
-                use crate::sink::console::ConsoleSink;
-                let sink = ConsoleSink::from_config(&config.id, &config.config);
+                use crate::sink::console::{ConsoleSink, ConsoleSinkConfig};
+                let console_config: ConsoleSinkConfig =
+                    serde_yaml::from_value(config.config.clone())
+                        .map_err(|e| Error::config(format!("Invalid console config: {}", e)))?;
+                let sink = ConsoleSink::new(&config.id, console_config);
                 Ok(Arc::new(sink))
             }
             "file" => {
@@ -192,36 +136,33 @@ impl Engine {
         }
     }
 
-    /// Run the pipeline with a custom shutdown signal
-    ///
-    /// This method is primarily used for testing or when programmatically controlling
-    /// the pipeline lifecycle. For standard execution, use `run()`.
-    ///
-    /// # Arguments
-    ///
-    /// * `shutdown_signal` - A future that completes when the pipeline should shut down
-    pub async fn run_with_signal<F>(self, shutdown_signal: F) -> Result<()>
-    where
-        F: std::future::Future<Output = ()> + Send + 'static,
-    {
-        tracing::info!("Starting pipeline execution");
-
-        // Get buffer size from global config
+    /// Create source channels for message passing between sources and sinks
+    fn create_source_channels(
+        &self,
+    ) -> (
+        HashMap<String, mpsc::Sender<Message>>,
+        HashMap<String, mpsc::Receiver<Message>>,
+    ) {
         let buffer_size = self.config.global.buffer.size.unwrap_or(1024);
-
-        // Build source_id -> (sender, receiver) mapping
-        // Each source gets one channel; sinks that reference it will clone the receiver
-        let mut source_channels: HashMap<String, mpsc::Sender<Message>> = HashMap::new();
-        let mut source_receivers: HashMap<String, mpsc::Receiver<Message>> = HashMap::new();
+        let mut senders = HashMap::new();
+        let mut receivers = HashMap::new();
 
         for source_id in self.sources.keys() {
             let (tx, rx) = mpsc::channel(buffer_size);
-            source_channels.insert(source_id.clone(), tx);
-            source_receivers.insert(source_id.clone(), rx);
+            senders.insert(source_id.clone(), tx);
+            receivers.insert(source_id.clone(), rx);
         }
 
-        // Spawn source tasks
-        let mut source_handles = Vec::new();
+        (senders, receivers)
+    }
+
+    /// Spawn source tasks and return their handles
+    fn spawn_source_tasks(
+        &self,
+        source_channels: &HashMap<String, mpsc::Sender<Message>>,
+    ) -> Vec<JoinHandle<()>> {
+        let mut handles = Vec::new();
+
         for (source_id, source) in &self.sources {
             let sender = source_channels
                 .get(source_id)
@@ -236,12 +177,19 @@ impl Engine {
                     tracing::error!(source_id = %source_id_clone, error = %e, "Source task failed");
                 }
             });
-            source_handles.push(handle);
+            handles.push(handle);
         }
 
-        // Spawn sink tasks
-        // For each sink, find its input sources and consume from their channels
-        let mut sink_handles = Vec::new();
+        handles
+    }
+
+    /// Spawn sink tasks and return their handles
+    fn spawn_sink_tasks(
+        &self,
+        source_receivers: &mut HashMap<String, mpsc::Receiver<Message>>,
+    ) -> Vec<JoinHandle<()>> {
+        let mut handles = Vec::new();
+
         for (sink_id, sink) in &self.sinks {
             // Find the sink config to get its inputs
             let sink_config = self
@@ -252,8 +200,8 @@ impl Engine {
                 .find(|s| &s.id == sink_id)
                 .expect("sink config must exist");
 
-            // For simplicity, we handle the first input only
-            // (full fan-in support would require merging multiple receivers)
+            // TODO: Support multiple inputs (fan-in) by merging receivers
+            // Currently only the first input is consumed
             if let Some(input_id) = sink_config.inputs.first() {
                 if let Some(rx) = source_receivers.remove(input_id) {
                     let sink = Arc::clone(sink);
@@ -273,7 +221,7 @@ impl Engine {
                         }
                         tracing::info!(sink_id = %sink_id_clone, "Sink task completed");
                     });
-                    sink_handles.push(handle);
+                    handles.push(handle);
                 } else {
                     tracing::warn!(
                         sink_id = %sink_id,
@@ -285,6 +233,42 @@ impl Engine {
                 tracing::warn!(sink_id = %sink_id, "Sink has no inputs configured");
             }
         }
+
+        handles
+    }
+
+    /// Gracefully shutdown all tasks with timeout
+    async fn graceful_shutdown(
+        source_handles: Vec<JoinHandle<()>>,
+        sink_handles: Vec<JoinHandle<()>>,
+    ) {
+        let shutdown_timeout = tokio::time::Duration::from_secs(5);
+
+        for handle in source_handles {
+            let _ = tokio::time::timeout(shutdown_timeout, handle).await;
+        }
+        for handle in sink_handles {
+            let _ = tokio::time::timeout(shutdown_timeout, handle).await;
+        }
+    }
+
+    /// Run the pipeline with a custom shutdown signal
+    ///
+    /// This method is primarily used for testing or when programmatically controlling
+    /// the pipeline lifecycle. For standard execution, use `run()`.
+    ///
+    /// # Arguments
+    ///
+    /// * `shutdown_signal` - A future that completes when the pipeline should shut down
+    pub async fn run_with_signal<F>(self, shutdown_signal: F) -> Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        tracing::info!("Starting pipeline execution");
+
+        let (source_channels, mut source_receivers) = self.create_source_channels();
+        let source_handles = self.spawn_source_tasks(&source_channels);
+        let sink_handles = self.spawn_sink_tasks(&mut source_receivers);
 
         tracing::info!(
             sources = self.sources.len(),
@@ -303,15 +287,7 @@ impl Engine {
         // Drop all senders to close channels and unblock receivers
         drop(source_channels);
 
-        // Wait for all tasks to complete with timeout
-        let shutdown_timeout = tokio::time::Duration::from_secs(5);
-
-        for handle in source_handles {
-            let _ = tokio::time::timeout(shutdown_timeout, handle).await;
-        }
-        for handle in sink_handles {
-            let _ = tokio::time::timeout(shutdown_timeout, handle).await;
-        }
+        Self::graceful_shutdown(source_handles, sink_handles).await;
 
         tracing::info!("Pipeline shutdown complete");
         Ok(())
@@ -335,31 +311,257 @@ impl Engine {
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
     }
+}
 
-    /// Get the DLQ sender for sending failed messages
-    ///
-    /// Sinks use this to route failed messages to the Dead Letter Queue.
-    pub fn dlq_sender(&self) -> &Sender<DeadLetter> {
-        &self.dlq_sender
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, GlobalConfig, PipelineConfig, SinkConfig, SourceConfig};
+
+    /// Helper to create a minimal valid config for testing
+    fn minimal_config() -> Config {
+        Config {
+            global: GlobalConfig::default(),
+            pipeline: PipelineConfig::default(),
+        }
     }
 
-    /// Get the alert sender for emitting internal alerts
-    pub fn alert_sender(&self) -> &Sender<Alert> {
-        &self.alert_sender
+    // ========== from_config tests ==========
+
+    #[test]
+    fn test_from_config_creates_empty_pipeline() {
+        let config = minimal_config();
+        let engine = Engine::from_config(config).expect("should create engine");
+
+        assert!(engine.sources.is_empty());
+        assert!(engine.transforms.is_empty());
+        assert!(engine.sinks.is_empty());
     }
 
-    /// Get the event sender for emitting internal events
-    pub fn event_sender(&self) -> &Sender<Event> {
-        &self.event_sender
+    #[test]
+    fn test_from_config_preserves_global_config() {
+        let mut config = minimal_config();
+        config.global.buffer.size = Some(2048);
+
+        let engine = Engine::from_config(config).expect("should create engine");
+        assert_eq!(engine.config.global.buffer.size, Some(2048));
     }
 
-    /// Replace a source node for testing/interception
-    pub fn replace_source(&mut self, id: &str, source: Arc<dyn Source>) {
-        self.sources.insert(id.to_string(), source);
+    // ========== build error handling tests ==========
+
+    #[test]
+    fn test_build_unknown_source_type_returns_error() {
+        let config = Config::from_yaml(
+            r#"
+pipeline:
+  sources:
+    - id: test_src
+      type: unknown_source_type
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::from_config(config).unwrap();
+        let result = engine.build();
+
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("Unknown source type"));
     }
 
-    /// Replace a sink node for testing/verification
-    pub fn replace_sink(&mut self, id: &str, sink: Arc<dyn Sink>) {
-        self.sinks.insert(id.to_string(), sink);
+    #[test]
+    fn test_build_unknown_sink_type_returns_error() {
+        let config = Config::from_yaml(
+            r#"
+pipeline:
+  sources:
+    - id: test_src
+      type: http_client
+      config:
+        url: "http://example.com"
+        poll_interval_seconds: 60
+  sinks:
+    - id: test_sink
+      type: unknown_sink_type
+      inputs: [test_src]
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::from_config(config).unwrap();
+        let result = engine.build();
+
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("Unknown sink type"));
+    }
+
+    // ========== build_sink tests ==========
+
+    #[test]
+    fn test_build_blackhole_sink_succeeds() {
+        let sink_config = SinkConfig {
+            id: "blackhole_test".to_string(),
+            sink_type: "blackhole".to_string(),
+            inputs: vec![],
+            buffer: None,
+            config: serde_yaml::Value::Null,
+        };
+
+        let config = minimal_config();
+        let engine = Engine::from_config(config).unwrap();
+        let result = engine.build_sink(&sink_config);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().id(), "blackhole_test");
+    }
+
+    #[test]
+    fn test_build_console_sink_with_default_config() {
+        let sink_config = SinkConfig {
+            id: "console_test".to_string(),
+            sink_type: "console".to_string(),
+            inputs: vec![],
+            buffer: None,
+            config: serde_yaml::Value::Null,
+        };
+
+        let config = minimal_config();
+        let engine = Engine::from_config(config).unwrap();
+        let result = engine.build_sink(&sink_config);
+
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().id(), "console_test");
+    }
+
+    #[test]
+    fn test_build_file_sink_not_implemented() {
+        let sink_config = SinkConfig {
+            id: "file_test".to_string(),
+            sink_type: "file".to_string(),
+            inputs: vec![],
+            buffer: None,
+            config: serde_yaml::Value::Null,
+        };
+
+        let config = minimal_config();
+        let engine = Engine::from_config(config).unwrap();
+        let result = engine.build_sink(&sink_config);
+
+        match result {
+            Err(e) => assert!(e.to_string().contains("not yet implemented")),
+            Ok(_) => panic!("expected error for file sink"),
+        }
+    }
+
+    // ========== create_source_channels tests ==========
+
+    #[test]
+    fn test_create_source_channels_respects_buffer_size() {
+        let config = Config::from_yaml(
+            r#"
+global:
+  buffer:
+    size: 512
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        url: "http://example.com"
+        poll_interval_seconds: 60
+    - id: src2
+      type: http_client
+      config:
+        url: "http://example.com"
+        poll_interval_seconds: 60
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::from_config(config).unwrap();
+        engine.build().unwrap();
+
+        let (senders, receivers) = engine.create_source_channels();
+
+        // Verify channels created for each source
+        assert_eq!(senders.len(), 2);
+        assert_eq!(receivers.len(), 2);
+        assert!(senders.contains_key("src1"));
+        assert!(senders.contains_key("src2"));
+        assert!(receivers.contains_key("src1"));
+        assert!(receivers.contains_key("src2"));
+    }
+
+    #[test]
+    fn test_create_source_channels_uses_default_buffer_size() {
+        let config = Config::from_yaml(
+            r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        url: "http://example.com"
+        poll_interval_seconds: 60
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::from_config(config).unwrap();
+        engine.build().unwrap();
+
+        let (senders, receivers) = engine.create_source_channels();
+
+        assert_eq!(senders.len(), 1);
+        assert_eq!(receivers.len(), 1);
+    }
+
+    // ========== build_source tests ==========
+
+    #[test]
+    fn test_build_http_server_source_not_implemented() {
+        let config = Config::from_yaml(
+            r#"
+pipeline:
+  sources:
+    - id: server
+      type: http_server
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::from_config(config).unwrap();
+        let result = engine.build();
+
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("not yet implemented")
+        );
+    }
+
+    #[test]
+    fn test_build_internal_source_not_implemented() {
+        let source_config = SourceConfig {
+            id: "internal::dlq".to_string(),
+            source_type: "internal".to_string(),
+            buffer: None,
+            config: serde_yaml::Value::Null,
+        };
+
+        let config = minimal_config();
+        let mut engine = Engine::from_config(config).unwrap();
+        let result = engine.build_source(&source_config);
+
+        match result {
+            Err(e) => assert!(
+                e.to_string()
+                    .contains("internal source not yet implemented")
+            ),
+            Ok(_) => panic!("expected error for internal source"),
+        }
     }
 }

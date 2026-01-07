@@ -22,11 +22,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Run from configuration file(s)
+    /// Run from configuration file
     Run {
-        /// Path(s) to configuration file(s) (YAML)
+        /// Path to configuration file (YAML)
         #[arg(value_name = "CONFIG", required = true)]
-        configs: Vec<PathBuf>,
+        config: PathBuf,
     },
     /// Configuration management commands
     Config {
@@ -37,17 +37,17 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum ConfigCommands {
-    /// Validate configuration file(s)
+    /// Validate configuration file
     Validate {
-        /// Path(s) to configuration file(s) (YAML)
+        /// Path to configuration file (YAML)
         #[arg(value_name = "CONFIG", required = true)]
-        configs: Vec<PathBuf>,
+        config: PathBuf,
     },
     /// Show effective configuration (with defaults applied)
     Show {
-        /// Path(s) to configuration file(s) (YAML)
+        /// Path to configuration file (YAML)
         #[arg(value_name = "CONFIG", required = true)]
-        configs: Vec<PathBuf>,
+        config: PathBuf,
         /// Output format
         #[arg(short, long, default_value = "yaml")]
         format: OutputFormat,
@@ -78,10 +78,10 @@ async fn main() -> ExitCode {
     }
 
     let result = match cli.command {
-        Commands::Run { configs } => cmd_run(configs).await,
+        Commands::Run { config } => cmd_run(config).await,
         Commands::Config { command } => match command {
-            ConfigCommands::Validate { configs } => cmd_validate(configs),
-            ConfigCommands::Show { configs, format } => cmd_show(configs, format),
+            ConfigCommands::Validate { config } => cmd_validate(config),
+            ConfigCommands::Show { config, format } => cmd_show(config, format),
         },
     };
 
@@ -95,10 +95,10 @@ async fn main() -> ExitCode {
 }
 
 /// Run from configuration
-async fn cmd_run(configs: Vec<PathBuf>) -> Result<()> {
-    tracing::info!(?configs, "Loading configuration");
+async fn cmd_run(path: PathBuf) -> Result<()> {
+    tracing::info!(config = ?path, "Loading configuration");
 
-    let config = Config::from_files(&configs)?;
+    let config = Config::from_file(&path)?;
     let mut engine = Engine::from_config(config)?;
     engine.build()?;
     engine.run().await?;
@@ -107,10 +107,10 @@ async fn cmd_run(configs: Vec<PathBuf>) -> Result<()> {
 }
 
 /// Validate configuration
-fn cmd_validate(configs: Vec<PathBuf>) -> Result<()> {
-    tracing::info!(?configs, "Validating configuration");
+fn cmd_validate(path: PathBuf) -> Result<()> {
+    tracing::info!(config = ?path, "Validating configuration");
 
-    let config = Config::from_files(&configs)?;
+    let config = Config::from_file(&path)?;
 
     println!("✓ Configuration is valid");
     println!("  Sources:    {} defined", config.pipeline.sources.len());
@@ -121,10 +121,10 @@ fn cmd_validate(configs: Vec<PathBuf>) -> Result<()> {
 }
 
 /// Show effective configuration
-fn cmd_show(configs: Vec<PathBuf>, format: OutputFormat) -> Result<()> {
-    tracing::info!(?configs, "Loading configuration");
+fn cmd_show(path: PathBuf, format: OutputFormat) -> Result<()> {
+    tracing::info!(config = ?path, "Loading configuration");
 
-    let config = Config::from_files(&configs)?;
+    let config = Config::from_file(&path)?;
 
     let output = match format {
         OutputFormat::Yaml => serde_yaml::to_string(&config)?,

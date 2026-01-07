@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Client;
 use reqwest::Url;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::Sender;
 
@@ -17,26 +18,91 @@ use crate::message::Message;
 use crate::source::Source;
 
 /// Configuration for the HTTP client source
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HttpClientConfig {
     /// Target URL to poll
     pub url: String,
-    /// Polling interval in seconds
-    pub interval_secs: u64,
+    /// Polling interval (e.g., "30s", "5m", "1h")
+    #[serde(default = "default_interval", with = "humantime_serde")]
+    pub interval: Duration,
     /// HTTP method (GET, POST, etc.)
+    #[serde(default = "default_method")]
     pub method: String,
     /// Optional request headers
+    #[serde(default)]
     pub headers: HashMap<String, String>,
+}
+
+fn default_interval() -> Duration {
+    Duration::from_secs(60)
+}
+
+fn default_method() -> String {
+    "GET".to_string()
 }
 
 impl Default for HttpClientConfig {
     fn default() -> Self {
         Self {
             url: String::new(),
-            interval_secs: 60,
+            interval: Duration::from_secs(60),
             method: "GET".to_string(),
             headers: HashMap::new(),
         }
+    }
+}
+
+impl HttpClientConfig {
+    fn validate_and_normalize(&mut self) -> Result<Url> {
+        if self.url.is_empty() {
+            return Err(Error::config("http_client source requires 'url' in config"));
+        }
+
+        if self.interval.is_zero() {
+            return Err(Error::config(
+                "http_client source requires 'interval' to be > 0",
+            ));
+        }
+
+        self.method = self.method.trim().to_uppercase();
+        if self.method.is_empty() {
+            return Err(Error::config(
+                "http_client source requires non-empty 'method'",
+            ));
+        }
+
+        const SUPPORTED_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE"];
+        if !SUPPORTED_METHODS.contains(&self.method.as_str()) {
+            return Err(Error::config(format!(
+                "http_client source has unsupported 'method': {}",
+                self.method
+            )));
+        }
+
+        Url::parse(&self.url)
+            .map_err(|e| Error::config(format!("http_client source has invalid 'url': {}", e)))
+    }
+
+    fn build_headers(&self) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        for (key, value) in &self.headers {
+            let name = HeaderName::from_bytes(key.as_bytes()).map_err(|e| {
+                Error::config(format!(
+                    "http_client source has invalid header name '{}': {}",
+                    key, e
+                ))
+            })?;
+            let val = HeaderValue::from_str(value).map_err(|e| {
+                // Intentionally do not include the header value to avoid leaking secrets.
+                Error::config(format!(
+                    "http_client source has invalid header value for '{}': {}",
+                    key, e
+                ))
+            })?;
+            headers.insert(name, val);
+        }
+
+        Ok(headers)
     }
 }
 
@@ -45,16 +111,16 @@ impl Default for HttpClientConfig {
 pub struct HttpClientSource {
     id: String,
     config: HttpClientConfig,
-    #[allow(dead_code)]
     client: Client,
+    headers: HeaderMap,
 }
 
 impl HttpClientSource {
     /// Create a new HTTP client source
     pub fn new(id: impl Into<String>, config: HttpClientConfig) -> Result<Self> {
-        if config.url.is_empty() {
-            return Err(Error::config("http_client source requires 'url' in config"));
-        }
+        let mut config = config;
+        let parsed_url = config.validate_and_normalize()?;
+        let headers = config.build_headers()?;
 
         // NOTE: reqwest honors HTTP(S)_PROXY env vars by default. In some developer/CI
         // environments, that can accidentally route loopback (127.0.0.1/localhost)
@@ -62,15 +128,15 @@ impl HttpClientSource {
         //
         // We only bypass proxies for loopback destinations; non-loopback URLs keep
         // default proxy behavior.
-        let bypass_proxy = Url::parse(&config.url)
-            .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_string()))
-            .is_some_and(|host| {
+        let bypass_proxy = parsed_url
+            .host_str()
+            .map(|host| {
                 if host.eq_ignore_ascii_case("localhost") {
                     return true;
                 }
                 host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-            });
+            })
+            .unwrap_or(false);
 
         let mut builder = Client::builder().timeout(Duration::from_secs(30));
         if bypass_proxy {
@@ -85,90 +151,82 @@ impl HttpClientSource {
             id: id.into(),
             config,
             client,
+            headers,
         })
-    }
-
-    /// Parse configuration from a HashMap
-    pub fn from_config(
-        id: impl Into<String>,
-        config: &HashMap<String, serde_yaml::Value>,
-    ) -> Result<Self> {
-        let url = config
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .ok_or_else(|| Error::config("http_client source requires 'url' in config"))?;
-
-        let interval_secs = config
-            .get("interval")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(60);
-
-        let method = config
-            .get("method")
-            .and_then(|v| v.as_str())
-            .unwrap_or("GET")
-            .to_uppercase();
-
-        let headers = config
-            .get("headers")
-            .and_then(|v| v.as_mapping())
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, v)| {
-                        let key = k.as_str()?.to_string();
-                        let val = v.as_str()?.to_string();
-                        Some((key, val))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        Self::new(
-            id,
-            HttpClientConfig {
-                url,
-                interval_secs,
-                method,
-                headers,
-            },
-        )
     }
 
     /// Execute an HTTP request and return the response as JSON
     async fn fetch(&self) -> Result<serde_json::Value> {
+        fn truncate_for_error(s: &str, max_chars: usize) -> String {
+            match s.char_indices().nth(max_chars) {
+                Some((idx, _)) => format!("{}...(truncated)", &s[..idx]),
+                None => s.to_string(),
+            }
+        }
+
         let mut request = match self.config.method.as_str() {
             "GET" => self.client.get(&self.config.url),
             "POST" => self.client.post(&self.config.url),
             "PUT" => self.client.put(&self.config.url),
             "DELETE" => self.client.delete(&self.config.url),
-            other => {
-                return Err(Error::source(format!("Unsupported HTTP method: {}", other)));
-            }
+            other => unreachable!(
+                "Method '{}' should have been validated at construction",
+                other
+            ),
         };
 
-        // Add custom headers
-        for (key, value) in &self.config.headers {
-            request = request.header(key, value);
+        if !self.headers.is_empty() {
+            request = request.headers(self.headers.clone());
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|e| Error::source(format!("HTTP request failed: {}", e)))?;
+        let response = request.send().await.map_err(|e| {
+            Error::source(format!("HTTP request to {} failed: {}", self.config.url, e))
+        })?;
 
         let status = response.status();
         if !status.is_success() {
+            const MAX_ERROR_BODY_CHARS: usize = 2048;
+
+            let body = response
+                .text()
+                .await
+                .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
+            let body = truncate_for_error(&body, MAX_ERROR_BODY_CHARS);
+
             return Err(Error::source(format!(
-                "HTTP request returned status {}",
-                status
+                "HTTP request to {} returned status {}: {}",
+                self.config.url, status, body
             )));
         }
 
-        response
-            .json()
-            .await
-            .map_err(|e| Error::source(format!("Failed to parse response as JSON: {}", e)))
+        response.json().await.map_err(|e| {
+            Error::source(format!(
+                "Failed to parse response from {} as JSON: {}",
+                self.config.url, e
+            ))
+        })
+    }
+
+    /// Fetch data and send it downstream. Returns `false` if the channel is closed.
+    async fn fetch_and_send(&self, sender: &Sender<Message>) -> bool {
+        match self.fetch().await {
+            Ok(payload) => {
+                let message = Message::new(&self.id, payload);
+                if sender.send(message).await.is_err() {
+                    tracing::error!(source_id = %self.id, "Channel closed, stopping source");
+                    return false;
+                }
+                tracing::debug!(source_id = %self.id, "Fetched and sent message");
+            }
+            Err(e) => {
+                tracing::warn!(
+                    source_id = %self.id,
+                    error = %e,
+                    "HTTP fetch failed, will retry on next interval"
+                );
+            }
+        }
+        true
     }
 }
 
@@ -186,35 +244,17 @@ impl Source for HttpClientSource {
         tracing::info!(
             source_id = %self.id,
             url = %self.config.url,
-            interval_secs = %self.config.interval_secs,
+            interval = ?self.config.interval,
             "HTTP client source started"
         );
 
         // Perform immediate first fetch before entering the interval loop
-        match self.fetch().await {
-            Ok(payload) => {
-                let message = Message::new(&self.id, payload);
-                if let Err(e) = sender.send(message).await {
-                    tracing::error!(
-                        source_id = %self.id,
-                        error = %e,
-                        "Failed to send message downstream"
-                    );
-                    return Ok(());
-                }
-                tracing::debug!(source_id = %self.id, "Initial fetch completed and sent");
-            }
-            Err(e) => {
-                tracing::warn!(
-                    source_id = %self.id,
-                    error = %e,
-                    "Initial HTTP fetch failed, will continue with interval polling"
-                );
-            }
+        if !self.fetch_and_send(&sender).await {
+            return Ok(());
         }
 
         // Set up interval for subsequent fetches
-        let mut interval = tokio::time::interval(Duration::from_secs(self.config.interval_secs));
+        let mut interval = tokio::time::interval(self.config.interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // Skip the first tick since we already did an immediate fetch
         interval.tick().await;
@@ -229,27 +269,8 @@ impl Source for HttpClientSource {
                 }
 
                 _ = interval.tick() => {
-                    match self.fetch().await {
-                        Ok(payload) => {
-                            let message = Message::new(&self.id, payload);
-                            if let Err(e) = sender.send(message).await {
-                                tracing::error!(
-                                    source_id = %self.id,
-                                    error = %e,
-                                    "Failed to send message downstream"
-                                );
-                                break;
-                            }
-                            tracing::debug!(source_id = %self.id, "Fetched and sent message");
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                source_id = %self.id,
-                                error = %e,
-                                "HTTP fetch failed, will retry on next interval"
-                            );
-                            // Continue polling despite errors
-                        }
+                    if !self.fetch_and_send(&sender).await {
+                        break;
                     }
                 }
             }
@@ -262,11 +283,13 @@ impl Source for HttpClientSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     #[test]
     fn test_config_default() {
         let cfg = HttpClientConfig::default();
-        assert_eq!(cfg.interval_secs, 60);
+        assert_eq!(cfg.interval, Duration::from_secs(60));
         assert_eq!(cfg.method, "GET");
         assert!(cfg.headers.is_empty());
     }
@@ -290,40 +313,413 @@ mod tests {
     }
 
     #[test]
-    fn test_from_config_parses_url() {
-        let mut config = HashMap::new();
-        config.insert(
-            "url".to_string(),
-            serde_yaml::Value::String("https://api.example.com".to_string()),
-        );
-
-        let source = HttpClientSource::from_config("test_source", &config).unwrap();
-        assert_eq!(source.config.url, "https://api.example.com");
-        assert_eq!(source.config.interval_secs, 60); // default
+    fn test_new_normalizes_method() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            method: "post".to_string(),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", cfg).unwrap();
+        assert_eq!(source.config.method, "POST");
     }
 
     #[test]
-    fn test_from_config_parses_all_fields() {
-        let mut config = HashMap::new();
-        config.insert(
-            "url".to_string(),
-            serde_yaml::Value::String("https://api.example.com".to_string()),
-        );
-        config.insert("interval".to_string(), serde_yaml::Value::Number(10.into()));
-        config.insert(
-            "method".to_string(),
-            serde_yaml::Value::String("post".to_string()),
-        );
-
-        let source = HttpClientSource::from_config("test", &config).unwrap();
-        assert_eq!(source.config.interval_secs, 10);
-        assert_eq!(source.config.method, "POST"); // normalized to uppercase
-    }
-
-    #[test]
-    fn test_from_config_missing_url_errors() {
-        let config = HashMap::new();
-        let result = HttpClientSource::from_config("test", &config);
+    fn test_new_rejects_interval_zero() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            interval: Duration::ZERO,
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
         assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("interval"));
+    }
+
+    #[test]
+    fn test_new_rejects_invalid_url() {
+        let cfg = HttpClientConfig {
+            url: "http://".to_string(),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("invalid"));
+    }
+
+    #[test]
+    fn test_new_rejects_unsupported_method() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            method: "PATCH".to_string(),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("unsupported"));
+    }
+
+    #[test]
+    fn test_new_rejects_empty_method() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            method: "".to_string(),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("non-empty"));
+    }
+
+    #[test]
+    fn test_new_rejects_whitespace_method() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            method: "   ".to_string(),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("non-empty"));
+    }
+
+    #[test]
+    fn test_new_rejects_invalid_header_name() {
+        let mut headers = HashMap::new();
+        headers.insert("Bad Header".to_string(), "x".to_string());
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            headers,
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("header name"));
+    }
+
+    #[test]
+    fn test_new_rejects_invalid_header_value() {
+        let mut headers = HashMap::new();
+        headers.insert("X-Test".to_string(), "a\nb".to_string());
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            headers,
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("header value"));
+    }
+
+    #[test]
+    fn test_config_deserialize_with_defaults() {
+        let yaml = r#"
+            url: "https://api.example.com"
+        "#;
+        let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.url, "https://api.example.com");
+        assert_eq!(cfg.interval, Duration::from_secs(60));
+        assert_eq!(cfg.method, "GET");
+        assert!(cfg.headers.is_empty());
+    }
+
+    #[test]
+    fn test_config_deserialize_all_fields() {
+        let yaml = r#"
+            url: "https://api.example.com"
+            interval: "10s"
+            method: "POST"
+            headers:
+              Authorization: "Bearer token"
+              X-Custom: "value"
+        "#;
+        let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.url, "https://api.example.com");
+        assert_eq!(cfg.interval, Duration::from_secs(10));
+        assert_eq!(cfg.method, "POST");
+        assert_eq!(cfg.headers.get("Authorization").unwrap(), "Bearer token");
+        assert_eq!(cfg.headers.get("X-Custom").unwrap(), "value");
+    }
+
+    #[test]
+    fn test_config_deserialize_interval_duration_string() {
+        let yaml = r#"
+            url: "https://api.example.com"
+            interval: "5m"
+        "#;
+        let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.url, "https://api.example.com");
+        assert_eq!(cfg.interval, Duration::from_secs(5 * 60));
+    }
+
+    #[test]
+    fn test_config_deserialize_interval_duration_string_seconds() {
+        let yaml = r#"
+            url: "https://api.example.com"
+            interval: "10s"
+        "#;
+        let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.interval, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn test_config_deserialize_complex_duration() {
+        let yaml = r#"
+            url: "https://api.example.com"
+            interval: "1h 30m"
+        "#;
+        let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.interval, Duration::from_secs(90 * 60));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_success() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/data"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "ok",
+                "value": 42
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/data", mock_server.uri()),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await.unwrap();
+        assert_eq!(result["status"], "ok");
+        assert_eq!(result["value"], 42);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_error_status() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/error"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("Internal Server Error"))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/error", mock_server.uri()),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test_source", config).unwrap();
+        let result = source.fetch().await;
+
+        assert!(result.is_err());
+        let error_msg = result.unwrap_err().to_string();
+        assert!(error_msg.contains("returned status 500"));
+        assert!(error_msg.contains("Internal Server Error"));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_invalid_json() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/invalid"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/invalid", mock_server.uri()),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test_source", config).unwrap();
+        let result = source.fetch().await;
+
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Failed to parse response")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fetch_post_method() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/api"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "created": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/api", mock_server.uri()),
+            method: "POST".to_string(),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await.unwrap();
+        assert_eq!(result["created"], true);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_put_method() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("PUT"))
+            .and(path("/resource"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "updated": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/resource", mock_server.uri()),
+            method: "PUT".to_string(),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await.unwrap();
+        assert_eq!(result["updated"], true);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_delete_method() {
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("DELETE"))
+            .and(path("/resource/123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "deleted": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/resource/123", mock_server.uri()),
+            method: "DELETE".to_string(),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await.unwrap();
+        assert_eq!(result["deleted"], true);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_with_headers() {
+        use wiremock::matchers::header;
+
+        let mock_server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/auth"))
+            .and(header("Authorization", "Bearer secret-token"))
+            .and(header("X-Custom-Header", "custom-value"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "authenticated": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let mut headers = HashMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            "Bearer secret-token".to_string(),
+        );
+        headers.insert("X-Custom-Header".to_string(), "custom-value".to_string());
+
+        let config = HttpClientConfig {
+            url: format!("{}/auth", mock_server.uri()),
+            headers,
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await.unwrap();
+        assert_eq!(result["authenticated"], true);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_error_body_truncation() {
+        let mock_server = MockServer::start().await;
+
+        // Create a response body longer than MAX_ERROR_BODY_CHARS (2048)
+        let long_body = "x".repeat(3000);
+
+        Mock::given(method("GET"))
+            .and(path("/long-error"))
+            .respond_with(ResponseTemplate::new(500).set_body_string(&long_body))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/long-error", mock_server.uri()),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await;
+
+        assert!(result.is_err());
+        let error_msg = result.unwrap_err().to_string();
+        assert!(error_msg.contains("...(truncated)"));
+        // Ensure we don't include the full 3000 chars
+        assert!(error_msg.len() < 2500);
+    }
+
+    #[tokio::test]
+    async fn test_run_lifecycle() {
+        let mock_server = MockServer::start().await;
+
+        // Mock two successful responses
+        Mock::given(method("GET"))
+            .and(path("/stream"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"tick": "tock"})),
+            )
+            .mount(&mock_server)
+            .await;
+
+        // Use a short interval for testing
+        let config = HttpClientConfig {
+            url: format!("{}/stream", mock_server.uri()),
+            interval: Duration::from_millis(100),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test_stream", config).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+
+        // Spawn the source task
+        let source_handle = tokio::spawn(async move { source.run(tx, shutdown_rx).await });
+
+        // Verify initial fetch message
+        let msg = rx.recv().await.expect("Should receive initial message");
+        assert_eq!(msg.payload["tick"], "tock");
+
+        // Wait a bit to ensure we can receive another tick (optional, but good for robust testing)
+        // With 100ms interval, we should get another one quickly.
+        let msg2 = rx.recv().await.expect("Should receive second message");
+        assert_eq!(msg2.payload["tick"], "tock");
+
+        // Signal shutdown
+        shutdown_tx.send(()).unwrap();
+
+        // Ensure task finishes
+        let _ = tokio::time::timeout(Duration::from_secs(1), source_handle)
+            .await
+            .expect("Source should shut down gracefully")
+            .expect("Source task should succeed");
     }
 }

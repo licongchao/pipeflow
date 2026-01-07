@@ -1,19 +1,136 @@
+# =============================================================================
 # HTTP Client to Console Pipeline Example
+# =============================================================================
 #
-# This pipeline polls an HTTP API every 10 seconds and prints
-# the JSON response to the console.
+# This example demonstrates a simple pipeline that:
+#   1. Polls an HTTP API at regular intervals (http_client source)
+#   2. Prints the JSON response to the console (console sink)
+#
+# Usage:
+#   pipeflow run examples/http_to_console.yaml
+#
+# =============================================================================
 
+# -----------------------------------------------------------------------------
+# Global Configuration (Optional)
+# -----------------------------------------------------------------------------
+# Applies default settings to all pipeline components.
+# Individual components can override these values in their own `buffer` section.
+global:
+  buffer:
+    # capacity: Number of messages the internal buffer can hold
+    # Default: 1024
+    size: 1024
+
+    # strategy: How to handle backpressure when buffer is full
+    # Options:
+    #   - block: Wait until space is available (default, recommended for reliability)
+    #   - drop:  Drop oldest messages to make room (for high-throughput, loss-tolerant)
+    #   - disk:  Offload to disk (not fully implemented)
+    strategy: block
+
+# -----------------------------------------------------------------------------
+# Pipeline Definition
+# -----------------------------------------------------------------------------
 pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources
+  # ---------------------------------------------------------------------------
+  # Each source generates messages that flow through the pipeline.
   sources:
     - id: api_poller
       type: http_client
-      config:
-        url: "https://httpbin.org/json"
-        interval: 10
 
+      # Source-specific buffer override (Optional)
+      # buffer:
+      #   size: 512
+      #   strategy: drop
+
+      config:
+        # =====================================================================
+        # HTTP Client Source Configuration Reference
+        # =====================================================================
+        #
+        # Required:
+        # ---------
+        #   url: Target URL to poll (must be a valid HTTP/HTTPS URL)
+        #
+        # Optional:
+        # ---------
+        #   interval: Polling interval (default: "60s")
+        #             Supports human-readable formats:
+        #               - "10s"      → 10 seconds
+        #               - "5m"       → 5 minutes
+        #               - "1h"       → 1 hour
+        #               - "1h 30m"   → 1 hour 30 minutes
+        #
+        #   method: HTTP method (default: "GET")
+        #           Supported: GET | POST | PUT | DELETE
+        #
+        #   headers: Request headers as key-value pairs (default: {})
+        #            Useful for authentication, content-type, etc.
+        #
+        # =====================================================================
+
+        # --- Required ---
+        url: "https://httpbin.org/json"
+
+        # --- Optional (explicit values shown, all have defaults) ---
+        interval: "10s"
+        method: "GET"
+        headers: {}
+          # Example headers:
+          # Accept: "application/json"
+          # Authorization: "Bearer ${API_TOKEN}"
+          # X-Request-ID: "pipeflow-poll"
+
+  # ---------------------------------------------------------------------------
+  # Transforms (Optional, not used in this example)
+  # ---------------------------------------------------------------------------
+  # Transforms process messages between sources and sinks.
+  # transforms:
+  #   - id: filter_errors
+  #     type: filter
+  #     inputs: [api_poller]
+  #     config:
+  #       condition: '.status != "error"'
+  #
+  #   - id: remap_fields
+  #     type: remap
+  #     inputs: [filter_errors]
+  #     config:
+  #       mappings:
+  #         output_field: ".input_field"
+
+  # ---------------------------------------------------------------------------
+  # Sinks
+  # ---------------------------------------------------------------------------
+  # Each sink consumes messages from sources or transforms.
   sinks:
     - id: console_out
       type: console
+
+      # Specify which upstream nodes feed into this sink
+      # Can be source IDs or transform IDs
       inputs: [api_poller]
+
+      # Sink-specific buffer override (Optional)
+      # buffer:
+      #   size: 256
+      #   strategy: block
+
       config:
+        # =====================================================================
+        # Console Sink Configuration Reference
+        # =====================================================================
+        #
+        # Optional:
+        # ---------
+        #   format: Output format for messages (default: "pretty")
+        #           Options:
+        #             - pretty: Indented, human-readable JSON
+        #             - json:   Compact single-line JSON (for log aggregators)
+        #
+        # =====================================================================
+
         format: pretty

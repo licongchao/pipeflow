@@ -37,10 +37,6 @@ pub enum Error {
     #[cfg(feature = "http-client")]
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
-
-    /// WalkDir error
-    #[error("WalkDir error: {0}")]
-    WalkDir(#[from] walkdir::Error),
 }
 
 impl Error {

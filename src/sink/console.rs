@@ -2,16 +2,16 @@
 //!
 //! Formats and prints pipeline messages to the console for debugging and monitoring.
 
-use std::collections::HashMap;
-
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::message::Message;
 use crate::sink::Sink;
 
 /// Output format for the console sink
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
     /// Pretty-printed JSON with indentation
     #[default]
@@ -21,18 +21,11 @@ pub enum OutputFormat {
 }
 
 /// Console sink configuration
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConsoleSinkConfig {
     /// Output format
+    #[serde(default)]
     pub format: OutputFormat,
-}
-
-impl Default for ConsoleSinkConfig {
-    fn default() -> Self {
-        Self {
-            format: OutputFormat::Pretty,
-        }
-    }
 }
 
 /// Console sink that prints messages to stdout
@@ -48,20 +41,6 @@ impl ConsoleSink {
             id: id.into(),
             config,
         }
-    }
-
-    /// Parse configuration from a HashMap
-    pub fn from_config(id: impl Into<String>, config: &HashMap<String, serde_yaml::Value>) -> Self {
-        let format = config
-            .get("format")
-            .and_then(|v| v.as_str())
-            .map(|s| match s.to_lowercase().as_str() {
-                "json" => OutputFormat::Json,
-                _ => OutputFormat::Pretty,
-            })
-            .unwrap_or_default();
-
-        Self::new(id, ConsoleSinkConfig { format })
     }
 }
 
@@ -103,32 +82,24 @@ mod tests {
     }
 
     #[test]
-    fn test_from_config_default_format() {
-        let config = HashMap::new();
-        let sink = ConsoleSink::from_config("test", &config);
-        assert_eq!(sink.config.format, OutputFormat::Pretty);
+    fn test_config_deserialize_default() {
+        let yaml = "{}";
+        let cfg: ConsoleSinkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.format, OutputFormat::Pretty);
     }
 
     #[test]
-    fn test_from_config_json_format() {
-        let mut config = HashMap::new();
-        config.insert(
-            "format".to_string(),
-            serde_yaml::Value::String("json".to_string()),
-        );
-        let sink = ConsoleSink::from_config("test", &config);
-        assert_eq!(sink.config.format, OutputFormat::Json);
+    fn test_config_deserialize_json_format() {
+        let yaml = "format: json";
+        let cfg: ConsoleSinkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.format, OutputFormat::Json);
     }
 
     #[test]
-    fn test_from_config_pretty_format() {
-        let mut config = HashMap::new();
-        config.insert(
-            "format".to_string(),
-            serde_yaml::Value::String("pretty".to_string()),
-        );
-        let sink = ConsoleSink::from_config("test", &config);
-        assert_eq!(sink.config.format, OutputFormat::Pretty);
+    fn test_config_deserialize_pretty_format() {
+        let yaml = "format: pretty";
+        let cfg: ConsoleSinkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.format, OutputFormat::Pretty);
     }
 
     #[tokio::test]

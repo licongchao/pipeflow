@@ -32,3 +32,19 @@ impl Sink for BlackholeSink {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_blackhole_sink() {
+        let sink = BlackholeSink::new("test_blackhole");
+        assert_eq!(sink.id(), "test_blackhole");
+
+        let msg = Message::new("source", json!({"data": 123}));
+        let result = sink.process(msg).await;
+        assert!(result.is_ok());
+    }
+}

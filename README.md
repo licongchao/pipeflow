@@ -34,46 +34,49 @@ Create a pipeline configuration file `pipeline.yaml`:
 global:
   buffer:
     size: 1024
-    strategy: block # block | drop | disk
+    strategy: block # block | drop
 
 pipeline:
   sources:
-    - id: internal::event
-      type: internal
-
-  transforms:
-    - id: filter_errors
-      type: filter
-      inputs: [internal::event]
+    - id: api_poller
+      type: http_client
       config:
-        condition: '$.severity == "error"'
+        url: "https://httpbin.org/json"
+        interval: "10s"
 
   sinks:
     - id: console
       type: console
-      inputs: [filter_errors]
+      inputs: [api_poller]
       config:
         format: pretty
 ```
 
-### Run
+### Run (Programmatic)
 
-```bash
-pipeflow run pipeline.yaml
+```rust
+use pipeflow::prelude::*;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let config = Config::from_file("pipeline.yaml")?;
+    let engine = Engine::from_config(config)?;
+    engine.run().await
+}
 ```
 
 ## Node Types
 
 ### Sources
 
-| Type          | Description              |
-| ------------- | ------------------------ |
-| `internal`    | Built-in internal source |
-| `http_client` | HTTP polling             |
-| `http_server` | HTTP push/webhook        |
-| `database`    | Database polling/CDC     |
-| `file`        | File watching            |
-| `websocket`   | WebSocket streaming      |
+| Type          | Description              | Status      |
+| ------------- | ------------------------ | ----------- |
+| `internal`    | Built-in internal source | Implemented |
+| `http_client` | HTTP polling             | Implemented |
+| `http_server` | HTTP push/webhook        | Planned     |
+| `database`    | Database polling/CDC     | Planned     |
+| `file`        | File watching            | Planned     |
+| `websocket`   | WebSocket streaming      | Planned     |
 
 **Internal Sources** (fixed IDs):
 
@@ -83,24 +86,24 @@ pipeflow run pipeline.yaml
 
 ### Transforms
 
-| Type        | Description              | I/O   |
-| ----------- | ------------------------ | ----- |
-| `remap`     | Field mapping            | 1:1   |
-| `filter`    | Conditional filtering    | 1:0/1 |
-| `aggregate` | Window-based aggregation | n:m   |
+| Type        | Description              | I/O   | Status  |
+| ----------- | ------------------------ | ----- | ------- |
+| `remap`     | Field mapping            | 1:1   | Planned |
+| `filter`    | Conditional filtering    | 1:0/1 | Planned |
+| `aggregate` | Window-based aggregation | n:m   | Planned |
 
 ### Sinks
 
-| Type        | Description              |
-| ----------- | ------------------------ |
-| `blackhole` | Discard messages         |
-| `console`   | Print to stdout          |
-| `file`      | Write to file            |
-| `database`  | Database insert          |
-| `redis`     | Redis operations         |
-| `notify`    | Email/Telegram/Webhook   |
-| `http_api`  | HTTP API calls           |
-| `internal`  | Route to internal source |
+| Type        | Description              | Status      |
+| ----------- | ------------------------ | ----------- |
+| `blackhole` | Discard messages         | Implemented |
+| `console`   | Print to stdout          | Implemented |
+| `file`      | Write to file            | Planned     |
+| `database`  | Database insert          | Planned     |
+| `redis`     | Redis operations         | Planned     |
+| `notify`    | Email/Telegram/Webhook   | Planned     |
+| `http_api`  | HTTP API calls           | Planned     |
+| `internal`  | Route to internal source | Planned     |
 
 ## Buffer Configuration
 
@@ -165,11 +168,15 @@ pipeflow config show config.yaml --format yaml
 
 | Component         | Status      |
 | ----------------- | ----------- |
-| Core Engine       | In Progress |
-| Internal Sources  | Implemented |
-| Blackhole Sink    | Implemented |
+| Core Engine       | Implemented |
 | Config Validation | Implemented |
+| HTTP Client Source| Implemented |
+| Internal Sources  | Implemented |
+| Console Sink      | Implemented |
+| Blackhole Sink    | Implemented |
+| Transforms        | Planned     |
 | Other Nodes       | Planned     |
+| CLI               | Planned     |
 
 ## Documentation
 

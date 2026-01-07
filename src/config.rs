@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use walkdir::WalkDir;
 
 use crate::error::{Error, Result};
 
@@ -13,8 +12,7 @@ pub struct Config {
     /// Global configuration (e.g. default buffer settings)
     #[serde(default)]
     pub global: GlobalConfig,
-    /// Path to a directory containing additional pipeline configuration files
-    pub pipelines_path: Option<String>,
+
     /// Pipeline definition
     #[serde(default)]
     pub pipeline: PipelineConfig,
@@ -40,109 +38,14 @@ impl Config {
         Ok(serde_yaml::from_str(yaml)?)
     }
 
-    /// Validate path string for security (prevent directory traversal)
-    fn validate_path_safety(path: &str) -> Result<()> {
-        // Check for absolute paths
-        if path.starts_with('/') || path.starts_with('\\') {
-            return Err(Error::config(format!(
-                "Absolute paths not allowed in pipelines_path: '{}'",
-                path
-            )));
-        }
-
-        // Check for parent directory references
-        if path.contains("..") {
-            return Err(Error::config(format!(
-                "Parent directory references (..) not allowed in pipelines_path: '{}'",
-                path
-            )));
-        }
-
-        // Check for Windows-style drive letters (e.g., C:)
-        if path.len() >= 2 && path.chars().nth(1) == Some(':') {
-            return Err(Error::config(format!(
-                "Absolute paths not allowed in pipelines_path: '{}'",
-                path
-            )));
-        }
-
-        Ok(())
-    }
-
     /// Load configuration from a file, including referenced pipelines
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let content = std::fs::read_to_string(path)?;
-        let mut config = Self::from_yaml(&content)?;
-
-        // If pipelines_path is set, load and merge configurations from that directory
-        if let Some(ref pipelines_dir) = config.pipelines_path {
-            // Security: Validate pipelines_path to prevent directory traversal attacks
-            Self::validate_path_safety(pipelines_dir)?;
-
-            let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-            let full_dir = base_dir.join(pipelines_dir);
-
-            // Security: Ensure resolved path is still under base_dir (canonicalize to resolve symlinks)
-            if let (Ok(canonical_base), Ok(canonical_full)) =
-                (base_dir.canonicalize(), full_dir.canonicalize())
-                && !canonical_full.starts_with(&canonical_base)
-            {
-                return Err(Error::config(format!(
-                    "pipelines_path '{}' escapes base directory",
-                    pipelines_dir
-                )));
-            }
-
-            if full_dir.exists() && full_dir.is_dir() {
-                for entry in WalkDir::new(full_dir).min_depth(1).max_depth(1) {
-                    let entry = entry?;
-                    let path = entry.path();
-                    let is_yaml = path
-                        .extension()
-                        .is_some_and(|ext| ext == "yaml" || ext == "yml");
-                    if path.is_file() && is_yaml {
-                        let sub_config = Self::from_file(path)?;
-                        config.merge(sub_config)?;
-                    }
-                }
-            }
-        }
+        let config = Self::from_yaml(&content)?;
 
         config.validate()?;
         Ok(config)
-    }
-
-    /// Load and merge multiple configuration files
-    pub fn from_files(paths: &[impl AsRef<Path>]) -> Result<Self> {
-        let mut config = Config::default();
-        for path in paths {
-            let other = Config::from_file(path)?;
-            config.merge(other)?;
-        }
-
-        config.validate()?;
-        Ok(config)
-    }
-
-    /// Merge another configuration into this one
-    pub fn merge(&mut self, other: Config) -> Result<()> {
-        // Use latest channel/dead_letter config if not default
-        // Logic: if 'other' has non-default values, we might want to take them.
-        // For simplicity in this iteration, we keep the overwrite behavior but could improve it.
-        // However, the user request specifically focused on the pipeline section merging.
-
-        // We only overwrite global settings if they are not default in 'other'
-        // But since we can't easily check 'is_default', we stick to current behavior
-        // or just focus on pipeline merging.
-        // Let's assume the "Main" config holds the global settings.
-
-        // Merge pipeline sections
-        self.pipeline.sources.extend(other.pipeline.sources);
-        self.pipeline.transforms.extend(other.pipeline.transforms);
-        self.pipeline.sinks.extend(other.pipeline.sinks);
-
-        Ok(())
     }
 
     /// Validate configuration (duplicate IDs, input references, cycle detection)
@@ -180,7 +83,6 @@ impl Config {
             }
         }
 
-        // Validate input references exist
         // Validate input references exist
         for transform in &self.pipeline.transforms {
             for input in &transform.inputs {
@@ -326,7 +228,7 @@ pub struct SourceConfig {
     pub buffer: Option<BufferConfig>,
     /// Source-specific configuration
     #[serde(default)]
-    pub config: HashMap<String, serde_yaml::Value>,
+    pub config: serde_yaml::Value,
 }
 
 /// Transform configuration
@@ -344,7 +246,7 @@ pub struct TransformConfig {
     pub buffer: Option<BufferConfig>,
     /// Transform-specific configuration
     #[serde(default)]
-    pub config: HashMap<String, serde_yaml::Value>,
+    pub config: serde_yaml::Value,
 }
 
 /// Sink configuration
@@ -362,7 +264,7 @@ pub struct SinkConfig {
     pub buffer: Option<BufferConfig>,
     /// Sink-specific configuration
     #[serde(default)]
-    pub config: HashMap<String, serde_yaml::Value>,
+    pub config: serde_yaml::Value,
 }
 
 #[cfg(test)]
@@ -526,60 +428,46 @@ pipeline:
     }
 
     #[test]
-    fn test_validate_path_safety_absolute() {
-        let err = Config::validate_path_safety("/etc/passwd").unwrap_err();
-        assert!(err.to_string().contains("Absolute paths not allowed"));
-    }
-
-    #[test]
-    fn test_validate_path_safety_parent_ref() {
-        let err = Config::validate_path_safety("../secret").unwrap_err();
-        assert!(err.to_string().contains("Parent directory references"));
-    }
-
-    #[test]
-    fn test_validate_path_safety_windows_drive() {
-        let err = Config::validate_path_safety("C:\\Windows").unwrap_err();
-        assert!(err.to_string().contains("Absolute paths not allowed"));
-    }
-
-    #[test]
-    fn test_validate_path_safety_valid() {
-        assert!(Config::validate_path_safety("pipelines").is_ok());
-        assert!(Config::validate_path_safety("conf.d/extra").is_ok());
-    }
-
-    #[test]
-    fn test_merge_configs() {
-        let yaml1 = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-"#;
-        let yaml2 = r#"
-pipeline:
-  sources:
-    - id: src2
-      type: http_client
-  sinks:
-    - id: sink1
-      type: console
-      inputs: [src1, src2]
-"#;
-        let mut config1 = Config::from_yaml(yaml1).unwrap();
-        let config2 = Config::from_yaml(yaml2).unwrap();
-        config1.merge(config2).unwrap();
-
-        assert_eq!(config1.pipeline.sources.len(), 2);
-        assert_eq!(config1.pipeline.sinks.len(), 1);
-    }
-
-    #[test]
     fn test_buffer_config_default() {
         let cfg = BufferConfig::default();
         assert_eq!(cfg.size, Some(1024));
         assert_eq!(cfg.strategy, Some(BufferStrategy::Block));
+    }
+
+    #[test]
+    fn test_validate_internal_source_valid() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: internal::dlq
+      type: internal
+  sinks:
+    - id: console
+      type: console
+      inputs: [internal::dlq]
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_validate_internal_source_invalid() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: invalid_internal
+      type: internal
+  sinks:
+    - id: console
+      type: console
+      inputs: [invalid_internal]
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        let err = config.validate().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Internal source must have a built-in id")
+        );
     }
 
     #[test]

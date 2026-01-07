@@ -155,26 +155,27 @@ mod tests {
 
     #[test]
     fn test_message_derive() {
-        let original = Message::new("src1", serde_json::json!({"data": 1}));
+        let mut original = Message::new("src1", serde_json::json!({"data": 1}));
+        // Add a tag to ensure it is NOT inherited by default
+        original.meta.tags.insert("key".into(), "val".into());
         let original_id = original.meta.id;
 
+        // First derivation
         let derived = original.derive("src2", serde_json::json!({"data": 2}));
 
         assert_eq!(derived.meta.source_node, "src2");
         assert_eq!(derived.meta.chain_depth, 1);
         assert_eq!(derived.meta.correlation_id, Some(original_id));
         assert_eq!(derived.payload["data"], 2);
-    }
+        assert!(
+            derived.meta.tags.is_empty(),
+            "Tags should not be inherited by default in derive()"
+        );
 
-    #[test]
-    fn test_message_derive_chain_depth_increments() {
-        let m1 = Message::new("src1", serde_json::json!({}));
-        let m2 = m1.derive("src2", serde_json::json!({}));
-        let m3 = m2.derive("src3", serde_json::json!({}));
-
-        assert_eq!(m1.meta.chain_depth, 0);
-        assert_eq!(m2.meta.chain_depth, 1);
-        assert_eq!(m3.meta.chain_depth, 2);
+        // Second derivation (verifying chain depth increments)
+        let derived2 = derived.derive("src3", serde_json::json!({}));
+        assert_eq!(derived2.meta.chain_depth, 2);
+        assert_eq!(derived2.meta.correlation_id, Some(derived.meta.id));
     }
 
     #[test]
@@ -227,5 +228,24 @@ mod tests {
 
         assert_eq!(deserialized.meta.source_node, "test");
         assert_eq!(deserialized.payload["x"], 123);
+    }
+
+    #[test]
+    fn test_message_deserialization_defaults() {
+        // Test that missing optional fields (tags) are handled correctly via #[serde(default)]
+        let json = r#"{
+            "meta": {
+                "id": "018d9ba3-8c43-7f28-8000-000000000000",
+                "timestamp": 1709300000000,
+                "source_node": "test_src",
+                "chain_depth": 0
+            },
+            "payload": null
+        }"#;
+
+        let msg: Message =
+            serde_json::from_str(json).expect("Should deserialize with default tags");
+        assert!(msg.meta.tags.is_empty());
+        assert!(msg.meta.correlation_id.is_none());
     }
 }

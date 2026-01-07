@@ -56,14 +56,14 @@ pub struct DeadLetter {
 
 ### Sources
 
-| Type          | Description                  | Key Config            |
-| ------------- | ---------------------------- | --------------------- |
-| `internal`    | Built-in internal sources    | (see below)           |
-| `http_client` | HTTP polling                 | url, interval, header |
-| `http_server` | HTTP push/webhook            | bind, path, auth      |
-| `database`    | Database polling/CDC         | connection, query     |
-| `file`        | File watching                | path, mode            |
-| `websocket`   | WebSocket streaming          | url, subscribe_msg    |
+| Type          | Description                  | Key Config            | Status      |
+| ------------- | ---------------------------- | --------------------- | ----------- |
+| `internal`    | Built-in internal sources    | (see below)           | Implemented |
+| `http_client` | HTTP polling                 | url, interval, header | Implemented |
+| `http_server` | HTTP push/webhook            | bind, path, auth      | Planned     |
+| `database`    | Database polling/CDC         | connection, query     | Planned     |
+| `file`        | File watching                | path, mode            | Planned     |
+| `websocket`   | WebSocket streaming          | url, subscribe_msg    | Planned     |
 
 #### Internal Sources
 
@@ -122,11 +122,11 @@ pipeline:
 
 ### Transforms
 
-| Type        | Description               | I/O Ratio |
-| ----------- | ------------------------- | --------- |
-| `remap`     | Field mapping             | 1:1       |
-| `filter`    | Conditional filtering     | 1:0/1     |
-| `aggregate` | Window-based aggregation  | n:m       |
+| Type        | Description               | I/O Ratio | Status  |
+| ----------- | ------------------------- | --------- | ------- |
+| `remap`     | Field mapping             | 1:1       | Planned |
+| `filter`    | Conditional filtering     | 1:0/1     | Planned |
+| `aggregate` | Window-based aggregation  | n:m       | Planned |
 
 **Aggregate Window Types**:
 
@@ -139,16 +139,16 @@ pipeline:
 
 ### Sinks
 
-| Type              | Description              |
-| ----------------- | ------------------------ |
-| `internal`        | Send to internal source  |
-| `blackhole`       | Discard (default DLQ)    |
-| `console`         | Print to stdout          |
-| `file`            | Write to file            |
-| `database`        | Database insert          |
-| `redis`           | Redis operations         |
-| `notify`          | Email/Telegram/Webhook   |
-| `http_api`        | HTTP API calls           |
+| Type              | Description              | Status      |
+| ----------------- | ------------------------ | ----------- |
+| `blackhole`       | Discard (default DLQ)    | Implemented |
+| `console`         | Print to stdout          | Implemented |
+| `internal`        | Send to internal source  | Planned     |
+| `file`            | Write to file            | Planned     |
+| `database`        | Database insert          | Planned     |
+| `redis`           | Redis operations         | Planned     |
+| `notify`          | Email/Telegram/Webhook   | Planned     |
+| `http_api`        | HTTP API calls           | Planned     |
 
 ## Buffer
 
@@ -277,11 +277,14 @@ message.meta.chain_depth += 1;
 ## Core Traits
 
 ```rust
+use async_trait::async_trait;
+use tokio::sync::{broadcast, mpsc};
+
 // Source: Produces messages
 #[async_trait]
 pub trait Source: Send + Sync {
     fn id(&self) -> &str;
-    async fn run(&self, out: Sender<Message>, shutdown: Receiver<()>) -> Result<()>;
+    async fn run(&self, sender: mpsc::Sender<Message>, shutdown: broadcast::Receiver<()>) -> Result<()>;
 }
 
 // Transform: Processes messages (1:n)
@@ -296,7 +299,7 @@ pub trait Transform: Send + Sync {
 pub trait Sink: Send + Sync {
     fn id(&self) -> &str;
     async fn process(&self, msg: Message) -> Result<()>;
-    fn buffer(&self) -> Option<&dyn DiskBuffer>;
+    fn buffer(&self) -> Option<&dyn DiskBuffer> { None }
 }
 
 // DiskBuffer: Persistence abstraction

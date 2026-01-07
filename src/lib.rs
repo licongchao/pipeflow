@@ -21,7 +21,7 @@
 //!     type: http_client
 //!     config:
 //!       url: "https://api.example.com/data"
-//!       interval_secs: 60
+//!       interval: "1m" # supports "30s", "5m", "1h 30m", etc.
 //!
 //! transforms:
 //!   - id: mapper
