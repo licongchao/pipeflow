@@ -1,0 +1,79 @@
+#![allow(dead_code)]
+
+use std::path::Path;
+use std::time::Duration;
+use tokio::time::sleep;
+
+/// Waits for a file to exist and contain at least one line.
+/// Returns the file content if successful, panics on timeout.
+pub async fn wait_for_file_content(path: impl AsRef<Path>, timeout: Duration) -> String {
+    let start = std::time::Instant::now();
+    let path = path.as_ref();
+
+    while start.elapsed() < timeout {
+        match std::fs::read_to_string(path) {
+            Ok(content) if !content.trim().is_empty() => return content,
+            _ => {}
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    panic!("Timeout waiting for file content at: {}", path.display());
+}
+
+/// Waits for a file to contain at least `min_lines` lines.
+pub async fn wait_for_lines(
+    path: impl AsRef<Path>,
+    min_lines: usize,
+    timeout: Duration,
+) -> Vec<String> {
+    let start = std::time::Instant::now();
+    let path = path.as_ref();
+
+    while start.elapsed() < timeout {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
+            if lines.len() >= min_lines {
+                return lines;
+            }
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    panic!(
+        "Timeout waiting for {} lines at: {}",
+        min_lines,
+        path.display()
+    );
+}
+
+/// Waits for the mock server to receive at least `count` requests.
+pub async fn wait_for_requests(server: &wiremock::MockServer, count: usize, timeout: Duration) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        if server
+            .received_requests()
+            .await
+            .map(|r| r.len())
+            .unwrap_or(0)
+            >= count
+        {
+            return;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+
+    // We don't panic here strictly if we want to assert explicitly in the test,
+    // but helper usually implies "wait or fail".
+    // For now let's just return and let the test assertion fail if needed,
+    // OR panic to be consistent. Let's panic to be consistent with other helpers.
+    panic!(
+        "Timeout waiting for {} requests. Received: {}",
+        count,
+        server
+            .received_requests()
+            .await
+            .map(|r| r.len())
+            .unwrap_or(0)
+    );
+}

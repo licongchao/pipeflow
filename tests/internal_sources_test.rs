@@ -1,5 +1,7 @@
 //! E2E tests for internal sources (DLQ, Event, Alert)
 
+mod common;
+
 use std::fs;
 use std::time::Duration;
 
@@ -72,8 +74,8 @@ pipeline:
         .await
         .expect("Failed to send dead letter");
 
-    // Give time for message to be processed and written to file
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Wait for file content
+    let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     // Shutdown pipeline
     let _ = shutdown_tx.send(());
@@ -81,8 +83,6 @@ pipeline:
 
     // Verify output file contains the dead letter
     assert!(output_path.exists(), "Output file should exist");
-
-    let file_content = fs::read_to_string(&output_path).expect("Read output file");
     assert!(!file_content.is_empty(), "Output file should not be empty");
 
     // Parse the JSONL line
@@ -157,7 +157,7 @@ pipeline:
         .await
         .expect("Failed to send event");
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let _ = timeout(Duration::from_secs(5), engine_handle).await;
@@ -165,7 +165,6 @@ pipeline:
     // Verify output
     assert!(output_path.exists(), "Output file should exist");
 
-    let file_content = fs::read_to_string(&output_path).expect("Read output file");
     let line = file_content
         .lines()
         .next()
@@ -230,7 +229,7 @@ pipeline:
         .await
         .expect("Failed to send alert");
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let _ = timeout(Duration::from_secs(5), engine_handle).await;
@@ -238,7 +237,6 @@ pipeline:
     // Verify output
     assert!(output_path.exists(), "Output file should exist");
 
-    let file_content = fs::read_to_string(&output_path).expect("Read output file");
     let line = file_content
         .lines()
         .next()
@@ -326,7 +324,10 @@ pipeline:
     channels.event.send(event).await.unwrap();
     channels.alert.send(alert).await.unwrap();
 
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Wait for all files to be populated
+    common::wait_for_file_content(&dlq_path, Duration::from_secs(5)).await;
+    common::wait_for_file_content(&event_path, Duration::from_secs(5)).await;
+    common::wait_for_file_content(&alert_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let _ = timeout(Duration::from_secs(5), engine_handle).await;

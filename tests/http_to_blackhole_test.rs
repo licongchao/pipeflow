@@ -8,6 +8,8 @@
 //! The wiremock server expectations verify that data flows through
 //! the pipeline by confirming HTTP requests are made.
 
+mod common;
+
 use std::time::Duration;
 
 use pipeflow::config::Config;
@@ -47,7 +49,7 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "200ms"
+        interval: "100ms"
   sinks:
     - id: blackhole
       type: blackhole
@@ -69,8 +71,8 @@ pipeline:
             .await
     });
 
-    // Run for ~1.5 seconds to allow multiple poll cycles
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Run until we have 5 requests
+    common::wait_for_requests(&mock_server, 5, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -114,12 +116,12 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "300ms"
+        interval: "100ms"
     - id: source_b
       type: http_client
       config:
         url: "{}"
-        interval: "300ms"
+        interval: "100ms"
   sinks:
     - id: discard_all
       type: blackhole
@@ -143,7 +145,8 @@ pipeline:
     });
 
     // Wait enough for both sources to make requests
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    common::wait_for_requests(&mock_server_a, 1, Duration::from_secs(5)).await;
+    common::wait_for_requests(&mock_server_b, 1, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -181,7 +184,7 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "100ms"
+        interval: "50ms"
   sinks:
     - id: blackhole
       type: blackhole
@@ -203,8 +206,8 @@ pipeline:
             .await
     });
 
-    // Run for ~2 seconds under continuous load
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Run until we have 10 requests
+    common::wait_for_requests(&mock_server, 10, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");

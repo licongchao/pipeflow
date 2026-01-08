@@ -10,6 +10,8 @@
 //! data from the mock server. The wiremock expectations serve as proof
 //! that the pipeline is operating correctly.
 
+mod common;
+
 use std::time::Duration;
 
 use pipeflow::config::Config;
@@ -52,7 +54,7 @@ pipeline:
       type: http_client
       config:
         url: "{}/api/health"
-        interval: "500ms"
+        interval: "100ms"
   sinks:
     - id: console_out
       type: console
@@ -74,8 +76,8 @@ pipeline:
             .await
     });
 
-    // Allow time for at least one poll cycle
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Wait for at least one poll cycle
+    common::wait_for_requests(&mock_server, 1, Duration::from_secs(5)).await;
 
     // Shutdown gracefully
     let _ = shutdown_tx.send(());
@@ -118,7 +120,7 @@ pipeline:
       type: http_client
       config:
         url: "{}/api/data"
-        interval: "300ms"
+        interval: "100ms"
   sinks:
     - id: console_out
       type: console
@@ -140,8 +142,8 @@ pipeline:
             .await
     });
 
-    // Wait long enough for error + recovery cycles
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Wait long enough for error + recovery cycles (2 fails + 1 success = 3 total)
+    common::wait_for_requests(&mock_server, 3, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -175,7 +177,7 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "300ms"
+        interval: "100ms"
   sinks:
     - id: console_out
       type: console
@@ -198,7 +200,7 @@ pipeline:
     });
 
     // Wait for at least 3 poll cycles
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    common::wait_for_requests(&mock_server, 3, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");

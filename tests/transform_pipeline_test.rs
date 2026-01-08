@@ -15,6 +15,8 @@ use pipeflow::engine::Engine;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod common;
+
 // =============================================================================
 // Filter Step Tests
 // =============================================================================
@@ -80,13 +82,13 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok(), "Engine should shutdown gracefully");
 
-    let content = std::fs::read_to_string(&output_path).expect("Failed to read output");
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty(), "File should contain at least one line");
@@ -157,7 +159,8 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // Wait for requests to be sure processing happened
+    common::wait_for_requests(&mock_server, 2, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -242,13 +245,13 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
-    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty(), "File should contain remapped messages");
@@ -337,13 +340,13 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
-    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(
@@ -429,13 +432,13 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
-    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(
@@ -515,13 +518,13 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
-    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(

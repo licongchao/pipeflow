@@ -14,6 +14,8 @@ use pipeflow::engine::Engine;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod common;
+
 /// Scenario: Both Sinks Receive Same Messages
 ///
 /// Verifies that a single source can broadcast to multiple sinks.
@@ -75,18 +77,14 @@ pipeline:
             .await
     });
 
-    // Allow at least one poll cycle
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok(), "Engine should shutdown gracefully");
 
-    // Verify file content - this proves both sinks received messages
-    let content = std::fs::read_to_string(&output_path).expect("Failed to read output file");
     let lines: Vec<&str> = content.lines().collect();
-
-    assert!(!lines.is_empty(), "File should contain at least one line");
 
     // Parse first line as JSON and verify payload
     let parsed: serde_json::Value =
@@ -154,15 +152,13 @@ pipeline:
     });
 
     // Wait for at least 3 poll cycles
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    let lines = common::wait_for_lines(&output_path, 3, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
     // Verify multiple lines in file
-    let content = std::fs::read_to_string(&output_path).unwrap();
-    let lines: Vec<&str> = content.lines().collect();
 
     assert!(
         lines.len() >= 3,
@@ -240,14 +236,26 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for file changes (overwrite mode)
+    // Since we can't easily wait for "overwrite", we wait for the loop to fetch data
+    let start = std::time::Instant::now();
+    let mut content = String::new();
+    while start.elapsed() < Duration::from_secs(5) {
+        match std::fs::read_to_string(&output_path) {
+            Ok(c) if !c.contains("old content") && c.contains("test") => {
+                content = c;
+                break;
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
     // Verify old content is gone (overwrite mode worked)
-    let content = std::fs::read_to_string(&output_path).unwrap();
     assert!(
         !content.contains("old content"),
         "Old content should be overwritten"
@@ -335,14 +343,14 @@ pipeline:
     });
 
     // Wait for a bit
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for a bit
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
     // Verify file content has messages from BOTH sources
-    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty());
@@ -468,14 +476,15 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for both output files
+    let content_a = common::wait_for_file_content(&output_path_a, Duration::from_secs(5)).await;
+    let content_b = common::wait_for_file_content(&output_path_b, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
 
     // Verify Sink A: Should have src1 and src2, BUT NOT src3
-    let content_a = std::fs::read_to_string(&output_path_a).unwrap();
     assert!(
         content_a.contains(r#""source":"src1""#),
         "Sink A missing src1"
@@ -490,7 +499,6 @@ pipeline:
     );
 
     // Verify Sink B: Should have src2 and src3, BUT NOT src1
-    let content_b = std::fs::read_to_string(&output_path_b).unwrap();
     assert!(
         !content_b.contains(r#""source":"src1""#),
         "Sink B should NOT have src1"

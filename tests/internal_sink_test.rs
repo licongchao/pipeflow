@@ -5,6 +5,8 @@
 //! 2. Sending an Event through the internal sink
 //! 3. Verifying the Event flows from the sink -> internal source -> file
 
+mod common;
+
 use std::fs;
 use std::time::Duration;
 
@@ -65,7 +67,8 @@ pipeline:
             .await;
     });
 
-    // Give pipeline time to start
+    // Give pipeline time to start (this short sleep is unavoidable as we need to wait for subscribe)
+    // but we can minimize it. In real reliable test we might want a "ready" signal.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Send an Event through the channel (simulating what internal sink would do)
@@ -74,7 +77,7 @@ pipeline:
     channels.event.send(event).await.expect("Send event");
 
     // Wait for message to be processed and written to file
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     // Shutdown pipeline
     let _ = shutdown_tx.send(());
@@ -82,8 +85,6 @@ pipeline:
 
     // Verify output file
     assert!(output_path.exists(), "Output file should exist");
-
-    let file_content = fs::read_to_string(&output_path).expect("Read output file");
     assert!(!file_content.is_empty(), "Output file should not be empty");
 
     // Parse and verify the Event structure
@@ -160,8 +161,10 @@ pipeline:
             .await;
     });
 
-    // Wait for HTTP request
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Wait for HTTP request attempting to fire
+    // Since we expect failure, we can't wait for success file.
+    // We just wait a reasonable time for the http request to happen.
+    tokio::time::sleep(Duration::from_secs(2)).await;
 
     // Shutdown pipeline
     let _ = shutdown_tx.send(());

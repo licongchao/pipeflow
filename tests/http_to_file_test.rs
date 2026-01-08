@@ -7,6 +7,8 @@
 //!
 //! Each test uses a temp file that is verified after pipeline shutdown.
 
+mod common;
+
 use std::time::Duration;
 
 use pipeflow::config::Config;
@@ -41,7 +43,7 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "300ms"
+        interval: "100ms"
   sinks:
     - id: file_sink
       type: file
@@ -67,15 +69,14 @@ pipeline:
             .await
     });
 
-    // Allow at least one poll cycle
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for content to appear instead of sleeping blindly
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
+    // Shutdown gracefully
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok(), "Engine should shutdown gracefully");
 
-    // Verify file content
-    let content = std::fs::read_to_string(&output_path).expect("Failed to read output file");
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty(), "File should contain at least one line");
@@ -117,7 +118,7 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "200ms"
+        interval: "100ms"
   sinks:
     - id: file_out
       type: file
@@ -142,16 +143,12 @@ pipeline:
             .await
     });
 
-    // Wait for at least 3 poll cycles
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    // Wait for at least 3 lines
+    let lines = common::wait_for_lines(&output_path, 3, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok(), "Engine should run without error");
-
-    // Verify multiple lines in file
-    let content = std::fs::read_to_string(&output_path).unwrap();
-    let lines: Vec<&str> = content.lines().collect();
 
     assert!(
         lines.len() >= 3,
@@ -196,7 +193,7 @@ pipeline:
       type: http_client
       config:
         url: "{}"
-        interval: "300ms"
+        interval: "100ms"
   sinks:
     - id: file_out
       type: file
@@ -222,22 +219,32 @@ pipeline:
             .await
     });
 
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Wait for file content to NOT act like append (check for new content)
+    // Here we can just wait for *any* content that matches our expectation,
+    // assuming it overwrites quickly. But since overwrite is open-mode, it happens
+    // on sink init.
+
+    // We'll loop until we see "new": true
+    let start = std::time::Instant::now();
+    let mut success = false;
+    while start.elapsed() < Duration::from_secs(5) {
+        match std::fs::read_to_string(&output_path) {
+            Ok(content)
+                if content.contains(r#""new":true"#) && !content.contains("existing content") =>
+            {
+                success = true;
+                break;
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(
+        success,
+        "File should contain new content and NO old content"
+    );
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
-
-    // Verify old content is gone and new content exists
-    let content = std::fs::read_to_string(&output_path).unwrap();
-    assert!(
-        !content.contains("existing content"),
-        "Old content should be overwritten"
-    );
-
-    let lines: Vec<&str> = content.lines().collect();
-    assert!(!lines.is_empty(), "File should have new content");
-
-    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
-    assert_eq!(parsed["payload"]["new"], true);
 }
