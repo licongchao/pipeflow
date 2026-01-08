@@ -69,6 +69,48 @@ pipeline:
         format: pretty
 ```
 
+#### Wiring Nodes: `inputs` vs `outputs`
+
+Pipeflow supports two equivalent ways to define edges:
+
+- **Pull-style (recommended)**: declare `inputs` on transforms/sinks.
+- **Push-style**: declare `outputs` on sources/transforms and omit `inputs` on consumers.
+  Pipeflow will normalize `outputs` into downstream `inputs` at load time.
+
+Example (push-style):
+
+```yaml
+pipeline:
+  sources:
+    - id: api_poller
+      type: http_client
+      outputs: [console]
+      config:
+        url: "https://httpbin.org/json"
+
+  sinks:
+    - id: console
+      type: console
+      # inputs omitted: will be filled from outputs during normalization
+      config:
+        format: pretty
+```
+
+#### Loading from a directory
+
+All commands that accept `CONFIG` also accept a **directory**. When a directory is provided,
+pipeflow loads all `*.yaml` / `*.yml` files in **lexical order** and merges them into a single
+configuration before normalization and validation.
+
+This is useful for larger pipelines:
+
+```bash
+# Directory-based config
+pipeflow run ./configs/
+pipeflow config validate ./configs/
+pipeflow config show ./configs/ --format yaml
+```
+
 ### Run (Programmatic)
 
 ```rust
@@ -104,6 +146,9 @@ async fn main() -> Result<()> {
 
 To route pipeline data into an internal channel, use the `internal` sink with a `target`
 and make sure the corresponding internal source is configured (e.g., `internal::event`).
+
+Note: An `internal` sink **without** a `target` is treated as a convenience and is normalized
+to a `console` sink with `format: jsonl`.
 
 ### Transforms
 
@@ -157,9 +202,19 @@ pipeflow run config.yaml
 # Validate configuration
 pipeflow config validate config.yaml
 
-# Show merged configuration
+# Show pipeline graph (ASCII)
+pipeflow config graph config.yaml
+
+# Show merged + normalized configuration
 pipeflow config show config.yaml --format yaml
 ```
+
+Notes:
+
+- `pipeflow config validate` checks YAML structure and pipeline wiring (IDs, references, cycles,
+  internal routing). It does **not** validate node-specific `config` contents (e.g. required
+  `http_client.url`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
+- If you use directory-based configs, `config show` displays the merged + normalized result.
 
 ## Development Status
 

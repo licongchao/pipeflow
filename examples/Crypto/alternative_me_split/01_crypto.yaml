@@ -1,0 +1,140 @@
+pipeline:
+  sources:
+    # External: Bitcoin price ticker
+    - id: bitcoin_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/bitcoin/?structure=array"
+        interval: "60s"
+
+    # External: Ethereum price ticker
+    - id: ethereum_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/ethereum/?structure=array"
+        interval: "60s"
+
+  transforms:
+    # -------------------------------------------------------------------------
+    # Remap: Bitcoin/Ethereum API response -> clean format
+    # -------------------------------------------------------------------------
+    - id: remap_crypto_currency
+      inputs: [bitcoin_api, ethereum_api]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].rank"
+                to: "$.rank"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+              - from: "alternative.me"
+                to: "$.source"
+            keep_unmapped: false
+
+    # -------------------------------------------------------------------------
+    # Filter: Significant price changes
+    # -------------------------------------------------------------------------
+    - id: filter_significant_change
+      inputs: [remap_crypto_currency]
+      steps:
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.percent_change_7d"
+                operator: abs_gt
+                value: 2
+              - field: "$.percent_change_24h"
+                operator: abs_gt
+                value: 3
+              - field: "$.percent_change_1h"
+                operator: abs_gt
+                value: 4
+
+    # -------------------------------------------------------------------------
+    # Schema Map: crypto data -> Event schema
+    # -------------------------------------------------------------------------
+    - id: to_event
+      inputs: [filter_significant_change]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.name"
+                to: "$.name"
+              - from: "$.last_updated"
+                to: "$.timestamp"
+              - from: "$.price"
+                to: "$.payload.price"
+              - from: "$.symbol"
+                to: "$.payload.symbol"
+              - from: "$.percent_change_24h"
+                to: "$.payload.change_24h"
+            keep_unmapped: false
+
+    # -------------------------------------------------------------------------
+    # Schema Map: crypto data -> Alert schema
+    # -------------------------------------------------------------------------
+    - id: to_alert
+      inputs: [filter_significant_change]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.name"
+                to: "$.name"
+              - from: "$.last_updated"
+                to: "$.timestamp"
+              - from: "Price alert for {{ $.name }}: 1h {{ $.percent_change_1h }}% | 24h {{ $.percent_change_24h }}% | 7d {{ $.percent_change_7d }}%"
+                to: "$.message"
+              - from: "warning"
+                to: "$.severity"
+            keep_unmapped: false
+
+  sinks:
+    # All remapped data -> Console (for monitoring)
+    - id: console_output
+      type: console
+      inputs: [remap_crypto_currency]
+      config:
+        format: text
+
+    # Crypto currency data -> TSV file (append mode for time series)
+    - id: crypto_currency_file_output
+      type: file
+      inputs: [remap_crypto_currency]
+      config:
+        path: "./data/crypto_prices.tsv"
+        format: tsv
+        append: true
+        include_header: true
+
+    # -------------------------------------------------------------------------
+    # Internal Sinks - Route to internal channels
+    # -------------------------------------------------------------------------
+    - id: send_to_event
+      type: internal
+      inputs: [to_event]
+      config:
+        target: "internal::event"
+
+    - id: send_to_alert
+      type: internal
+      inputs: [to_alert]
+      config:
+        target: "internal::alert"

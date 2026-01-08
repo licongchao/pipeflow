@@ -38,17 +38,204 @@ impl Config {
         Ok(serde_yaml::from_str(yaml)?)
     }
 
-    /// Load configuration from a YAML file and validate it.
+    /// Load configuration from a YAML file or directory of YAML files and validate it.
+    ///
+    /// If `path` is a directory, all `*.yaml` and `*.yml` files in it satisfy
+    /// be loaded in alphabetical order and merged.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-        let content = std::fs::read_to_string(path)?;
-        let config = Self::from_yaml(&content)?;
+        let mut config = Config::default();
 
+        if path.is_dir() {
+            let mut entries: Vec<_> = std::fs::read_dir(path)?
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .map(|ext| ext == "yaml" || ext == "yml")
+                        .unwrap_or(false)
+                })
+                .collect();
+
+            // Sort to ensure deterministic loading order
+            entries.sort();
+
+            if entries.is_empty() {
+                return Err(Error::config(format!(
+                    "No .yaml or .yml files found in directory: {:?}",
+                    path
+                )));
+            }
+
+            for entry in entries {
+                let content = std::fs::read_to_string(&entry)?;
+                let partial = Self::from_yaml(&content)?;
+                config.merge(partial);
+            }
+        } else {
+            let content = std::fs::read_to_string(path)?;
+            config = Self::from_yaml(&content)?;
+        }
+
+        config.normalize()?;
         config.validate()?;
         Ok(config)
     }
 
-    /// Validate configuration (duplicate IDs, input references, cycle detection)
+    /// Merge another configuration into this one
+    pub fn merge(&mut self, other: Config) {
+        // Merge global config (override)
+        if other.global.output_buffer_size.is_some() {
+            self.global.output_buffer_size = other.global.output_buffer_size;
+        }
+
+        // Merge pipeline config
+        self.pipeline.sources.extend(other.pipeline.sources);
+        self.pipeline.transforms.extend(other.pipeline.transforms);
+        self.pipeline.sinks.extend(other.pipeline.sinks);
+    }
+
+    /// Normalize configuration:
+    /// - Resolve 'outputs' (push) to 'inputs' (pull)
+    /// - Auto-create missing internal sources referenced in inputs
+    /// - Default internal sinks with no target to console/jsonl
+    pub fn normalize(&mut self) -> Result<()> {
+        // 0. Resolve 'outputs' fields to 'inputs'
+        let mut extra_inputs: HashMap<String, Vec<String>> = HashMap::new();
+
+        for source in &self.pipeline.sources {
+            for target in &source.outputs {
+                extra_inputs
+                    .entry(target.clone())
+                    .or_default()
+                    .push(source.id.clone());
+            }
+        }
+        for transform in &self.pipeline.transforms {
+            for target in &transform.outputs {
+                extra_inputs
+                    .entry(target.clone())
+                    .or_default()
+                    .push(transform.id.clone());
+            }
+        }
+
+        // Apply extra inputs to transforms
+        for transform in &mut self.pipeline.transforms {
+            if let Some(extras) = extra_inputs.remove(&transform.id) {
+                transform.inputs.extend(extras);
+            }
+            transform.inputs.sort();
+            transform.inputs.dedup();
+        }
+
+        // Apply extra inputs to sinks
+        for sink in &mut self.pipeline.sinks {
+            if let Some(extras) = extra_inputs.remove(&sink.id) {
+                sink.inputs.extend(extras);
+            }
+            sink.inputs.sort();
+            sink.inputs.dedup();
+        }
+
+        // If extra_inputs is not empty, it means some outputs target non-existent nodes
+        // (Note: sources can't be targets of outputs in this version)
+        if !extra_inputs.is_empty() {
+            let mut unknown_targets: Vec<_> = extra_inputs.keys().collect();
+            unknown_targets.sort();
+            return Err(Error::config(format!(
+                "Configuration error: 'outputs' references unknown targets: {:?}",
+                unknown_targets
+            )));
+        }
+
+        let mut existing_source_ids: HashSet<String> =
+            self.pipeline.sources.iter().map(|s| s.id.clone()).collect();
+
+        // 1. Identify referenced internal sources that are missing
+        let mut missing_internal_sources = HashSet::new();
+
+        let mut check_input = |input: &str| {
+            if input.starts_with("internal::") && !existing_source_ids.contains(input) {
+                missing_internal_sources.insert(input.to_string());
+            }
+        };
+
+        for transform in &self.pipeline.transforms {
+            for input in &transform.inputs {
+                check_input(input);
+            }
+        }
+        for sink in &self.pipeline.sinks {
+            for input in &sink.inputs {
+                check_input(input);
+            }
+        }
+
+        // 2. Add missing internal sources
+        for id in missing_internal_sources {
+            // Validate it's a known internal ID type
+            use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
+            if !is_valid_internal_id(&id) {
+                return Err(Error::config(format!(
+                    "Auto-creation failed: '{}' is not a valid internal source ID. Valid IDs: {}",
+                    id,
+                    VALID_INTERNAL_IDS.join(", ")
+                )));
+            }
+
+            tracing::info!("Auto-creating implicit internal source: {}", id);
+            self.pipeline.sources.push(SourceConfig {
+                id: id.clone(),
+                source_type: "internal".to_string(),
+                outputs: vec![],
+                output_buffer_size: None,
+                config: serde_yaml::Value::Null,
+            });
+            existing_source_ids.insert(id);
+        }
+
+        // 3. Fix internal sinks with no target -> console jsonl
+        for sink in &mut self.pipeline.sinks {
+            if sink.sink_type == "internal" {
+                let has_target = sink.config.get("target").is_some();
+                if !has_target {
+                    tracing::info!(
+                        "Sink '{}' is type 'internal' but has no target. Defaulting to Console JSONL.",
+                        sink.id
+                    );
+                    sink.sink_type = "console".to_string();
+                    sink.config = serde_yaml::from_str("format: jsonl").unwrap();
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Return all input edges in the pipeline (input/emitter -> consumer).
+    ///
+    /// This only includes edges implied by `inputs` on transforms and sinks.
+    /// Sources are emitters only and never consumers in the current model.
+    pub fn input_edges(&self) -> Vec<(&str, &str)> {
+        let mut edges = Vec::new();
+
+        for transform in &self.pipeline.transforms {
+            for input in &transform.inputs {
+                edges.push((input.as_str(), transform.id.as_str()));
+            }
+        }
+
+        for sink in &self.pipeline.sinks {
+            for input in &sink.inputs {
+                edges.push((input.as_str(), sink.id.as_str()));
+            }
+        }
+
+        edges
+    }
+
+    /// Validate configuration (duplicate IDs, input references, cycle detection, unused nodes)
     pub fn validate(&self) -> Result<()> {
         let mut ids: HashSet<&str> = HashSet::new();
         let mut source_ids: HashSet<&str> = HashSet::new();
@@ -112,34 +299,25 @@ impl Config {
             // fails at runtime because there is no corresponding internal source task
             // (channel receiver) running.
             if sink.sink_type == "internal" {
-                #[derive(Debug, Deserialize)]
-                struct InternalSinkTargetConfig {
-                    target: String,
-                }
-
-                let cfg: InternalSinkTargetConfig = serde_yaml::from_value(sink.config.clone())
-                    .map_err(|e| {
-                        Error::config(format!(
-                            "Internal sink '{}' has invalid config: {}",
-                            sink.id, e
-                        ))
-                    })?;
+                let target = sink.internal_target()?.ok_or_else(|| {
+                    Error::config(format!("Internal sink '{}' is missing target", sink.id))
+                })?;
 
                 use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
-                if !is_valid_internal_id(&cfg.target) {
+                if !is_valid_internal_id(&target) {
                     return Err(Error::config(format!(
                         "Internal sink '{}' has invalid target '{}'. Valid targets are: {}",
                         sink.id,
-                        cfg.target,
+                        target,
                         VALID_INTERNAL_IDS.join(", ")
                     )));
                 }
 
-                if !internal_source_ids.contains(cfg.target.as_str()) {
+                if !internal_source_ids.contains(target.as_str()) {
                     return Err(Error::config(format!(
                         "Internal sink '{}' targets '{}' but that internal source is not configured. \
                          Add a source with id '{}' and type 'internal'.",
-                        sink.id, cfg.target, cfg.target
+                        sink.id, target, target
                     )));
                 }
             }
@@ -151,6 +329,9 @@ impl Config {
             HashSet::with_capacity(source_ids.len() + transform_ids.len());
         emitter_ids.extend(source_ids.iter().copied());
         emitter_ids.extend(transform_ids.iter().copied());
+
+        // Track used emitters to detect orphans
+        let mut used_emitter_ids: HashSet<&str> = HashSet::new();
 
         // Validate input references exist and are emitters
         for transform in &self.pipeline.transforms {
@@ -168,6 +349,7 @@ impl Config {
                         transform.id, input
                     )));
                 }
+                used_emitter_ids.insert(input);
             }
         }
         for sink in &self.pipeline.sinks {
@@ -185,6 +367,27 @@ impl Config {
                         sink.id, input
                     )));
                 }
+                used_emitter_ids.insert(input);
+            }
+        }
+
+        // Check for unused sources
+        for source in &self.pipeline.sources {
+            if !used_emitter_ids.contains(source.id.as_str()) {
+                return Err(Error::config(format!(
+                    "Source '{}' is not used by any transform or sink",
+                    source.id
+                )));
+            }
+        }
+
+        // Check for unused transforms
+        for transform in &self.pipeline.transforms {
+            if !used_emitter_ids.contains(transform.id.as_str()) {
+                return Err(Error::config(format!(
+                    "Transform '{}' is not used by any transform or sink",
+                    transform.id
+                )));
             }
         }
 
@@ -199,29 +402,30 @@ impl Config {
         // Build adjacency list: node_id -> list of downstream node_ids
         let mut graph: HashMap<&str, Vec<&str>> = HashMap::new();
 
-        // Initialize all nodes with empty adjacency lists
+        // Ensure all nodes exist in the graph even if they have no outgoing edges.
         for source in &self.pipeline.sources {
-            graph.entry(&source.id).or_default();
+            graph.entry(source.id.as_str()).or_default();
         }
         for transform in &self.pipeline.transforms {
-            graph.entry(&transform.id).or_default();
-            // Add edge from inputs to this transform
-            for input in &transform.inputs {
-                graph.entry(input).or_default().push(&transform.id);
-            }
+            graph.entry(transform.id.as_str()).or_default();
         }
         for sink in &self.pipeline.sinks {
-            graph.entry(&sink.id).or_default();
-            // Add edge from inputs to this sink
-            for input in &sink.inputs {
-                graph.entry(input).or_default().push(&sink.id);
-            }
+            graph.entry(sink.id.as_str()).or_default();
+        }
+
+        // Add edges from inputs to their consumers.
+        for (from, to) in self.input_edges() {
+            graph.entry(from).or_default().push(to);
         }
 
         // Track visited nodes: 0 = unvisited, 1 = in current path, 2 = done
         let mut state: HashMap<&str, u8> = HashMap::new();
 
-        for node in graph.keys() {
+        // Iterate deterministically for stable error messages.
+        let mut nodes: Vec<&str> = graph.keys().copied().collect();
+        nodes.sort_unstable();
+
+        for node in nodes {
             if let Some(cycle_node) = Self::dfs_detect_cycle(node, &graph, &mut state) {
                 return Err(Error::config(format!(
                     "Cycle detected in pipeline at node '{}'",
@@ -264,19 +468,17 @@ impl Config {
 const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 1024;
 
 /// Global configuration
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GlobalConfig {
     /// Default broadcast output buffer size for sources/transforms (default: 1024)
-    #[serde(default)]
+    ///
+    /// The default value is `None` so directory-based config merging can distinguish between:
+    /// - "not specified in this file" (None) vs
+    /// - "explicitly set" (Some(...))
+    ///
+    /// The effective default is still applied by `output_buffer_size()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_buffer_size: Option<usize>,
-}
-
-impl Default for GlobalConfig {
-    fn default() -> Self {
-        Self {
-            output_buffer_size: Some(DEFAULT_OUTPUT_BUFFER_SIZE),
-        }
-    }
 }
 
 impl GlobalConfig {
@@ -295,6 +497,9 @@ pub struct SourceConfig {
     /// Source type
     #[serde(rename = "type")]
     pub source_type: String,
+    /// Downstream node IDs (alternative to defining inputs on consumers)
+    #[serde(default)]
+    pub outputs: Vec<String>,
     /// Broadcast output buffer size (overrides global setting)
     #[serde(default)]
     pub output_buffer_size: Option<usize>,
@@ -311,6 +516,9 @@ pub struct TransformConfig {
     /// Input node IDs
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// Downstream node IDs (alternative to defining inputs on consumers)
+    #[serde(default)]
+    pub outputs: Vec<String>,
     /// Processing steps (executed sequentially)
     #[serde(default)]
     pub steps: Vec<StepConfig>,
@@ -346,431 +554,28 @@ pub struct SinkConfig {
     pub config: serde_yaml::Value,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl SinkConfig {
+    /// Parse the target internal source ID for an internal sink.
+    ///
+    /// Returns:
+    /// - `Ok(None)` if this sink is not of type `internal`
+    /// - `Ok(Some(target))` if this is an internal sink with a valid `target` field
+    pub fn internal_target(&self) -> Result<Option<String>> {
+        if self.sink_type != "internal" {
+            return Ok(None);
+        }
 
-    #[test]
-    fn test_from_yaml_valid() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  sinks:
-    - id: sink1
-      type: console
-      inputs: [src1]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        assert_eq!(config.pipeline.sources.len(), 1);
-        assert_eq!(config.pipeline.sinks.len(), 1);
-    }
+        let cfg: crate::sink::internal::InternalSinkConfig =
+            serde_yaml::from_value(self.config.clone()).map_err(|e| {
+                Error::config(format!(
+                    "Internal sink '{}' has invalid config: {}",
+                    self.id, e
+                ))
+            })?;
 
-    #[test]
-    fn test_from_yaml_invalid() {
-        let yaml = "invalid: [yaml: content";
-        assert!(Config::from_yaml(yaml).is_err());
-    }
-
-    #[test]
-    fn test_validate_duplicate_source_id() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: dup
-      type: http_client
-    - id: dup
-      type: http_client
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("Duplicate source ID"));
-    }
-
-    #[test]
-    fn test_validate_duplicate_transform_id() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: dup
-      inputs: [src1]
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.a"
-                to: "$.a"
-    - id: dup
-      inputs: [src1]
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.b"
-                to: "$.b"
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("Duplicate transform ID"));
-    }
-
-    #[test]
-    fn test_validate_duplicate_sink_id() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  sinks:
-    - id: dup
-      type: console
-      inputs: [src1]
-    - id: dup
-      type: console
-      inputs: [src1]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("Duplicate sink ID"));
-    }
-
-    #[test]
-    fn test_validate_unknown_input_transform() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [unknown_node]
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.x"
-                to: "$.x"
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("unknown input"));
-    }
-
-    #[test]
-    fn test_validate_unknown_input_sink() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  sinks:
-    - id: s1
-      type: console
-      inputs: [nonexistent]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("unknown input"));
-    }
-
-    #[test]
-    fn test_validate_transform_input_must_be_emitter() {
-        // Transforms can only subscribe to emitters (sources/transforms), not sinks.
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [sink1]
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.x"
-                to: "$.x"
-  sinks:
-    - id: sink1
-      type: console
-      inputs: [src1]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("non-emitting input"));
-    }
-
-    #[test]
-    fn test_validate_transform_requires_inputs() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.x"
-                to: "$.x"
-  sinks:
-    - id: sink1
-      type: console
-      inputs: [src1]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("has no inputs defined"));
-    }
-
-    #[test]
-    fn test_validate_sink_requires_inputs() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  sinks:
-    - id: sink1
-      type: console
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("has no inputs defined"));
-    }
-
-    #[test]
-    fn test_validate_no_cycles() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.x"
-                to: "$.x"
-    - id: t2
-      inputs: [t1]
-      steps:
-        - type: filter
-          config:
-            field: "$.x"
-            operator: eq
-            value: 1
-  sinks:
-    - id: sink1
-      type: console
-      inputs: [t2]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_validate_cycle_detection() {
-        // Create a cycle: t1 -> t2 -> t1
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1, t2]
-      steps:
-        - type: remap
-          config:
-            mappings:
-              - from: "$.x"
-                to: "$.x"
-    - id: t2
-      inputs: [t1]
-      steps:
-        - type: filter
-          config:
-            field: "$.x"
-            operator: eq
-            value: 1
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("Cycle detected"));
-    }
-
-    #[test]
-    fn test_global_config_default() {
-        let cfg = GlobalConfig::default();
-        assert_eq!(cfg.output_buffer_size(), 1024);
-    }
-
-    #[test]
-    fn test_validate_internal_source_valid() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: internal::dlq
-      type: internal
-  sinks:
-    - id: console
-      type: console
-      inputs: [internal::dlq]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_validate_internal_source_invalid() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: invalid_internal
-      type: internal
-  sinks:
-    - id: console
-      type: console
-      inputs: [invalid_internal]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(
-            err.to_string()
-                .contains("Internal source must have a built-in id")
-        );
-    }
-
-    #[test]
-    fn test_validate_internal_sink_requires_target_internal_source() {
-        // Internal sink targets internal::event, but internal::event source is not configured.
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      config:
-        url: "http://example.com"
-  sinks:
-    - id: send_to_event
-      type: internal
-      inputs: [src1]
-      config:
-        target: "internal::event"
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("not configured"));
-        assert!(err.to_string().contains("internal::event"));
-    }
-
-    #[test]
-    fn test_validate_internal_sink_invalid_target() {
-        // Internal sink target must be a valid internal ID.
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      config:
-        url: "http://example.com"
-    - id: internal::event
-      type: internal
-  sinks:
-    - id: send_to_invalid
-      type: internal
-      inputs: [src1]
-      config:
-        target: "internal::unknown"
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("invalid target"));
-    }
-
-    #[test]
-    fn test_validate_internal_sink_ok_when_target_internal_source_configured() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      config:
-        url: "http://example.com"
-    - id: internal::event
-      type: internal
-  sinks:
-    - id: send_to_event
-      type: internal
-      inputs: [src1]
-      config:
-        target: "internal::event"
-    - id: event_console
-      type: console
-      inputs: [internal::event]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        assert!(config.validate().is_ok());
-    }
-
-    #[test]
-    fn test_global_config_serde() {
-        let yaml = r#"
-output_buffer_size: 2048
-"#;
-        let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(cfg.output_buffer_size(), 2048);
-    }
-
-    #[test]
-    fn test_global_config_serde_accepts_only_current_key() {
-        let yaml = r#"
-output_buffer_size: 2048
-"#;
-        let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(cfg.output_buffer_size(), 2048);
-    }
-
-    #[test]
-    fn test_source_config_output_buffer_size() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      output_buffer_size: 256
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        assert_eq!(config.pipeline.sources[0].output_buffer_size, Some(256));
-    }
-
-    #[test]
-    fn test_validate_transform_requires_steps() {
-        let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-  sinks:
-    - id: sink1
-      type: console
-      inputs: [t1]
-"#;
-        let config = Config::from_yaml(yaml).unwrap();
-        let err = config.validate().unwrap_err();
-        assert!(err.to_string().contains("has no steps"));
+        Ok(Some(cfg.target))
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -23,6 +23,27 @@ is not implemented yet. For the current behavior and supported node types, see
 | Error Handling | Dead Letter Queue (planned) | Errors are intended to route to `internal::dlq` |
 | Config         | YAML + DAG validation       | Declarative, cycle detection at load time       |
 
+## Configuration Loading and Normalization (Implemented)
+
+Pipeflow loads configuration via `Config::from_file(path)`:
+
+- **File**: parse a single YAML file.
+- **Directory**: load all `*.yaml` / `*.yml` files in **lexical order** and merge them.
+
+After loading, the configuration is **normalized** and then **validated**:
+
+- **Topology normalization**:
+  - Resolve `outputs` (push-style wiring) into downstream `inputs` (pull-style wiring).
+  - Merge `outputs`-derived inputs with explicit `inputs` (sorted + deduped).
+- **Implicit internal sources**:
+  - If `inputs` reference a built-in `internal::...` source that is not declared, it is auto-created.
+- **Internal sink convenience default**:
+  - A sink with `type: internal` but no `config.target` is normalized to `type: console` with `format: jsonl`.
+
+Validation focuses on **pipeline wiring semantics** (unique IDs, references, emitter-only inputs,
+unused nodes, cycle detection, and internal routing constraints). Node-specific `config` schemas
+(e.g. required fields for `http_client`) are validated during `Engine::build()`.
+
 ## Core Data Model
 
 ### Message
@@ -179,20 +200,20 @@ transforms:
 
 **Filter Operators**:
 
-| Operator   | Description                    |
-| ---------- | ------------------------------ |
-| `eq`       | Equal                          |
-| `ne`       | Not equal                      |
-| `gt`       | Greater than                   |
-| `ge`       | Greater than or equal          |
-| `lt`       | Less than                      |
-| `le`       | Less than or equal             |
-| `abs_gt`   | Absolute value greater than    |
-| `abs_ge`   | Absolute value greater or equal|
-| `abs_lt`   | Absolute value less than       |
-| `abs_le`   | Absolute value less or equal   |
-| `contains` | String contains                |
-| `matches`  | Regex match                    |
+| Operator   | Description                     |
+| ---------- | ------------------------------- |
+| `eq`       | Equal                           |
+| `ne`       | Not equal                       |
+| `gt`       | Greater than                    |
+| `ge`       | Greater than or equal           |
+| `lt`       | Less than                       |
+| `le`       | Less than or equal              |
+| `abs_gt`   | Absolute value greater than     |
+| `abs_ge`   | Absolute value greater or equal |
+| `abs_lt`   | Absolute value less than        |
+| `abs_le`   | Absolute value less or equal    |
+| `contains` | String contains                 |
+| `matches`  | Regex match                     |
 
 **Window Step (Planned)**:
 
