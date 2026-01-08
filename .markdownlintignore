@@ -1,2 +1,7 @@
-# Build artifacts
-target/
+# Ignore everything
+*
+
+# Allow specific files/directories
+!README.md
+!CLAUDE.md
+!docs/
