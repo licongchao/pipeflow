@@ -27,6 +27,7 @@ Thumbs.db
 *.local.yaml
 
 # Output files
+data/
 *.jsonl
 
 # Buffer directories

@@ -9,6 +9,7 @@ pub mod blackhole;
 pub mod console;
 #[cfg(feature = "file")]
 pub mod file;
+pub mod internal;
 
 /// Sink consumes messages from the pipeline
 #[async_trait]

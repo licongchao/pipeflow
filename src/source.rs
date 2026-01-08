@@ -10,6 +10,12 @@ use crate::message::SharedMessage;
 pub mod http_client;
 pub mod internal;
 
+// Re-export internal source types for public access
+pub use internal::{
+    ALERT_SOURCE_ID, Alert, AlertSeverity, AlertSource, DLQ_SOURCE_ID, DlqSource, EVENT_SOURCE_ID,
+    Event, EventSource,
+};
+
 /// Source produces messages into the pipeline
 #[async_trait]
 pub trait Source: Send + Sync {

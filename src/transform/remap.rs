@@ -15,7 +15,13 @@ use crate::transform::step::Step;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldMapping {
     /// Source field path (JSONPath-like, e.g., `$.data.user_id`)
-    pub from: String,
+    /// One of `from` or `value` must be specified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Static value to inject (e.g., "warning", 123, true)
+    /// One of `from` or `value` must be specified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
     /// Target field path (e.g., `$.user_id`)
     pub to: String,
 }
@@ -40,8 +46,10 @@ pub struct RemapStepConfig {
 
 /// Pre-compiled field mapping for efficient runtime execution
 struct CompiledMapping {
-    /// Pre-compiled source path
-    from: json_path::CompiledPath,
+    /// Pre-compiled source path (optional)
+    from: Option<json_path::CompiledPath>,
+    /// Static value to inject (optional)
+    value: Option<Value>,
     /// Pre-compiled target path
     to: json_path::CompiledPath,
 }
@@ -66,9 +74,25 @@ impl RemapStep {
         // Pre-compile all mappings
         let mut mappings = Vec::with_capacity(config.mappings.len());
         for m in &config.mappings {
-            let from = json_path::CompiledPath::compile(&m.from)?;
+            if m.from.is_none() && m.value.is_none() {
+                return Err(Error::config(
+                    "Remap mapping must specify either 'from' or 'value'",
+                ));
+            }
+
+            let from = if let Some(path) = &m.from {
+                Some(json_path::CompiledPath::compile(path)?)
+            } else {
+                None
+            };
+
             let to = json_path::CompiledPath::compile(&m.to)?;
-            mappings.push(CompiledMapping { from, to });
+
+            mappings.push(CompiledMapping {
+                from,
+                value: m.value.clone(),
+                to,
+            });
         }
 
         Ok(Self {
@@ -94,16 +118,23 @@ impl Step for RemapStep {
                 Vec::with_capacity(self.mappings.len());
 
             for mapping in &self.mappings {
-                if let Some(value) = mapping.from.extract(&source) {
-                    updates.push((&mapping.to, value.clone()));
+                let extracted_value = if let Some(val) = &mapping.value {
+                    Some(val.clone())
+                } else if let Some(path) = &mapping.from {
+                    path.extract(&source).cloned()
+                } else {
+                    None // Should be unreachable due to config validation
+                };
+
+                if let Some(value) = extracted_value {
+                    updates.push((&mapping.to, value));
                     tracing::trace!(
-                        from = %mapping.from,
                         to = %mapping.to,
                         "Remapped field"
                     );
-                } else {
+                } else if let Some(path) = &mapping.from {
                     tracing::debug!(
-                        from = %mapping.from,
+                        from = %path,
                         "Source field not found, skipping mapping"
                     );
                 }
@@ -122,16 +153,23 @@ impl Step for RemapStep {
         let mut new_payload = Value::Object(serde_json::Map::new());
 
         for mapping in &self.mappings {
-            if let Some(value) = mapping.from.extract(&source) {
-                mapping.to.set(&mut new_payload, value.clone());
+            let extracted_value = if let Some(val) = &mapping.value {
+                Some(val.clone())
+            } else if let Some(path) = &mapping.from {
+                path.extract(&source).cloned()
+            } else {
+                None
+            };
+
+            if let Some(value) = extracted_value {
+                mapping.to.set(&mut new_payload, value);
                 tracing::trace!(
-                    from = %mapping.from,
                     to = %mapping.to,
                     "Remapped field"
                 );
-            } else {
+            } else if let Some(path) = &mapping.from {
                 tracing::debug!(
-                    from = %mapping.from,
+                    from = %path,
                     "Source field not found, skipping mapping"
                 );
             }
@@ -185,7 +223,8 @@ keep_unmapped: true
     fn test_remap_simple_field() {
         let config = RemapStepConfig {
             mappings: vec![FieldMapping {
-                from: "$.old".into(),
+                from: Some("$.old".into()),
+                value: None,
                 to: "$.new".into(),
             }],
             keep_unmapped: false,
@@ -203,11 +242,13 @@ keep_unmapped: true
         let config = RemapStepConfig {
             mappings: vec![
                 FieldMapping {
-                    from: "$.data.user.id".into(),
+                    from: Some("$.data.user.id".into()),
+                    value: None,
                     to: "$.user_id".into(),
                 },
                 FieldMapping {
-                    from: "$.data.user.name".into(),
+                    from: Some("$.data.user.name".into()),
+                    value: None,
                     to: "$.username".into(),
                 },
             ],
@@ -234,11 +275,13 @@ keep_unmapped: true
         let config = RemapStepConfig {
             mappings: vec![
                 FieldMapping {
-                    from: "$.id".into(),
+                    from: Some("$.id".into()),
+                    value: None,
                     to: "$.user.id".into(),
                 },
                 FieldMapping {
-                    from: "$.name".into(),
+                    from: Some("$.name".into()),
+                    value: None,
                     to: "$.user.name".into(),
                 },
             ],
@@ -257,7 +300,8 @@ keep_unmapped: true
     fn test_remap_keep_unmapped() {
         let config = RemapStepConfig {
             mappings: vec![FieldMapping {
-                from: "$.old".into(),
+                from: Some("$.old".into()),
+                value: None,
                 to: "$.new".into(),
             }],
             keep_unmapped: true,
@@ -277,11 +321,13 @@ keep_unmapped: true
         let config = RemapStepConfig {
             mappings: vec![
                 FieldMapping {
-                    from: "$.exists".into(),
+                    from: Some("$.exists".into()),
+                    value: None,
                     to: "$.found".into(),
                 },
                 FieldMapping {
-                    from: "$.missing".into(),
+                    from: Some("$.missing".into()),
+                    value: None,
                     to: "$.not_found".into(),
                 },
             ],
@@ -300,7 +346,8 @@ keep_unmapped: true
     fn test_remap_array_index() {
         let config = RemapStepConfig {
             mappings: vec![FieldMapping {
-                from: "$.items[0].id".into(),
+                from: Some("$.items[0].id".into()),
+                value: None,
                 to: "$.first_id".into(),
             }],
             keep_unmapped: false,
@@ -326,7 +373,8 @@ keep_unmapped: true
     fn test_remap_complex_object() {
         let config = RemapStepConfig {
             mappings: vec![FieldMapping {
-                from: "$.data".into(),
+                from: Some("$.data".into()),
+                value: None,
                 to: "$.payload".into(),
             }],
             keep_unmapped: false,
@@ -337,5 +385,22 @@ keep_unmapped: true
         let result = step.process(msg).unwrap().unwrap();
 
         assert_eq!(result.payload["payload"]["nested"]["value"], 42);
+    }
+    #[test]
+    fn test_remap_literal_value() {
+        let config = RemapStepConfig {
+            mappings: vec![FieldMapping {
+                from: None,
+                value: Some(json!("static_value")),
+                to: "$.injected".into(),
+            }],
+            keep_unmapped: false,
+        };
+        let step = RemapStep::new(config).unwrap();
+
+        let msg = make_msg(json!({"data": "ignored"}));
+        let result = step.process(msg).unwrap().unwrap();
+
+        assert_eq!(result.payload["injected"], "static_value");
     }
 }

@@ -4,16 +4,36 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures::stream::{self, StreamExt};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::config::{Config, SinkConfig};
 use crate::error::{Error, Result};
-use crate::message::SharedMessage;
+use crate::message::{DeadLetter, SharedMessage};
 use crate::sink::Sink;
 use crate::source::Source;
+use crate::source::internal::{ALERT_SOURCE_ID, Alert, DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event};
 use crate::transform::Transform;
+
+/// Default buffer size for internal channels (DLQ, Event, Alert)
+const DEFAULT_INTERNAL_CHANNEL_SIZE: usize = 256;
+
+/// Handles to send messages to internal sources
+///
+/// Use these senders to inject messages into internal source pipelines:
+/// - `dlq`: Send failed messages (DeadLetter) that will be processed by `internal::dlq` source
+/// - `event`: Send internal events that will be processed by `internal::event` source
+/// - `alert`: Send alerts that will be processed by `internal::alert` source
+#[derive(Clone, Debug)]
+pub struct InternalChannels {
+    /// Sender for Dead Letter Queue messages
+    pub dlq: mpsc::Sender<DeadLetter>,
+    /// Sender for internal events
+    pub event: mpsc::Sender<Event>,
+    /// Sender for alerts
+    pub alert: mpsc::Sender<Alert>,
+}
 
 /// Engine represents an executable data pipeline
 pub struct Engine {
@@ -22,6 +42,11 @@ pub struct Engine {
     transforms: HashMap<String, Arc<dyn Transform>>,
     sinks: HashMap<String, Arc<dyn Sink>>,
     shutdown_tx: broadcast::Sender<()>,
+    /// Internal channels for DLQ/Event/Alert sources (created during build if configured)
+    internal_channels: Option<InternalChannels>,
+    /// Pending internal receivers to be consumed during build_source
+    /// Key: source ID (e.g., "internal::dlq"), Value: boxed receiver
+    pending_internal_receivers: HashMap<String, Box<dyn std::any::Any + Send>>,
 }
 
 impl Engine {
@@ -35,6 +60,8 @@ impl Engine {
             transforms: HashMap::new(),
             sinks: HashMap::new(),
             shutdown_tx,
+            internal_channels: None,
+            pending_internal_receivers: HashMap::new(),
         })
     }
 
@@ -50,14 +77,23 @@ impl Engine {
         // and skipped `Config::validate()`.
         self.config.validate()?;
 
+        // Create internal channels for any configured internal sources
+        self.setup_internal_channels();
+
         // Use index-based iteration to avoid cloning entire config vectors.
         // This works around borrow checker limitations while keeping zero-copy access.
 
         // Build sources
-        for i in 0..self.config.pipeline.sources.len() {
-            let source_config = &self.config.pipeline.sources[i];
-            let source = self.build_source(source_config)?;
-            let id = source_config.id.clone();
+        // Clone config data upfront to avoid borrow conflicts with &mut self in build_source
+        let source_configs: Vec<_> = self
+            .config
+            .pipeline
+            .sources
+            .iter()
+            .map(|cfg| (cfg.id.clone(), cfg.source_type.clone(), cfg.config.clone()))
+            .collect();
+        for (id, source_type, config) in source_configs {
+            let source = self.build_source(&id, &source_type, &config)?;
             self.sources.insert(id, source);
         }
 
@@ -80,30 +116,138 @@ impl Engine {
         Ok(())
     }
 
-    fn build_source(&self, config: &crate::config::SourceConfig) -> Result<Arc<dyn Source>> {
-        match config.source_type.as_str() {
-            "internal" => Err(Error::config(
-                "Source type 'internal' is planned but not implemented",
-            )),
+    /// Setup internal channels for configured internal sources
+    fn setup_internal_channels(&mut self) {
+        use crate::source::internal::is_valid_internal_id;
+
+        // Check which internal sources are configured
+        let mut has_dlq = false;
+        let mut has_event = false;
+        let mut has_alert = false;
+
+        for source_config in &self.config.pipeline.sources {
+            if source_config.source_type == "internal" {
+                if !is_valid_internal_id(&source_config.id) {
+                    // Will be caught in build_source
+                    continue;
+                }
+                match source_config.id.as_str() {
+                    DLQ_SOURCE_ID => has_dlq = true,
+                    EVENT_SOURCE_ID => has_event = true,
+                    ALERT_SOURCE_ID => has_alert = true,
+                    _ => {}
+                }
+            }
+        }
+
+        // Only create channels if at least one internal source is configured
+        if !has_dlq && !has_event && !has_alert {
+            return;
+        }
+
+        // Create channels and store senders/receivers
+        let (dlq_tx, dlq_rx) = mpsc::channel::<DeadLetter>(DEFAULT_INTERNAL_CHANNEL_SIZE);
+        let (event_tx, event_rx) = mpsc::channel::<Event>(DEFAULT_INTERNAL_CHANNEL_SIZE);
+        let (alert_tx, alert_rx) = mpsc::channel::<Alert>(DEFAULT_INTERNAL_CHANNEL_SIZE);
+
+        // Store senders in InternalChannels
+        self.internal_channels = Some(InternalChannels {
+            dlq: dlq_tx,
+            event: event_tx,
+            alert: alert_tx,
+        });
+
+        // Store receivers for later consumption by build_source
+        if has_dlq {
+            self.pending_internal_receivers
+                .insert(DLQ_SOURCE_ID.to_string(), Box::new(dlq_rx));
+        }
+        if has_event {
+            self.pending_internal_receivers
+                .insert(EVENT_SOURCE_ID.to_string(), Box::new(event_rx));
+        }
+        if has_alert {
+            self.pending_internal_receivers
+                .insert(ALERT_SOURCE_ID.to_string(), Box::new(alert_rx));
+        }
+    }
+
+    fn build_source(
+        &mut self,
+        id: &str,
+        source_type: &str,
+        config: &serde_yaml::Value,
+    ) -> Result<Arc<dyn Source>> {
+        match source_type {
+            "internal" => self.build_internal_source(id),
             "http_client" => {
                 #[cfg(feature = "http-client")]
                 {
                     use crate::source::http_client::{HttpClientConfig, HttpClientSource};
-                    let http_config: HttpClientConfig =
-                        serde_yaml::from_value(config.config.clone()).map_err(|e| {
-                            Error::config(format!("Invalid http_client config: {}", e))
-                        })?;
-                    let source = HttpClientSource::new(&config.id, http_config)?;
+                    let http_config: HttpClientConfig = serde_yaml::from_value(config.clone())
+                        .map_err(|e| Error::config(format!("Invalid http_client config: {}", e)))?;
+                    let source = HttpClientSource::new(id, http_config)?;
                     Ok(Arc::new(source))
                 }
                 #[cfg(not(feature = "http-client"))]
                 {
+                    let _ = config; // Suppress unused warning
                     Err(Error::config(
                         "Source type 'http_client' requires feature 'http-client'",
                     ))
                 }
             }
             other => Err(Error::config(format!("Unknown source type: {}", other))),
+        }
+    }
+
+    /// Build an internal source from its ID
+    fn build_internal_source(&mut self, source_id: &str) -> Result<Arc<dyn Source>> {
+        use crate::source::internal::{AlertSource, DlqSource, EventSource, is_valid_internal_id};
+
+        // Validate the internal source ID
+        if !is_valid_internal_id(source_id) {
+            return Err(Error::config(format!(
+                "Invalid internal source ID '{}'. Valid IDs are: internal::dlq, internal::event, internal::alert",
+                source_id
+            )));
+        }
+
+        // Take the receiver from pending_internal_receivers (consumes it)
+        let receiver = self
+            .pending_internal_receivers
+            .remove(source_id)
+            .ok_or_else(|| {
+                Error::config(format!(
+                    "Internal receiver for '{}' not found. This may indicate a duplicate source ID.",
+                    source_id
+                ))
+            })?;
+
+        // Downcast the receiver to the correct type and create the source
+        match source_id {
+            DLQ_SOURCE_ID => {
+                let rx = receiver
+                    .downcast::<mpsc::Receiver<DeadLetter>>()
+                    .map_err(|_| Error::config("Failed to downcast DLQ receiver"))?;
+                Ok(Arc::new(DlqSource::new(*rx)) as Arc<dyn Source>)
+            }
+            EVENT_SOURCE_ID => {
+                let rx = receiver
+                    .downcast::<mpsc::Receiver<Event>>()
+                    .map_err(|_| Error::config("Failed to downcast Event receiver"))?;
+                Ok(Arc::new(EventSource::new(*rx)) as Arc<dyn Source>)
+            }
+            ALERT_SOURCE_ID => {
+                let rx = receiver
+                    .downcast::<mpsc::Receiver<Alert>>()
+                    .map_err(|_| Error::config("Failed to downcast Alert receiver"))?;
+                Ok(Arc::new(AlertSource::new(*rx)) as Arc<dyn Source>)
+            }
+            _ => Err(Error::config(format!(
+                "Unknown internal source ID: {}",
+                source_id
+            ))),
         }
     }
 
@@ -156,9 +300,24 @@ impl Engine {
         use crate::sink::blackhole::BlackholeSink;
 
         match config.sink_type.as_str() {
-            "internal" => Err(Error::config(
-                "Sink type 'internal' is planned but not implemented",
-            )),
+            "internal" => {
+                use crate::sink::internal::{InternalSink, InternalSinkConfig};
+                let internal_config: InternalSinkConfig =
+                    serde_yaml::from_value(config.config.clone()).map_err(|e| {
+                        Error::config(format!("Invalid internal sink config: {}", e))
+                    })?;
+
+                // Get internal channels (must be set up during build)
+                let channels = self.internal_channels.as_ref().ok_or_else(|| {
+                    Error::config(
+                        "Internal sink requires at least one internal source to be configured. \
+                         Add an internal source (e.g., internal::event) to your pipeline.",
+                    )
+                })?;
+
+                let sink = InternalSink::new(&config.id, internal_config, channels.clone())?;
+                Ok(Arc::new(sink) as Arc<dyn Sink>)
+            }
             "console" => {
                 use crate::sink::console::{ConsoleSink, ConsoleSinkConfig};
                 let console_config: ConsoleSinkConfig =
@@ -603,6 +762,14 @@ impl Engine {
         self.run_with_signal(signal).await
     }
 
+    /// Get internal channels for sending messages to internal sources
+    ///
+    /// Returns `None` if no internal sources are configured.
+    /// Use these senders to inject DLQ, Event, or Alert messages into the pipeline.
+    pub fn internal_channels(&self) -> Option<&InternalChannels> {
+        self.internal_channels.as_ref()
+    }
+
     /// Shutdown the pipeline gracefully
     pub fn shutdown(&self) {
         let _ = self.shutdown_tx.send(());
@@ -612,7 +779,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, GlobalConfig, PipelineConfig, SinkConfig, SourceConfig};
+    use crate::config::{Config, GlobalConfig, PipelineConfig, SinkConfig};
 
     /// Helper to create a minimal valid config for testing
     fn minimal_config() -> Config {
@@ -859,22 +1026,59 @@ pipeline:
         );
     }
 
-    #[test]
-    fn test_build_internal_source_not_implemented() {
-        let source_config = SourceConfig {
-            id: "internal::dlq".to_string(),
-            source_type: "internal".to_string(),
-            output_buffer_size: None,
-            config: serde_yaml::Value::Null,
-        };
+    #[tokio::test]
+    async fn test_build_internal_source_dlq() {
+        let config = Config::from_yaml(
+            r#"
+pipeline:
+  sources:
+    - id: internal::dlq
+      type: internal
+  sinks:
+    - id: console
+      type: console
+      inputs: [internal::dlq]
+"#,
+        )
+        .unwrap();
 
-        let config = minimal_config();
-        let engine = Engine::from_config(config).unwrap();
-        let result = engine.build_source(&source_config);
+        let mut engine = Engine::from_config(config).unwrap();
+        let result = engine.build().await;
 
-        match result {
-            Err(e) => assert!(e.to_string().contains("planned but not implemented")),
-            Ok(_) => panic!("expected error for internal source"),
-        }
+        assert!(result.is_ok(), "Should build internal::dlq source");
+        assert!(engine.sources.contains_key("internal::dlq"));
+        assert!(
+            engine.internal_channels().is_some(),
+            "Internal channels should be created"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_build_internal_source_invalid_id() {
+        let config = Config::from_yaml(
+            r#"
+pipeline:
+  sources:
+    - id: internal::unknown
+      type: internal
+  sinks:
+    - id: console
+      type: console
+      inputs: [internal::unknown]
+"#,
+        )
+        .unwrap();
+
+        let mut engine = Engine::from_config(config).unwrap();
+        let result = engine.build().await;
+
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        // Error comes from config validation for internal source IDs
+        assert!(
+            err.contains("must have a built-in id"),
+            "Error was: {}",
+            err
+        );
     }
 }

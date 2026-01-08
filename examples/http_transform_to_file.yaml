@@ -75,5 +75,5 @@ pipeline:
       type: file
       inputs: [process_posts]
       config:
-        path: "./transformed_posts.jsonl"
+        path: "./data/transformed_posts.jsonl"
         append: false

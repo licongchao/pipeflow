@@ -89,7 +89,7 @@ async fn main() -> Result<()> {
 
 | Type          | Description                                             | Status      |
 | ------------- | ------------------------------------------------------- | ----------- |
-| `internal`    | Built-in internal sources (`internal::dlq/event/alert`) | Planned     |
+| `internal`    | Built-in internal sources (`internal::dlq/event/alert`) | Implemented |
 | `http_client` | HTTP polling                                            | Implemented |
 | `http_server` | HTTP push/webhook                                       | Planned     |
 | `database`    | Database polling/CDC                                    | Planned     |
@@ -163,7 +163,7 @@ pipeflow config show config.yaml --format yaml
 | Core Engine        | Implemented |
 | Config Validation  | Implemented |
 | HTTP Client Source | Implemented |
-| Internal Sources   | Planned     |
+| Internal Sources   | Implemented |
 | Console Sink       | Implemented |
 | Blackhole Sink     | Implemented |
 | Transform Steps    | Implemented |

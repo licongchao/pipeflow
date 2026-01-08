@@ -1,0 +1,281 @@
+# =============================================================================
+# Alternative.me Cryptocurrency API Pipeline
+# =============================================================================
+#
+# This pipeline demonstrates:
+#   1. Polling cryptocurrency APIs (Bitcoin, Ethereum) and Fear & Greed Index
+#   2. Remapping raw API response to a clean, standardized format
+#   3. Outputting to both console and file
+#   4. Filtering significant price movements
+#
+# Data Sources:
+#   - Bitcoin:  https://api.alternative.me/v2/ticker/bitcoin/
+#   - Ethereum: https://api.alternative.me/v2/ticker/ethereum/
+#   - Fear & Greed Index: https://api.alternative.me/fng/
+#
+# Pipeline Flow:
+#
+#   bitcoin_api ─┬─> remap_crypto_currency ─┬─> console_output
+#   ethereum_api ┘                          ├─> crypto_currency_file_output
+#                                           └─> filter_significant_change ─> internal::event -> event_file_output
+#                                                                         ─> internal::alert -> alert_file_output
+#
+#   fng_api ─> remap_fng ─┬─> console_output
+#                         └─> fng_file_output
+#
+# Usage:
+#   pipeflow run examples/Crypto/alternative_me.yaml
+#
+# =============================================================================
+global:
+  output_buffer_size: 128
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources - External APIs
+  # ---------------------------------------------------------------------------
+  sources:
+    # External: Bitcoin price ticker
+    - id: bitcoin_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/bitcoin/?structure=array"
+        interval: "60s"
+
+    # External: Ethereum price ticker
+    - id: ethereum_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/ethereum/?structure=array"
+        interval: "60s"
+
+    # External: Fear & Greed Index
+    - id: fng_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/fng/"
+        interval: "60s"
+
+    # Internal: Event channel
+    - id: internal::event
+      type: internal
+
+    # Internal: Alert channel
+    - id: internal::alert
+      type: internal
+
+  # ---------------------------------------------------------------------------
+  # Transforms - Remap and Filter
+  # ---------------------------------------------------------------------------
+  transforms:
+    # -------------------------------------------------------------------------
+    # Remap: Bitcoin/Ethereum API response -> clean format
+    # -------------------------------------------------------------------------
+    # Input:  { "data": { "1": { "name": "Bitcoin", "symbol": "BTC", ... } } }
+    # Output: { "name": "Bitcoin", "symbol": "BTC", "price": 91322, ... }
+    - id: remap_crypto_currency
+      inputs: [bitcoin_api, ethereum_api]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].rank"
+                to: "$.rank"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+            keep_unmapped: false
+
+    # -------------------------------------------------------------------------
+    # Remap: Fear & Greed Index API response -> clean format
+    # -------------------------------------------------------------------------
+    # Input:  { "data": [{ "value": "25", "value_classification": "Extreme Fear", ... }] }
+    # Output: { "value": "25", "value_classification": "Extreme Fear", ... }
+    - id: remap_fng
+      inputs: [fng_api]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].value"
+                to: "$.value"
+              - from: "$.data[0].value_classification"
+                to: "$.value_classification"
+              - from: "$.data[0].timestamp"
+                to: "$.timestamp"
+            keep_unmapped: false
+
+    # -------------------------------------------------------------------------
+    # Filter: Significant price changes
+    # -------------------------------------------------------------------------
+    # Criteria (any match):
+    #   - 7d change: > 2% or < -2%
+    #   - 24h change: > 3% or < -3%
+    #   - 1h change: > 4% or < -4%
+    - id: filter_significant_change
+      inputs: [remap_crypto_currency]
+      steps:
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.percent_change_7d"
+                operator: gt
+                value: 2
+              - field: "$.percent_change_7d"
+                operator: lt
+                value: -2
+              - field: "$.percent_change_24h"
+                operator: gt
+                value: 3
+              - field: "$.percent_change_24h"
+                operator: lt
+                value: -3
+              - field: "$.percent_change_1h"
+                operator: lt
+                value: -4
+
+    # -------------------------------------------------------------------------
+    # Schema Map: crypto data -> Event schema
+    # -------------------------------------------------------------------------
+    # Input:  { "name": "Bitcoin", "price": 91322, "last_updated": 170... }
+    # Output: { "name": "Bitcoin", "payload": { "price": ... }, "timestamp": ... }
+    - id: to_event
+      inputs: [filter_significant_change]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.name"
+                to: "$.name"
+              - from: "$.last_updated"
+                to: "$.timestamp"
+              # Map the entire input to payload. Since we can't map root-to-root easily with
+              # the current remap implementation (requires field selection), we'll map key fields.
+              # Ideally: from: "$" to: "$.payload"
+              - from: "$.price"
+                to: "$.payload.price"
+              - from: "$.symbol"
+                to: "$.payload.symbol"
+              - from: "$.percent_change_24h"
+                to: "$.payload.change_24h"
+            keep_unmapped: false
+
+    # -------------------------------------------------------------------------
+    # Schema Map: crypto data -> Alert schema
+    # -------------------------------------------------------------------------
+    # Input:  { "name": "Bitcoin", "price": 91322, ... }
+    # Output: { "name": "Bitcoin", "severity": "warning", "message": "...", "timestamp": ... }
+    - id: to_alert
+      inputs: [filter_significant_change]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.name"
+                to: "$.name"
+              - from: "$.last_updated"
+                to: "$.timestamp"
+              # Using symbol as message placeholder since we can't do literals yet
+              - from: "$.symbol"
+                to: "$.message"
+              # Severity is required.
+              - value: "warning"
+                to: "$.severity"
+            keep_unmapped: false
+
+  # ---------------------------------------------------------------------------
+  # Sinks - Output to console and file
+  # ---------------------------------------------------------------------------
+  sinks:
+    # All remapped data -> Console (for monitoring)
+    - id: console_output
+      type: console
+      inputs: [remap_crypto_currency, remap_fng]
+      config:
+        format: json
+
+    # Crypto currency data -> JSONL file (append mode for time series)
+    - id: crypto_currency_file_output
+      type: file
+      inputs: [remap_crypto_currency]
+      config:
+        path: "./data/crypto_prices.jsonl"
+        append: true
+
+    # Fear and Greed Index data -> JSONL file
+    - id: fng_file_output
+      type: file
+      inputs: [remap_fng]
+      config:
+        path: "./data/fng.jsonl"
+        append: true
+
+    # Event data -> JSONL file
+    - id: event_file_output
+      type: file
+      inputs: [internal::event]
+      config:
+        path: "./data/events.jsonl"
+        append: true
+
+    # Alert data -> JSONL file
+    - id: alert_file_output
+      type: file
+      inputs: [internal::alert]
+      config:
+        path: "./data/alerts.jsonl"
+        append: true
+
+    # -------------------------------------------------------------------------
+    # Internal Sinks - Route to internal channels
+    # -------------------------------------------------------------------------
+    - id: send_to_event
+      type: internal
+      inputs: [to_event]
+      config:
+        target: "internal::event"
+
+    - id: send_to_alert
+      type: internal
+      inputs: [to_alert]
+      config:
+        target: "internal::alert"
+
+# =============================================================================
+# INTERNAL CHANNEL ROUTING 
+# =============================================================================
+#
+# To route data to internal::event or internal::alert channels, the message
+# payload must match the target schema exactly:
+#
+# Event schema:
+#   {
+#     "name": "string",           // required
+#     "payload": {},              // required (any JSON)
+#     "labels": {},               // optional (default: {})
+#     "timestamp": 1234567890     // required (milliseconds)
+#   }
+#
+# Alert schema:
+#   {
+#     "name": "string",           // required
+#     "severity": "warning",      // required: "info", "warning", "error", "critical"
+#     "message": "string",        // required
+#     "labels": {},               // optional (default: {})
+#     "timestamp": 1234567890     // required (milliseconds)
+#   }
+#
+# =============================================================================

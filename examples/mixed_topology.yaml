@@ -45,5 +45,5 @@ pipeline:
       type: file
       inputs: [metrics_mem, audit_login] # Pipeline B
       config:
-        path: "./output_audit.jsonl"
+        path: "./data/output_audit.jsonl"
         append: true

@@ -62,7 +62,7 @@ pub struct DeadLetter {
 
 | Type          | Description               | Key Config             | Status      |
 | ------------- | ------------------------- | ---------------------- | ----------- |
-| `internal`    | Built-in internal sources | (see below)            | Planned     |
+| `internal`    | Built-in internal sources | (see below)            | Implemented |
 | `http_client` | HTTP polling              | url, interval, headers | Implemented |
 | `http_server` | HTTP push/webhook         | bind, path, auth       | Planned     |
 | `database`    | Database polling/CDC      | connection, query      | Planned     |

@@ -56,5 +56,5 @@ pipeline:
         #
         # =====================================================================
 
-        path: "./output.jsonl"
+        path: "./data/output.jsonl"
         append: true
