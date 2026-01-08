@@ -35,7 +35,7 @@
 //! # Features
 //!
 //! - **Configuration-driven**: Define pipelines in YAML
-//! - **Backpressure**: Bounded channels with configurable capacity
+//! - **Bounded fan-out buffers**: `tokio::sync::broadcast` with configurable capacity (slow consumers may lag and drop messages)
 //! - **Fan-out**: One source/transform can feed multiple downstream nodes
 
 #![warn(missing_docs)]

@@ -82,13 +82,26 @@ impl Engine {
 
     fn build_source(&self, config: &crate::config::SourceConfig) -> Result<Arc<dyn Source>> {
         match config.source_type.as_str() {
+            "internal" => Err(Error::config(
+                "Source type 'internal' is planned but not implemented",
+            )),
             "http_client" => {
-                use crate::source::http_client::{HttpClientConfig, HttpClientSource};
-                let http_config: HttpClientConfig =
-                    serde_yaml::from_value(config.config.clone())
-                        .map_err(|e| Error::config(format!("Invalid http_client config: {}", e)))?;
-                let source = HttpClientSource::new(&config.id, http_config)?;
-                Ok(Arc::new(source))
+                #[cfg(feature = "http-client")]
+                {
+                    use crate::source::http_client::{HttpClientConfig, HttpClientSource};
+                    let http_config: HttpClientConfig =
+                        serde_yaml::from_value(config.config.clone()).map_err(|e| {
+                            Error::config(format!("Invalid http_client config: {}", e))
+                        })?;
+                    let source = HttpClientSource::new(&config.id, http_config)?;
+                    Ok(Arc::new(source))
+                }
+                #[cfg(not(feature = "http-client"))]
+                {
+                    Err(Error::config(
+                        "Source type 'http_client' requires feature 'http-client'",
+                    ))
+                }
             }
             other => Err(Error::config(format!("Unknown source type: {}", other))),
         }
@@ -98,17 +111,54 @@ impl Engine {
         &self,
         config: &crate::config::TransformConfig,
     ) -> Result<Arc<dyn Transform>> {
-        // TODO: Implement transform types (remap, filter, aggregate)
-        Err(Error::config(format!(
-            "Transform type '{}' not yet implemented",
-            config.transform_type
-        )))
+        use crate::transform::pipeline::TransformPipeline;
+
+        if config.steps.is_empty() {
+            return Err(Error::config(format!(
+                "Transform '{}' has no steps defined",
+                config.id
+            )));
+        }
+
+        let mut steps: Vec<Box<dyn crate::transform::step::Step>> =
+            Vec::with_capacity(config.steps.len());
+        for step_config in &config.steps {
+            let step = self.build_step(step_config)?;
+            steps.push(step);
+        }
+
+        Ok(Arc::new(TransformPipeline::new(&config.id, steps)))
+    }
+
+    fn build_step(
+        &self,
+        config: &crate::config::StepConfig,
+    ) -> Result<Box<dyn crate::transform::step::Step>> {
+        match config.step_type.as_str() {
+            "filter" => {
+                use crate::transform::filter::{FilterStep, FilterStepConfig};
+                let filter_config: FilterStepConfig = serde_yaml::from_value(config.config.clone())
+                    .map_err(|e| Error::config(format!("Invalid filter config: {}", e)))?;
+                Ok(Box::new(FilterStep::new(filter_config)?))
+            }
+            "remap" => {
+                use crate::transform::remap::{RemapStep, RemapStepConfig};
+                let remap_config: RemapStepConfig =
+                    serde_yaml::from_value(config.config.clone())
+                        .map_err(|e| Error::config(format!("Invalid remap config: {}", e)))?;
+                Ok(Box::new(RemapStep::new(remap_config)?))
+            }
+            other => Err(Error::config(format!("Unknown step type: {}", other))),
+        }
     }
 
     async fn build_sink(&self, config: &crate::config::SinkConfig) -> Result<Arc<dyn Sink>> {
         use crate::sink::blackhole::BlackholeSink;
 
         match config.sink_type.as_str() {
+            "internal" => Err(Error::config(
+                "Sink type 'internal' is planned but not implemented",
+            )),
             "console" => {
                 use crate::sink::console::{ConsoleSink, ConsoleSinkConfig};
                 let console_config: ConsoleSinkConfig =
@@ -118,12 +168,18 @@ impl Engine {
                 Ok(Arc::new(sink) as Arc<dyn Sink>)
             }
             "file" => {
-                use crate::sink::file::{FileSink, FileSinkConfig};
-                let file_config: FileSinkConfig = serde_yaml::from_value(config.config.clone())
-                    .map_err(|e| Error::config(format!("Invalid file config: {}", e)))?;
-                // FileSink::new is async, so we need to block on it during build
-                let sink = FileSink::new(&config.id, file_config).await?;
-                Ok(Arc::new(sink) as Arc<dyn Sink>)
+                #[cfg(feature = "file")]
+                {
+                    use crate::sink::file::{FileSink, FileSinkConfig};
+                    let file_config: FileSinkConfig = serde_yaml::from_value(config.config.clone())
+                        .map_err(|e| Error::config(format!("Invalid file config: {}", e)))?;
+                    let sink = FileSink::new(&config.id, file_config).await?;
+                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                }
+                #[cfg(not(feature = "file"))]
+                {
+                    Err(Error::config("Sink type 'file' requires feature 'file'"))
+                }
             }
             "blackhole" => Ok(Arc::new(BlackholeSink::new(&config.id)) as Arc<dyn Sink>),
             other => Err(Error::config(format!("Unknown sink type: {}", other))),
@@ -140,39 +196,63 @@ impl Engine {
             .collect()
     }
 
-    /// Create source channels for message passing between sources and sinks.
-    /// Uses broadcast channels for fan-out to multiple sinks.
+    /// Build a lookup map from transform ID to transform config for O(1) access.
+    fn build_transform_config_map(&self) -> HashMap<&str, &crate::config::TransformConfig> {
+        self.config
+            .pipeline
+            .transforms
+            .iter()
+            .map(|cfg| (cfg.id.as_str(), cfg))
+            .collect()
+    }
+
+    /// Create broadcast channels for all nodes (sources and transforms) that can emit messages.
+    /// Uses broadcast channels for fan-out to multiple downstream nodes.
     /// SharedMessage (Arc<Message>) ensures efficient cloning during broadcast.
     ///
-    /// Each source can override the global output_buffer_size in its config.
-    fn create_source_channels(&self) -> HashMap<String, broadcast::Sender<SharedMessage>> {
+    /// Each source/transform can override the global output_buffer_size in its config.
+    fn create_node_channels(&self) -> HashMap<String, broadcast::Sender<SharedMessage>> {
         let default_capacity = self.config.global.output_buffer_size();
         let source_config_map = self.build_source_config_map();
-        let mut source_senders = HashMap::with_capacity(self.sources.len());
+        let transform_config_map = self.build_transform_config_map();
 
+        let total_nodes = self.sources.len() + self.transforms.len();
+        let mut node_senders = HashMap::with_capacity(total_nodes);
+
+        // Create channels for all sources
         for source_id in self.sources.keys() {
-            // Use source-specific capacity if configured, otherwise use global default
             let capacity = source_config_map
                 .get(source_id.as_str())
                 .and_then(|cfg| cfg.output_buffer_size)
                 .unwrap_or(default_capacity);
 
             let (broadcast_tx, _) = broadcast::channel(capacity);
-            source_senders.insert(source_id.clone(), broadcast_tx);
+            node_senders.insert(source_id.clone(), broadcast_tx);
         }
 
-        source_senders
+        // Create channels for all transforms
+        for transform_id in self.transforms.keys() {
+            let capacity = transform_config_map
+                .get(transform_id.as_str())
+                .and_then(|cfg| cfg.output_buffer_size)
+                .unwrap_or(default_capacity);
+
+            let (broadcast_tx, _) = broadcast::channel(capacity);
+            node_senders.insert(transform_id.clone(), broadcast_tx);
+        }
+
+        node_senders
     }
 
     /// Spawn source tasks and return their handles
     fn spawn_source_tasks(
         &self,
-        source_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        node_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
     ) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();
 
         for (source_id, source) in &self.sources {
-            let sender = source_channels
+            let sender = node_channels
                 .get(source_id)
                 .expect("source channel must exist")
                 .clone();
@@ -184,6 +264,120 @@ impl Engine {
                 if let Err(e) = source.run(sender, shutdown_rx).await {
                     tracing::error!(source_id = %source_id_clone, error = %e, "Source task failed");
                 }
+            });
+            handles.push(handle);
+        }
+
+        handles
+    }
+
+    /// Spawn transform tasks that subscribe to input channels and emit to output channels.
+    ///
+    /// Each transform:
+    /// 1. Subscribes to its configured input node(s) via BroadcastStream
+    /// 2. Processes each incoming message through its transform logic
+    /// 3. Emits output messages to its own broadcast channel for downstream nodes
+    fn spawn_transform_tasks(
+        &self,
+        node_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
+    ) -> Vec<JoinHandle<()>> {
+        let mut handles = Vec::with_capacity(self.transforms.len());
+        let transform_config_map = self.build_transform_config_map();
+
+        for (transform_id, transform) in &self.transforms {
+            let transform_config = transform_config_map
+                .get(transform_id.as_str())
+                .expect("transform config must exist");
+
+            if transform_config.inputs.is_empty() {
+                tracing::warn!(transform_id = %transform_id, "Transform has no inputs configured");
+                continue;
+            }
+
+            // Collect input streams
+            let mut streams = Vec::with_capacity(transform_config.inputs.len());
+            for input_id in &transform_config.inputs {
+                if let Some(broadcast_tx) = node_channels.get(input_id) {
+                    let rx = broadcast_tx.subscribe();
+                    streams.push(BroadcastStream::new(rx));
+                } else {
+                    tracing::warn!(
+                        transform_id = %transform_id,
+                        input_id = %input_id,
+                        "Transform input not found"
+                    );
+                }
+            }
+
+            if streams.is_empty() {
+                tracing::warn!(transform_id = %transform_id, "Transform connected to no valid inputs");
+                continue;
+            }
+
+            // Get output channel for this transform
+            let output_tx = node_channels
+                .get(transform_id)
+                .expect("transform output channel must exist")
+                .clone();
+
+            let transform = Arc::clone(transform);
+            let transform_id_clone = transform_id.clone();
+
+            let handle = tokio::spawn(async move {
+                tracing::info!(transform_id = %transform_id_clone, "Transform task started");
+
+                let mut merged = stream::select_all(streams);
+
+                while let Some(result) = merged.next().await {
+                    #[allow(unreachable_patterns)]
+                    match result {
+                        Ok(msg) => {
+                            // Clone from Arc for transform processing
+                            let msg_owned = (*msg).clone();
+                            match transform.process(msg_owned).await {
+                                Ok(outputs) => {
+                                    for output_msg in outputs {
+                                        let shared = Arc::new(output_msg);
+                                        if output_tx.send(shared).is_err() {
+                                            // No receivers, channel closed
+                                            tracing::debug!(
+                                                transform_id = %transform_id_clone,
+                                                "Transform output channel closed"
+                                            );
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::error!(
+                                        transform_id = %transform_id_clone,
+                                        error = %e,
+                                        "Transform failed to process message"
+                                    );
+                                    // TODO: Send to DLQ
+                                }
+                            }
+                        }
+                        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(
+                            n,
+                        )) => {
+                            tracing::warn!(
+                                transform_id = %transform_id_clone,
+                                lagged = n,
+                                "Transform input lagged, {} messages skipped",
+                                n
+                            );
+                        }
+                        Err(e) => {
+                            tracing::debug!(
+                                transform_id = %transform_id_clone,
+                                error = %e,
+                                "Transform input stream error"
+                            );
+                        }
+                    }
+                }
+
+                tracing::info!(transform_id = %transform_id_clone, "Transform task completed");
             });
             handles.push(handle);
         }
@@ -307,46 +501,45 @@ impl Engine {
 
     /// Gracefully shutdown all tasks with timeout.
     ///
-    /// Shutdown order: sources first (stop producing), then sinks.
-    /// With stream-based fan-in, sinks directly consume from broadcast channels,
-    /// so no intermediate forwarder tasks need to be awaited.
-    async fn graceful_shutdown(
+    /// Shutdown order: sources first (stop producing), then transforms, then sinks.
+    /// This ensures data flows through the pipeline before shutdown completes.
+    async fn graceful_shutdown_all(
         source_handles: Vec<JoinHandle<()>>,
+        transform_handles: Vec<JoinHandle<()>>,
         sink_handles: Vec<JoinHandle<()>>,
     ) {
         let shutdown_timeout = tokio::time::Duration::from_secs(5);
 
-        // 1. Wait for sources to stop producing
-        for handle in source_handles {
-            let mut handle = handle;
-            match tokio::time::timeout(shutdown_timeout, &mut handle).await {
-                Ok(join_result) => {
-                    if let Err(e) = join_result {
-                        tracing::warn!(error = %e, "Source task join failed");
+        // Helper to shutdown a batch of handles
+        async fn shutdown_batch(
+            handles: Vec<JoinHandle<()>>,
+            timeout: tokio::time::Duration,
+            node_type: &str,
+        ) {
+            for handle in handles {
+                let mut handle = handle;
+                match tokio::time::timeout(timeout, &mut handle).await {
+                    Ok(join_result) => {
+                        if let Err(e) = join_result {
+                            tracing::warn!(error = %e, "{} task join failed", node_type);
+                        }
                     }
-                }
-                Err(_) => {
-                    tracing::warn!("Source task did not stop before timeout; aborting");
-                    handle.abort();
+                    Err(_) => {
+                        tracing::warn!("{} task did not stop before timeout; aborting", node_type);
+                        handle.abort();
+                    }
                 }
             }
         }
 
-        // 2. Wait for sinks to drain remaining messages
-        for handle in sink_handles {
-            let mut handle = handle;
-            match tokio::time::timeout(shutdown_timeout, &mut handle).await {
-                Ok(join_result) => {
-                    if let Err(e) = join_result {
-                        tracing::warn!(error = %e, "Sink task join failed");
-                    }
-                }
-                Err(_) => {
-                    tracing::warn!("Sink task did not stop before timeout; aborting");
-                    handle.abort();
-                }
-            }
-        }
+        // 1. Wait for sources to stop producing
+        shutdown_batch(source_handles, shutdown_timeout, "Source").await;
+
+        // 2. Wait for transforms to finish processing
+        shutdown_batch(transform_handles, shutdown_timeout, "Transform").await;
+
+        // 3. Wait for sinks to drain remaining messages
+        shutdown_batch(sink_handles, shutdown_timeout, "Sink").await;
     }
 
     /// Run the pipeline with a custom shutdown signal
@@ -363,14 +556,17 @@ impl Engine {
     {
         tracing::info!("Starting pipeline execution");
 
-        let source_senders = self.create_source_channels();
-        // Subscribe sinks before starting sources to avoid a startup race where sources
-        // attempt to send before any sink receiver exists (broadcast::send would fail).
-        let sink_handles = self.spawn_sink_tasks(&source_senders);
-        let source_handles = self.spawn_source_tasks(&source_senders);
+        let node_channels = self.create_node_channels();
+
+        // Subscribe downstream nodes before starting sources to avoid a startup race.
+        // Order: sinks first, then transforms, then sources
+        let sink_handles = self.spawn_sink_tasks(&node_channels);
+        let transform_handles = self.spawn_transform_tasks(&node_channels);
+        let source_handles = self.spawn_source_tasks(&node_channels);
 
         tracing::info!(
             sources = self.sources.len(),
+            transforms = self.transforms.len(),
             sinks = self.sinks.len(),
             "Pipeline running"
         );
@@ -384,9 +580,10 @@ impl Engine {
         let _ = self.shutdown_tx.send(());
 
         // Drop all senders to close channels and unblock receivers
-        drop(source_senders);
+        drop(node_channels);
 
-        Self::graceful_shutdown(source_handles, sink_handles).await;
+        // Graceful shutdown: sources -> transforms -> sinks
+        Self::graceful_shutdown_all(source_handles, transform_handles, sink_handles).await;
 
         tracing::info!("Pipeline shutdown complete");
         Ok(())
@@ -503,7 +700,6 @@ pipeline:
             id: "blackhole_test".to_string(),
             sink_type: "blackhole".to_string(),
             inputs: vec![],
-            input_buffer_size: None,
             config: serde_yaml::Value::Null,
         };
 
@@ -521,7 +717,6 @@ pipeline:
             id: "console_test".to_string(),
             sink_type: "console".to_string(),
             inputs: vec![],
-            input_buffer_size: None,
             config: serde_yaml::Value::Null,
         };
 
@@ -540,7 +735,6 @@ pipeline:
             id: "file_test".to_string(),
             sink_type: "file".to_string(),
             inputs: vec![],
-            input_buffer_size: None,
             config: serde_yaml::Value::Null,
         };
 
@@ -577,16 +771,16 @@ pipeline:
         let mut engine = Engine::from_config(config).unwrap();
         engine.build().await.unwrap();
 
-        let source_senders = engine.create_source_channels();
+        let node_channels = engine.create_node_channels();
 
-        // Verify channels created for each source
-        assert_eq!(source_senders.len(), 2);
-        assert!(source_senders.contains_key("src1"));
-        assert!(source_senders.contains_key("src2"));
+        // Verify channels created for each source (no transforms in this config)
+        assert_eq!(node_channels.len(), 2);
+        assert!(node_channels.contains_key("src1"));
+        assert!(node_channels.contains_key("src2"));
     }
 
     #[tokio::test]
-    async fn test_create_source_channels_uses_default_capacity() {
+    async fn test_create_node_channels_uses_default_capacity() {
         let config = Config::from_yaml(
             r#"
 pipeline:
@@ -602,13 +796,13 @@ pipeline:
         let mut engine = Engine::from_config(config).unwrap();
         engine.build().await.unwrap();
 
-        let source_senders = engine.create_source_channels();
+        let node_channels = engine.create_node_channels();
 
-        assert_eq!(source_senders.len(), 1);
+        assert_eq!(node_channels.len(), 1);
     }
 
     #[tokio::test]
-    async fn test_create_source_channels_respects_source_override() {
+    async fn test_create_node_channels_respects_source_override() {
         let config = Config::from_yaml(
             r#"
 global:
@@ -631,12 +825,12 @@ pipeline:
         let mut engine = Engine::from_config(config).unwrap();
         engine.build().await.unwrap();
 
-        let source_senders = engine.create_source_channels();
+        let node_channels = engine.create_node_channels();
 
-        // Both sources should have channels created
-        assert_eq!(source_senders.len(), 2);
-        assert!(source_senders.contains_key("src1"));
-        assert!(source_senders.contains_key("src2"));
+        // Both sources should have channels created (no transforms in this config)
+        assert_eq!(node_channels.len(), 2);
+        assert!(node_channels.contains_key("src1"));
+        assert!(node_channels.contains_key("src2"));
     }
 
     // ========== build_source tests ==========
@@ -679,7 +873,7 @@ pipeline:
         let result = engine.build_source(&source_config);
 
         match result {
-            Err(e) => assert!(e.to_string().contains("Unknown source type")),
+            Err(e) => assert!(e.to_string().contains("planned but not implemented")),
             Ok(_) => panic!("expected error for internal source"),
         }
     }

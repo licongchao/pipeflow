@@ -54,7 +54,7 @@ impl Message {
                 timestamp: chrono::Utc::now().timestamp_millis(),
                 source_node: source_node.into(),
                 correlation_id: Some(self.meta.id),
-                chain_depth: self.meta.chain_depth + 1,
+                chain_depth: self.meta.chain_depth.saturating_add(1),
                 tags: HashMap::new(),
             },
             payload,

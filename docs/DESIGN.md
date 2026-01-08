@@ -60,14 +60,14 @@ pub struct DeadLetter {
 
 ### Sources
 
-| Type          | Description               | Key Config            | Status      |
-| ------------- | ------------------------- | --------------------- | ----------- |
-| `internal`    | Built-in internal sources | (see below)           | Implemented |
-| `http_client` | HTTP polling              | url, interval, header | Implemented |
-| `http_server` | HTTP push/webhook         | bind, path, auth      | Planned     |
-| `database`    | Database polling/CDC      | connection, query     | Planned     |
-| `file`        | File watching             | path, mode            | Planned     |
-| `websocket`   | WebSocket streaming       | url, subscribe_msg    | Planned     |
+| Type          | Description               | Key Config             | Status      |
+| ------------- | ------------------------- | ---------------------- | ----------- |
+| `internal`    | Built-in internal sources | (see below)            | Planned     |
+| `http_client` | HTTP polling              | url, interval, headers | Implemented |
+| `http_server` | HTTP push/webhook         | bind, path, auth       | Planned     |
+| `database`    | Database polling/CDC      | connection, query      | Planned     |
+| `file`        | File watching             | path, mode             | Planned     |
+| `websocket`   | WebSocket streaming       | url, subscribe_msg     | Planned     |
 
 #### Internal Sources
 
@@ -126,20 +126,73 @@ pipeline:
 
 ### Transforms
 
-| Type        | Description              | I/O Ratio | Status  |
-| ----------- | ------------------------ | --------- | ------- |
-| `remap`     | Field mapping            | 1:1       | Planned |
-| `filter`    | Conditional filtering    | 1:0/1     | Planned |
-| `aggregate` | Window-based aggregation | n:m       | Planned |
+Transforms use a multi-step pipeline architecture. Each transform contains one or more
+steps that execute sequentially.
 
-**Aggregate Window Types**:
+| Step Type | Description              | I/O Ratio | Status      |
+| --------- | ------------------------ | --------- | ----------- |
+| `filter`  | Conditional filtering    | 1:0/1     | Implemented |
+| `remap`   | Field mapping            | 1:1       | Implemented |
+| `window`  | Window-based aggregation | n:1       | Planned     |
 
-- `count`: Fixed count window
-- `time`: Fixed time window (tumbling)
+**Configuration Example**:
 
-**Aggregate Strategies**:
+```yaml
+transforms:
+  - id: process_data
+    inputs: [source]
+    steps:
+      # Step 1: Remap fields
+      - type: remap
+        config:
+          mappings:
+            - from: "$.data.user_id"
+              to: "$.user_id"
+          keep_unmapped: false
 
-- none, distinct, max, min, avg, sum, random, first, last, count
+      # Step 2: Filter (single condition)
+      - type: filter
+        config:
+          field: "$.status"
+          operator: eq
+          value: "active"
+
+      # Step 2 alternative: Filter (multiple conditions)
+      - type: filter
+        config:
+          mode: and # or "or"
+          conditions:
+            - field: "$.status"
+              operator: eq
+              value: "active"
+            - field: "$.score"
+              operator: ge
+              value: 50
+```
+
+**Filter Operators**:
+
+| Operator   | Description           |
+| ---------- | --------------------- |
+| `eq`       | Equal                 |
+| `ne`       | Not equal             |
+| `gt`       | Greater than          |
+| `ge`       | Greater than or equal |
+| `lt`       | Less than             |
+| `le`       | Less than or equal    |
+| `contains` | String contains       |
+| `matches`  | Regex match           |
+
+**Window Step (Planned)**:
+
+```yaml
+- type: window
+  config:
+    duration: "30s" # Trigger by time
+    size: 10 # Trigger by count
+    operation: merge # merge | select_one
+    # For select_one: strategy can be first, last, max, min, sum, average
+```
 
 ### Sinks
 
@@ -155,6 +208,10 @@ pipeline:
 | `http_api`  | HTTP API calls          | Planned     |
 
 ## Buffer
+
+> Note: The current implementation connects sources/transforms via `tokio::sync::broadcast`
+> channels (`global.output_buffer_size` / per-node `output_buffer_size`). It does **not**
+> implement the `global.buffer` / per-node `buffer` configuration schema described below yet.
 
 Buffer is a unified mechanism that handles:
 
@@ -282,13 +339,19 @@ message.meta.chain_depth += 1;
 
 ```rust
 use async_trait::async_trait;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 
-// Source: Produces messages
+use crate::message::{Message, SharedMessage};
+
+// Source: Produces messages (fan-out via broadcast)
 #[async_trait]
 pub trait Source: Send + Sync {
     fn id(&self) -> &str;
-    async fn run(&self, sender: mpsc::Sender<Message>, shutdown: broadcast::Receiver<()>) -> Result<()>;
+    async fn run(
+        &self,
+        sender: broadcast::Sender<SharedMessage>,
+        shutdown: broadcast::Receiver<()>,
+    ) -> Result<()>;
 }
 
 // Transform: Processes messages (1:n)
@@ -302,16 +365,6 @@ pub trait Transform: Send + Sync {
 #[async_trait]
 pub trait Sink: Send + Sync {
     fn id(&self) -> &str;
-    async fn process(&self, msg: Message) -> Result<()>;
-    fn buffer(&self) -> Option<&dyn DiskBuffer> { None }
-}
-
-// DiskBuffer: Persistence abstraction
-#[async_trait]
-pub trait DiskBuffer: Send + Sync {
-    async fn push(&self, msg: &Message) -> Result<()>;
-    async fn pop(&self) -> Result<Option<Message>>;
-    async fn ack(&self, id: Uuid) -> Result<()>;
-    async fn pending_count(&self) -> usize;
+    async fn process(&self, msg: SharedMessage) -> Result<()>;
 }
 ```

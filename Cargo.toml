@@ -48,6 +48,7 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 rand = "0.9"
 futures = "0.3.31"
+regex = "1.12.2"  # Required for filter step `matches` operator
 
 [features]
 default = ["http-client", "file"]

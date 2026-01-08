@@ -56,5 +56,5 @@ pipeline:
         #
         # =====================================================================
 
-        path: "/tmp/pipeflow/output.jsonl"
+        path: "./output.jsonl"
         append: true

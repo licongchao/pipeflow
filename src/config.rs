@@ -50,13 +50,16 @@ impl Config {
 
     /// Validate configuration (duplicate IDs, input references, cycle detection)
     pub fn validate(&self) -> Result<()> {
-        let mut ids = HashSet::new();
+        let mut ids: HashSet<&str> = HashSet::new();
+        let mut source_ids: HashSet<&str> = HashSet::new();
+        let mut transform_ids: HashSet<&str> = HashSet::new();
 
         // Collect all node IDs and check for duplicates
         for source in &self.pipeline.sources {
             if !ids.insert(source.id.as_str()) {
                 return Err(Error::config(format!("Duplicate source ID: {}", source.id)));
             }
+            source_ids.insert(source.id.as_str());
             // Internal sources must use built-in IDs
             if source.source_type == "internal" {
                 use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
@@ -76,19 +79,52 @@ impl Config {
                     transform.id
                 )));
             }
+            transform_ids.insert(transform.id.as_str());
+            if transform.inputs.is_empty() {
+                return Err(Error::config(format!(
+                    "Transform '{}' has no inputs defined",
+                    transform.id
+                )));
+            }
+            if transform.steps.is_empty() {
+                return Err(Error::config(format!(
+                    "Transform '{}' has no steps defined",
+                    transform.id
+                )));
+            }
         }
         for sink in &self.pipeline.sinks {
             if !ids.insert(sink.id.as_str()) {
                 return Err(Error::config(format!("Duplicate sink ID: {}", sink.id)));
             }
+            if sink.inputs.is_empty() {
+                return Err(Error::config(format!(
+                    "Sink '{}' has no inputs defined",
+                    sink.id
+                )));
+            }
         }
 
-        // Validate input references exist
+        // Only sources and transforms can emit messages in the current engine wiring.
+        // Downstream nodes must only reference emitter nodes as inputs.
+        let mut emitter_ids: HashSet<&str> =
+            HashSet::with_capacity(source_ids.len() + transform_ids.len());
+        emitter_ids.extend(source_ids.iter().copied());
+        emitter_ids.extend(transform_ids.iter().copied());
+
+        // Validate input references exist and are emitters
         for transform in &self.pipeline.transforms {
             for input in &transform.inputs {
-                if !ids.contains(input.as_str()) {
+                let input = input.as_str();
+                if !ids.contains(input) {
                     return Err(Error::config(format!(
                         "Transform '{}' references unknown input '{}'",
+                        transform.id, input
+                    )));
+                }
+                if !emitter_ids.contains(input) {
+                    return Err(Error::config(format!(
+                        "Transform '{}' references non-emitting input '{}' (must be a source or transform)",
                         transform.id, input
                     )));
                 }
@@ -96,9 +132,16 @@ impl Config {
         }
         for sink in &self.pipeline.sinks {
             for input in &sink.inputs {
-                if !ids.contains(input.as_str()) {
+                let input = input.as_str();
+                if !ids.contains(input) {
                     return Err(Error::config(format!(
                         "Sink '{}' references unknown input '{}'",
+                        sink.id, input
+                    )));
+                }
+                if !emitter_ids.contains(input) {
+                    return Err(Error::config(format!(
+                        "Sink '{}' references non-emitting input '{}' (must be a source or transform)",
                         sink.id, input
                     )));
                 }
@@ -180,26 +223,18 @@ impl Config {
 /// Default buffer size for broadcast outputs (fan-out channels).
 const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 1024;
 
-/// Default input buffer size for sinks.
-const DEFAULT_INPUT_BUFFER_SIZE: usize = 1024;
-
 /// Global configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalConfig {
     /// Default broadcast output buffer size for sources/transforms (default: 1024)
-    #[serde(default, alias = "sender_buffer_size", alias = "broadcast_capacity")]
-    pub output_buffer_size: Option<usize>,
-
-    /// Default input buffer size for sinks (default: 1024)
     #[serde(default)]
-    pub input_buffer_size: Option<usize>,
+    pub output_buffer_size: Option<usize>,
 }
 
 impl Default for GlobalConfig {
     fn default() -> Self {
         Self {
             output_buffer_size: Some(DEFAULT_OUTPUT_BUFFER_SIZE),
-            input_buffer_size: Some(DEFAULT_INPUT_BUFFER_SIZE),
         }
     }
 }
@@ -209,11 +244,6 @@ impl GlobalConfig {
     pub fn output_buffer_size(&self) -> usize {
         self.output_buffer_size
             .unwrap_or(DEFAULT_OUTPUT_BUFFER_SIZE)
-    }
-
-    /// Get input buffer size with fallback to default
-    pub fn input_buffer_size(&self) -> usize {
-        self.input_buffer_size.unwrap_or(DEFAULT_INPUT_BUFFER_SIZE)
     }
 }
 
@@ -226,7 +256,7 @@ pub struct SourceConfig {
     #[serde(rename = "type")]
     pub source_type: String,
     /// Broadcast output buffer size (overrides global setting)
-    #[serde(default, alias = "sender_buffer_size", alias = "broadcast_capacity")]
+    #[serde(default)]
     pub output_buffer_size: Option<usize>,
     /// Source-specific configuration
     #[serde(default)]
@@ -238,19 +268,24 @@ pub struct SourceConfig {
 pub struct TransformConfig {
     /// Unique transform ID
     pub id: String,
-    /// Transform type
-    #[serde(rename = "type")]
-    pub transform_type: String,
     /// Input node IDs
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Broadcast output buffer size (overrides global setting)
-    #[serde(default, alias = "sender_buffer_size", alias = "broadcast_capacity")]
-    pub output_buffer_size: Option<usize>,
-    /// Input buffer size (overrides global setting)
+    /// Processing steps (executed sequentially)
     #[serde(default)]
-    pub input_buffer_size: Option<usize>,
-    /// Transform-specific configuration
+    pub steps: Vec<StepConfig>,
+    /// Broadcast output buffer size (overrides global setting)
+    #[serde(default)]
+    pub output_buffer_size: Option<usize>,
+}
+
+/// Step configuration within a transform
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepConfig {
+    /// Step type: "filter", "remap", "window"
+    #[serde(rename = "type")]
+    pub step_type: String,
+    /// Step-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
 }
@@ -266,9 +301,6 @@ pub struct SinkConfig {
     /// Input node IDs
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Input buffer size (overrides global setting)
-    #[serde(default)]
-    pub input_buffer_size: Option<usize>,
     /// Sink-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
@@ -325,11 +357,21 @@ pipeline:
       type: http_client
   transforms:
     - id: dup
-      type: remap
       inputs: [src1]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.a"
+                to: "$.a"
     - id: dup
-      type: remap
       inputs: [src1]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.b"
+                to: "$.b"
 "#;
         let config = Config::from_yaml(yaml).unwrap();
         let err = config.validate().unwrap_err();
@@ -365,8 +407,13 @@ pipeline:
       type: http_client
   transforms:
     - id: t1
-      type: remap
       inputs: [unknown_node]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.x"
+                to: "$.x"
 "#;
         let config = Config::from_yaml(yaml).unwrap();
         let err = config.validate().unwrap_err();
@@ -391,6 +438,74 @@ pipeline:
     }
 
     #[test]
+    fn test_validate_transform_input_must_be_emitter() {
+        // Transforms can only subscribe to emitters (sources/transforms), not sinks.
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  transforms:
+    - id: t1
+      inputs: [sink1]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.x"
+                to: "$.x"
+  sinks:
+    - id: sink1
+      type: console
+      inputs: [src1]
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("non-emitting input"));
+    }
+
+    #[test]
+    fn test_validate_transform_requires_inputs() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  transforms:
+    - id: t1
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.x"
+                to: "$.x"
+  sinks:
+    - id: sink1
+      type: console
+      inputs: [src1]
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("has no inputs defined"));
+    }
+
+    #[test]
+    fn test_validate_sink_requires_inputs() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  sinks:
+    - id: sink1
+      type: console
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("has no inputs defined"));
+    }
+
+    #[test]
     fn test_validate_no_cycles() {
         let yaml = r#"
 pipeline:
@@ -399,11 +514,21 @@ pipeline:
       type: http_client
   transforms:
     - id: t1
-      type: remap
       inputs: [src1]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.x"
+                to: "$.x"
     - id: t2
-      type: filter
       inputs: [t1]
+      steps:
+        - type: filter
+          config:
+            field: "$.x"
+            operator: eq
+            value: 1
   sinks:
     - id: sink1
       type: console
@@ -423,11 +548,21 @@ pipeline:
       type: http_client
   transforms:
     - id: t1
-      type: remap
       inputs: [src1, t2]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.x"
+                to: "$.x"
     - id: t2
-      type: filter
       inputs: [t1]
+      steps:
+        - type: filter
+          config:
+            field: "$.x"
+            operator: eq
+            value: 1
 "#;
         let config = Config::from_yaml(yaml).unwrap();
         let err = config.validate().unwrap_err();
@@ -438,7 +573,6 @@ pipeline:
     fn test_global_config_default() {
         let cfg = GlobalConfig::default();
         assert_eq!(cfg.output_buffer_size(), 1024);
-        assert_eq!(cfg.input_buffer_size(), 1024);
     }
 
     #[test]
@@ -481,26 +615,15 @@ pipeline:
     fn test_global_config_serde() {
         let yaml = r#"
 output_buffer_size: 2048
-input_buffer_size: 512
-"#;
-        let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(cfg.output_buffer_size(), 2048);
-        assert_eq!(cfg.input_buffer_size(), 512);
-    }
-
-    #[test]
-    fn test_global_config_serde_accepts_legacy_broadcast_capacity_key() {
-        let yaml = r#"
-broadcast_capacity: 2048
 "#;
         let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.output_buffer_size(), 2048);
     }
 
     #[test]
-    fn test_global_config_serde_accepts_legacy_sender_buffer_size_key() {
+    fn test_global_config_serde_accepts_only_current_key() {
         let yaml = r#"
-sender_buffer_size: 2048
+output_buffer_size: 2048
 "#;
         let cfg: GlobalConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.output_buffer_size(), 2048);
@@ -520,19 +643,22 @@ pipeline:
     }
 
     #[test]
-    fn test_sink_config_input_buffer_size() {
+    fn test_validate_transform_requires_steps() {
         let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+  transforms:
+    - id: t1
+      inputs: [src1]
   sinks:
     - id: sink1
       type: console
-      inputs: [src1]
-      input_buffer_size: 128
+      inputs: [t1]
 "#;
         let config = Config::from_yaml(yaml).unwrap();
-        assert_eq!(config.pipeline.sinks[0].input_buffer_size, Some(128));
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("has no steps"));
     }
 }

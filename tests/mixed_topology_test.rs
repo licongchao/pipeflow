@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use pipeflow::config::Config;
 use pipeflow::engine::Engine;
-use tempfile::NamedTempFile;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -22,7 +21,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_both_receive_messages() {
     let mock_server = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -59,7 +59,7 @@ pipeline:
         append: true
 "#,
         mock_server.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
@@ -83,7 +83,7 @@ pipeline:
     assert!(result.is_ok(), "Engine should shutdown gracefully");
 
     // Verify file content - this proves both sinks received messages
-    let content = std::fs::read_to_string(output_file.path()).expect("Failed to read output file");
+    let content = std::fs::read_to_string(&output_path).expect("Failed to read output file");
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty(), "File should contain at least one line");
@@ -105,7 +105,8 @@ pipeline:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_multiple_messages() {
     let mock_server = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -136,7 +137,7 @@ pipeline:
         path: "{}"
 "#,
         mock_server.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&yaml).unwrap();
@@ -160,7 +161,7 @@ pipeline:
     assert!(result.is_ok());
 
     // Verify multiple lines in file
-    let content = std::fs::read_to_string(output_file.path()).unwrap();
+    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(
@@ -183,7 +184,8 @@ pipeline:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_independent_configs() {
     let mock_server = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -219,11 +221,11 @@ pipeline:
         append: false
 "#,
         mock_server.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     // Pre-populate file to test overwrite
-    std::fs::write(output_file.path(), "old content\n").unwrap();
+    std::fs::write(&output_path, "old content\n").unwrap();
 
     let config = Config::from_yaml(&yaml).unwrap();
     let mut engine = Engine::from_config(config).unwrap();
@@ -245,7 +247,7 @@ pipeline:
     assert!(result.is_ok());
 
     // Verify old content is gone (overwrite mode worked)
-    let content = std::fs::read_to_string(output_file.path()).unwrap();
+    let content = std::fs::read_to_string(&output_path).unwrap();
     assert!(
         !content.contains("old content"),
         "Old content should be overwritten"
@@ -266,7 +268,8 @@ pipeline:
 async fn test_many_to_many_topology() {
     let mock_server1 = MockServer::start().await;
     let mock_server2 = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     // Source 1
     Mock::given(method("GET"))
@@ -315,7 +318,7 @@ pipeline:
 "#,
         mock_server1.uri(),
         mock_server2.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&yaml).unwrap();
@@ -339,7 +342,7 @@ pipeline:
     assert!(result.is_ok());
 
     // Verify file content has messages from BOTH sources
-    let content = std::fs::read_to_string(output_file.path()).unwrap();
+    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty());
@@ -407,8 +410,9 @@ async fn test_mixed_topology() {
         .await;
 
     // Rewrite with two files properly
-    let output_file_a = NamedTempFile::new().unwrap();
-    let output_file_b = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path_a = temp_dir.path().join("sink_a.jsonl");
+    let output_path_b = temp_dir.path().join("sink_b.jsonl");
 
     let yaml = format!(
         r#"
@@ -447,8 +451,8 @@ pipeline:
         mock_src1.uri(),
         mock_src2.uri(),
         mock_src3.uri(),
-        output_file_a.path().display(),
-        output_file_b.path().display()
+        output_path_a.display(),
+        output_path_b.display()
     );
 
     let config = Config::from_yaml(&yaml).unwrap();
@@ -471,7 +475,7 @@ pipeline:
     assert!(result.is_ok());
 
     // Verify Sink A: Should have src1 and src2, BUT NOT src3
-    let content_a = std::fs::read_to_string(output_file_a.path()).unwrap();
+    let content_a = std::fs::read_to_string(&output_path_a).unwrap();
     assert!(
         content_a.contains(r#""source":"src1""#),
         "Sink A missing src1"
@@ -486,7 +490,7 @@ pipeline:
     );
 
     // Verify Sink B: Should have src2 and src3, BUT NOT src1
-    let content_b = std::fs::read_to_string(output_file_b.path()).unwrap();
+    let content_b = std::fs::read_to_string(&output_path_b).unwrap();
     assert!(
         !content_b.contains(r#""source":"src1""#),
         "Sink B should NOT have src1"

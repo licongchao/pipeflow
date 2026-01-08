@@ -15,14 +15,11 @@
 # Global Configuration (Optional)
 # -----------------------------------------------------------------------------
 # Applies default settings to all pipeline components.
-# Individual sources can override output_buffer_size, sinks can override input_buffer_size.
+# Individual sources can override output_buffer_size.
 global:
-  # output_buffer_size: Buffer size of broadcast outputs from sources (default: 1024)
-  # Higher values reduce backpressure but increase memory usage.
+  # output_buffer_size: Broadcast channel capacity for sources/transforms (default: 1024)
+  # Higher values reduce the chance of slow consumers lagging/dropping messages, but increase memory usage.
   output_buffer_size: 1024
-
-  # input_buffer_size: Default buffer size for sink inputs (default: 1024)
-  input_buffer_size: 1024
 
 # -----------------------------------------------------------------------------
 # Pipeline Definition
@@ -71,30 +68,30 @@ pipeline:
         # --- Optional (explicit values shown, all have defaults) ---
         interval: "10s"
         method: "GET"
-        headers:
-          {}
-          # Example headers:
-          # Accept: "application/json"
-          # Authorization: "Bearer ${API_TOKEN}"
-          # X-Request-ID: "pipeflow-poll"
+        headers: {}
+        # Example headers:
+        #   Accept: "application/json"
+        #   Authorization: "Bearer ${API_TOKEN}"
+        #   X-Request-ID: "pipeflow-poll"
 
   # ---------------------------------------------------------------------------
   # Transforms (Optional, not used in this example)
   # ---------------------------------------------------------------------------
   # Transforms process messages between sources and sinks.
   # transforms:
-  #   - id: filter_errors
-  #     type: filter
+  #   - id: process_json
   #     inputs: [api_poller]
-  #     config:
-  #       condition: '.status != "error"'
-  #
-  #   - id: remap_fields
-  #     type: remap
-  #     inputs: [filter_errors]
-  #     config:
-  #       mappings:
-  #         output_field: ".input_field"
+  #     steps:
+  #       - type: filter
+  #         config:
+  #           field: "$.slideshow.title"
+  #           operator: contains
+  #           value: "Sample"
+  #       - type: remap
+  #         config:
+  #           mappings:
+  #             - from: "$.slideshow.title"
+  #               to: "$.title"
 
   # ---------------------------------------------------------------------------
   # Sinks
@@ -107,9 +104,6 @@ pipeline:
       # Specify which upstream nodes feed into this sink
       # Can be source IDs or transform IDs
       inputs: [api_poller]
-
-      # Sink-specific input buffer size override (Optional)
-      # input_buffer_size: 256
 
       config:
         # =====================================================================

@@ -14,11 +14,27 @@ Source → Transform → Sink
 
 - **YAML Configuration**: Declarative pipeline definition with DAG validation (duplicate IDs, missing inputs, cycles)
 - **Fan-out**: One source can broadcast to multiple sinks
-- **Configurable Channel Capacity**: Tune `output_buffer_size` (source broadcast) and `input_buffer_size` (sink fan-in)
+- **Configurable Broadcast Capacity**: Tune `output_buffer_size` (source/transform broadcast)
 - **Built-in Nodes**:
   - Sources: `http_client`
   - Sinks: `console`, `file`, `blackhole`
 - **CLI**: `run`, `config validate`, `config show`
+
+## Feature Flags
+
+Pipeflow uses Cargo features to keep optional dependencies behind flags.
+
+- `http-client` (default): Enables the `http_client` source.
+- `file` (default): Enables the `file` sink.
+
+Core-only build (no optional sources/sinks):
+
+```bash
+cargo build --no-default-features
+```
+
+If a pipeline config references a node behind a disabled feature, `Engine::build()` returns a
+configuration error explaining which feature is required.
 
 ## Quick Start
 
@@ -34,10 +50,8 @@ Create a pipeline configuration file `pipeline.yaml`:
 
 ```yaml
 global:
-  # output_buffer_size: broadcast channel capacity for sources (default: 1024)
+  # output_buffer_size: broadcast channel capacity for sources/transforms (default: 1024)
   output_buffer_size: 1024
-  # input_buffer_size: default sink input buffer size (default: 1024)
-  input_buffer_size: 1024
 
 pipeline:
   sources:
@@ -63,7 +77,8 @@ use pipeflow::prelude::*;
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = Config::from_file("pipeline.yaml")?;
-    let engine = Engine::from_config(config)?;
+    let mut engine = Engine::from_config(config)?;
+    engine.build().await?;
     engine.run().await
 }
 ```
@@ -89,11 +104,11 @@ async fn main() -> Result<()> {
 
 ### Transforms
 
-| Type        | Description              | I/O   | Status  |
-| ----------- | ------------------------ | ----- | ------- |
-| `remap`     | Field mapping            | 1:1   | Planned |
-| `filter`    | Conditional filtering    | 1:0/1 | Planned |
-| `aggregate` | Window-based aggregation | n:m   | Planned |
+| Type        | Description              | I/O   | Status      |
+| ----------- | ------------------------ | ----- | ----------- |
+| `remap`     | Field mapping (step)     | 1:1   | Implemented |
+| `filter`    | Conditional filtering    | 1:0/1 | Implemented |
+| `aggregate` | Window-based aggregation | n:m   | Planned     |
 
 ### Sinks
 
@@ -108,27 +123,20 @@ async fn main() -> Result<()> {
 | `http_api`  | HTTP API calls           | Planned     |
 | `internal`  | Route to internal source | Planned     |
 
-## Buffer Configuration
+## Broadcast Buffer Configuration
 
-Pipeflow uses channels to connect nodes:
+Pipeflow uses `tokio::sync::broadcast` channels to connect nodes that can emit messages
+(sources/transforms). You can tune the broadcast capacity via `output_buffer_size`.
 
 ```yaml
 global:
-  output_buffer_size: 1024 # broadcast channel capacity for sources
-  input_buffer_size: 1024 # default sink input buffer size
-
-pipeline:
-  sinks:
-    - id: reliable_db
-      type: database
-      inputs: [transform]
-      input_buffer_size: 2048 # Override global settings
+  output_buffer_size: 1024 # broadcast channel capacity for sources/transforms
 ```
 
 Notes:
 
 - Sources can override `output_buffer_size` per source.
-- Sinks can override `input_buffer_size` per sink.
+- If a sink/transform lags behind the broadcast buffer, it may drop messages and log `Lagged`.
 
 ## Dead Letter Queue
 
@@ -158,7 +166,7 @@ pipeflow config show config.yaml --format yaml
 | Internal Sources   | Planned     |
 | Console Sink       | Implemented |
 | Blackhole Sink     | Implemented |
-| Transforms         | Planned     |
+| Transform Steps    | Implemented |
 | Other Nodes        | Planned     |
 | CLI                | Implemented |
 

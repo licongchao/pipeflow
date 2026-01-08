@@ -7,6 +7,7 @@ use crate::message::SharedMessage;
 
 pub mod blackhole;
 pub mod console;
+#[cfg(feature = "file")]
 pub mod file;
 
 /// Sink consumes messages from the pipeline

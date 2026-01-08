@@ -163,6 +163,13 @@ impl HttpClientSource {
             }
         }
 
+        tracing::debug!(
+            source_id = %self.id,
+            method = %self.config.method,
+            url = %self.config.url,
+            "Sending HTTP request"
+        );
+
         let mut request = match self.config.method.as_str() {
             "GET" => self.client.get(&self.config.url),
             "POST" => self.client.post(&self.config.url),
@@ -179,6 +186,14 @@ impl HttpClientSource {
         }
 
         let response = request.send().await.map_err(|e| {
+            tracing::debug!(
+                source_id = %self.id,
+                method = %self.config.method,
+                url = %self.config.url,
+                error = %e,
+                result = "failed",
+                "HTTP request failed to send"
+            );
             Error::source(format!("HTTP request to {} failed: {}", self.config.url, e))
         })?;
 
@@ -192,13 +207,37 @@ impl HttpClientSource {
                 .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
             let body = truncate_for_error(&body, MAX_ERROR_BODY_CHARS);
 
+            tracing::debug!(
+                source_id = %self.id,
+                method = %self.config.method,
+                url = %self.config.url,
+                status = %status,
+                result = "failed",
+                "HTTP request returned non-success status"
+            );
+
             return Err(Error::source(format!(
                 "HTTP request to {} returned status {}: {}",
                 self.config.url, status, body
             )));
         }
 
+        tracing::debug!(
+            source_id = %self.id,
+            method = %self.config.method,
+            url = %self.config.url,
+            status = %status,
+            result = "success",
+            "HTTP request succeeded"
+        );
+
         response.json().await.map_err(|e| {
+            tracing::debug!(
+                source_id = %self.id,
+                url = %self.config.url,
+                error = %e,
+                "Failed to parse response as JSON"
+            );
             Error::source(format!(
                 "Failed to parse response from {} as JSON: {}",
                 self.config.url, e

@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use pipeflow::config::Config;
 use pipeflow::engine::Engine;
-use tempfile::NamedTempFile;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -21,7 +20,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_basic_file_writing() {
     let mock_server = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -51,7 +51,7 @@ pipeline:
         append: true
 "#,
         mock_server.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
@@ -75,7 +75,7 @@ pipeline:
     assert!(result.is_ok(), "Engine should shutdown gracefully");
 
     // Verify file content
-    let content = std::fs::read_to_string(output_file.path()).expect("Failed to read output file");
+    let content = std::fs::read_to_string(&output_path).expect("Failed to read output file");
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(!lines.is_empty(), "File should contain at least one line");
@@ -97,7 +97,8 @@ pipeline:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multiple_messages_accumulate() {
     let mock_server = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -125,7 +126,7 @@ pipeline:
         path: "{}"
 "#,
         mock_server.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&yaml).unwrap();
@@ -149,7 +150,7 @@ pipeline:
     assert!(result.is_ok(), "Engine should run without error");
 
     // Verify multiple lines in file
-    let content = std::fs::read_to_string(output_file.path()).unwrap();
+    let content = std::fs::read_to_string(&output_path).unwrap();
     let lines: Vec<&str> = content.lines().collect();
 
     assert!(
@@ -172,10 +173,11 @@ pipeline:
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_overwrite_mode() {
     let mock_server = MockServer::start().await;
-    let output_file = NamedTempFile::new().unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.jsonl");
 
     // Pre-populate the file with existing content
-    std::fs::write(output_file.path(), "existing content\n").unwrap();
+    std::fs::write(&output_path, "existing content\n").unwrap();
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -204,7 +206,7 @@ pipeline:
         append: false
 "#,
         mock_server.uri(),
-        output_file.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&yaml).unwrap();
@@ -227,7 +229,7 @@ pipeline:
     assert!(result.is_ok());
 
     // Verify old content is gone and new content exists
-    let content = std::fs::read_to_string(output_file.path()).unwrap();
+    let content = std::fs::read_to_string(&output_path).unwrap();
     assert!(
         !content.contains("existing content"),
         "Old content should be overwritten"
