@@ -77,3 +77,4 @@ pipeline:
       config:
         path: "./data/transformed_posts.jsonl"
         append: false
+        format: jsonl

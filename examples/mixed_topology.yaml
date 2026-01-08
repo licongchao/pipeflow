@@ -47,3 +47,4 @@ pipeline:
       config:
         path: "./data/output_audit.jsonl"
         append: true
+        format: jsonl

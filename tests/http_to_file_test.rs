@@ -2,6 +2,7 @@
 //!
 //! These tests verify file sink behavior:
 //! - Messages are written in JSONL format
+//! - TSV and CSV output formats work correctly
 //! - Append mode works correctly
 //! - Multiple poll cycles accumulate in file
 //!
@@ -247,4 +248,327 @@ pipeline:
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
     assert!(result.is_ok());
+}
+
+/// Scenario: TSV Format Output
+///
+/// Verifies that messages are written in tab-separated values format.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_file_sink_tsv_format() {
+    let mock_server = MockServer::start().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.tsv");
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "Alice",
+            "score": 95
+        })))
+        .expect(1..)
+        .mount(&mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  sinks:
+    - id: file_sink
+      type: file
+      inputs: [source]
+      config:
+        path: "{}"
+        format: tsv
+"#,
+        mock_server.uri(),
+        output_path.display()
+    );
+
+    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
+    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+    engine.build().await.expect("Failed to build Engine");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let engine_handle = tokio::spawn(async move {
+        engine
+            .run_with_signal(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+
+    // Wait for content to appear
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+
+    // Shutdown gracefully
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok(), "Engine should shutdown gracefully");
+
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(!lines.is_empty(), "File should contain at least one line");
+
+    // TSV format should contain tab-separated values
+    let first_line = lines[0];
+    assert!(
+        first_line.contains('\t'),
+        "TSV output should contain tab separators, got: {}",
+        first_line
+    );
+}
+
+/// Scenario: CSV Format Output
+///
+/// Verifies that messages are written in comma-separated values format.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_file_sink_csv_format() {
+    let mock_server = MockServer::start().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output.csv");
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "city": "New York",
+            "temperature": 72
+        })))
+        .expect(1..)
+        .mount(&mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  sinks:
+    - id: file_sink
+      type: file
+      inputs: [source]
+      config:
+        path: "{}"
+        format: csv
+"#,
+        mock_server.uri(),
+        output_path.display()
+    );
+
+    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
+    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+    engine.build().await.expect("Failed to build Engine");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let engine_handle = tokio::spawn(async move {
+        engine
+            .run_with_signal(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+
+    // Wait for content to appear
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+
+    // Shutdown gracefully
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok(), "Engine should shutdown gracefully");
+
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(!lines.is_empty(), "File should contain at least one line");
+
+    // CSV format should contain comma-separated values
+    let first_line = lines[0];
+    assert!(
+        first_line.contains(','),
+        "CSV output should contain comma separators, got: {}",
+        first_line
+    );
+}
+
+/// Scenario: CSV Format with Header Row
+///
+/// Verifies that include_header: true writes column names as the first line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_file_sink_csv_with_header() {
+    let mock_server = MockServer::start().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output_with_header.csv");
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "Bob",
+            "age": 30
+        })))
+        .expect(1..)
+        .mount(&mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  sinks:
+    - id: file_sink
+      type: file
+      inputs: [source]
+      config:
+        path: "{}"
+        format: csv
+        include_header: true
+        append: false
+"#,
+        mock_server.uri(),
+        output_path.display()
+    );
+
+    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
+    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+    engine.build().await.expect("Failed to build Engine");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let engine_handle = tokio::spawn(async move {
+        engine
+            .run_with_signal(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+
+    // Wait for at least 2 lines (header + 1 data row)
+    let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;
+
+    // Shutdown gracefully
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok(), "Engine should shutdown gracefully");
+
+    assert!(
+        lines.len() >= 2,
+        "File should contain at least 2 lines (header + data), got {}",
+        lines.len()
+    );
+
+    // First line should be header with column names
+    let header = &lines[0];
+    assert!(
+        header.contains("name") && header.contains("age"),
+        "Header should contain column names 'name' and 'age', got: {}",
+        header
+    );
+
+    // Second line should be data
+    let data = &lines[1];
+    assert!(
+        data.contains("Bob") && data.contains("30"),
+        "Data row should contain 'Bob' and '30', got: {}",
+        data
+    );
+}
+
+/// Scenario: TSV Format with Header Row
+///
+/// Verifies that include_header: true writes column names as the first line for TSV.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_file_sink_tsv_with_header() {
+    let mock_server = MockServer::start().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let output_path = temp_dir.path().join("output_with_header.tsv");
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "product": "Widget",
+            "price": 99
+        })))
+        .expect(1..)
+        .mount(&mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  sinks:
+    - id: file_sink
+      type: file
+      inputs: [source]
+      config:
+        path: "{}"
+        format: tsv
+        include_header: true
+        append: false
+"#,
+        mock_server.uri(),
+        output_path.display()
+    );
+
+    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
+    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+    engine.build().await.expect("Failed to build Engine");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let engine_handle = tokio::spawn(async move {
+        engine
+            .run_with_signal(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+    });
+
+    // Wait for at least 2 lines (header + 1 data row)
+    let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;
+
+    // Shutdown gracefully
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok(), "Engine should shutdown gracefully");
+
+    assert!(
+        lines.len() >= 2,
+        "File should contain at least 2 lines (header + data), got {}",
+        lines.len()
+    );
+
+    // First line should be header with column names and tab separators
+    let header = &lines[0];
+    assert!(
+        header.contains("product") && header.contains("price"),
+        "Header should contain column names 'product' and 'price', got: {}",
+        header
+    );
+    assert!(
+        header.contains('\t'),
+        "Header should use tab separators, got: {}",
+        header
+    );
+
+    // Second line should be data
+    let data = &lines[1];
+    assert!(
+        data.contains("Widget") && data.contains("99"),
+        "Data row should contain 'Widget' and '99', got: {}",
+        data
+    );
 }

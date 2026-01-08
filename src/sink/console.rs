@@ -1,9 +1,16 @@
 //! Console sink for printing messages to stdout
 //!
 //! Formats and prints pipeline messages to the console for debugging and monitoring.
+//!
+//! # Output Formats
+//!
+//! - **pretty**: Pretty-printed JSON with indentation (full message with metadata)
+//! - **json**: Compact single-line JSON (full message with metadata)
+//! - **text**: Plain text output (payload only, no metadata, no JSON formatting)
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use tracing::info;
 
 use crate::error::Result;
 use crate::message::SharedMessage;
@@ -13,11 +20,13 @@ use crate::sink::Sink;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OutputFormat {
-    /// Pretty-printed JSON with indentation
+    /// Pretty-printed JSON with indentation (full message with metadata)
     #[default]
     Pretty,
-    /// Compact single-line JSON
+    /// Compact single-line JSON (full message with metadata)
     Json,
+    /// Plain text format (payload only, no metadata, no JSON formatting)
+    Text,
 }
 
 /// Console sink configuration
@@ -37,10 +46,9 @@ pub struct ConsoleSink {
 impl ConsoleSink {
     /// Create a new console sink
     pub fn new(id: impl Into<String>, config: ConsoleSinkConfig) -> Self {
-        Self {
-            id: id.into(),
-            config,
-        }
+        let id = id.into();
+        info!(sink_id = %id, format = ?config.format, "Console sink created");
+        Self { id, config }
     }
 }
 
@@ -57,6 +65,13 @@ impl Sink for ConsoleSink {
             }
             OutputFormat::Json => {
                 serde_json::to_string(msg.as_ref()).unwrap_or_else(|_| format!("{:?}", msg))
+            }
+            OutputFormat::Text => {
+                // Output payload only as text (no JSON formatting)
+                match &msg.payload {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => format!("{:?}", other),
+                }
             }
         };
 
@@ -100,6 +115,13 @@ mod tests {
         let yaml = "format: pretty";
         let cfg: ConsoleSinkConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.format, OutputFormat::Pretty);
+    }
+
+    #[test]
+    fn test_config_deserialize_text_format() {
+        let yaml = "format: text";
+        let cfg: ConsoleSinkConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.format, OutputFormat::Text);
     }
 
     #[tokio::test]

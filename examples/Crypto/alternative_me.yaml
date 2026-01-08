@@ -96,6 +96,8 @@ pipeline:
                 to: "$.percent_change_7d"
               - from: "$.data[0].last_updated"
                 to: "$.last_updated"
+              - from: "alternative.me"
+                to: "$.source"
             keep_unmapped: false
 
     # -------------------------------------------------------------------------
@@ -115,6 +117,8 @@ pipeline:
                 to: "$.value_classification"
               - from: "$.data[0].timestamp"
                 to: "$.timestamp"
+              - from: "alternative.me"
+                to: "$.source"
             keep_unmapped: false
 
     # -------------------------------------------------------------------------
@@ -207,23 +211,27 @@ pipeline:
       type: console
       inputs: [remap_crypto_currency, remap_fng]
       config:
-        format: json
+        format: text
 
-    # Crypto currency data -> JSONL file (append mode for time series)
+    # Crypto currency data -> TSV file (append mode for time series)
     - id: crypto_currency_file_output
       type: file
       inputs: [remap_crypto_currency]
       config:
-        path: "./data/crypto_prices.jsonl"
+        path: "./data/crypto_prices.tsv"
+        format: tsv
         append: true
+        include_header: true
 
-    # Fear and Greed Index data -> JSONL file
+    # Fear and Greed Index data -> TSV file
     - id: fng_file_output
       type: file
       inputs: [remap_fng]
       config:
-        path: "./data/fng.jsonl"
+        path: "./data/fng.tsv"
+        format: tsv
         append: true
+        include_header: true
 
     # Event data -> JSONL file
     - id: event_file_output
@@ -231,6 +239,7 @@ pipeline:
       inputs: [internal::event]
       config:
         path: "./data/events.jsonl"
+        format: jsonl
         append: true
 
     # Alert data -> JSONL file
@@ -239,6 +248,7 @@ pipeline:
       inputs: [internal::alert]
       config:
         path: "./data/alerts.jsonl"
+        format: jsonl
         append: true
 
     # -------------------------------------------------------------------------

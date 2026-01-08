@@ -146,8 +146,15 @@ transforms:
       - type: remap
         config:
           mappings:
+            # Extract from source path
             - from: "$.data.user_id"
               to: "$.user_id"
+            # Static value assignment
+            - value: "processed"
+              to: "$.status"
+            # Template string with interpolation
+            - from: "User: {{ $.data.name }} (ID: {{ $.data.user_id }})"
+              to: "$.description"
           keep_unmapped: false
 
       # Step 2: Filter (single condition)
@@ -172,16 +179,20 @@ transforms:
 
 **Filter Operators**:
 
-| Operator   | Description           |
-| ---------- | --------------------- |
-| `eq`       | Equal                 |
-| `ne`       | Not equal             |
-| `gt`       | Greater than          |
-| `ge`       | Greater than or equal |
-| `lt`       | Less than             |
-| `le`       | Less than or equal    |
-| `contains` | String contains       |
-| `matches`  | Regex match           |
+| Operator   | Description                    |
+| ---------- | ------------------------------ |
+| `eq`       | Equal                          |
+| `ne`       | Not equal                      |
+| `gt`       | Greater than                   |
+| `ge`       | Greater than or equal          |
+| `lt`       | Less than                      |
+| `le`       | Less than or equal             |
+| `abs_gt`   | Absolute value greater than    |
+| `abs_ge`   | Absolute value greater or equal|
+| `abs_lt`   | Absolute value less than       |
+| `abs_le`   | Absolute value less or equal   |
+| `contains` | String contains                |
+| `matches`  | Regex match                    |
 
 **Window Step (Planned)**:
 
