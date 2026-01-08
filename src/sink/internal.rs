@@ -81,7 +81,7 @@ impl Sink for InternalSink {
                     Error::config(format!(
                         "Failed to deserialize message payload as Event: {}. \
                          Use a remap step to transform data to Event schema: \
-                         {{name: string, payload: any, labels?: object, timestamp?: number}}",
+                         {{name: string, payload: any, labels?: object, timestamp: number (milliseconds)}}",
                         e
                     ))
                 })?;
@@ -94,7 +94,7 @@ impl Sink for InternalSink {
                     Error::config(format!(
                         "Failed to deserialize message payload as Alert: {}. \
                          Use a remap step to transform data to Alert schema: \
-                         {{name: string, severity: string, message: string, labels?: object, timestamp?: number}}",
+                         {{name: string, severity: string, message: string, labels?: object, timestamp: number (milliseconds)}}",
                         e
                     ))
                 })?;

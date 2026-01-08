@@ -61,9 +61,6 @@ pipeline:
             .await;
     });
 
-    // Give pipeline time to start
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
     // Send a dead letter
     let original_msg = Message::new("test_source", serde_json::json!({"data": "test"}));
     let dead_letter = DeadLetter::new(original_msg, "Test error", "test_node", NodeType::Transform);
@@ -145,8 +142,6 @@ pipeline:
             .await;
     });
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
     // Send an event
     let event = Event::new("pipeline_started", serde_json::json!({"version": "1.0.0"}))
         .with_label("env", "test");
@@ -216,8 +211,6 @@ pipeline:
             })
             .await;
     });
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Send an alert
     let alert = Alert::new("high_cpu", AlertSeverity::Warning, "CPU usage exceeds 90%")
@@ -307,8 +300,6 @@ pipeline:
             })
             .await;
     });
-
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
     // Send one message to each channel
     let dead_letter = DeadLetter::new(

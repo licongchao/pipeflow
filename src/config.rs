@@ -53,6 +53,7 @@ impl Config {
         let mut ids: HashSet<&str> = HashSet::new();
         let mut source_ids: HashSet<&str> = HashSet::new();
         let mut transform_ids: HashSet<&str> = HashSet::new();
+        let mut internal_source_ids: HashSet<&str> = HashSet::new();
 
         // Collect all node IDs and check for duplicates
         for source in &self.pipeline.sources {
@@ -70,6 +71,7 @@ impl Config {
                         source.id
                     )));
                 }
+                internal_source_ids.insert(source.id.as_str());
             }
         }
         for transform in &self.pipeline.transforms {
@@ -102,6 +104,44 @@ impl Config {
                     "Sink '{}' has no inputs defined",
                     sink.id
                 )));
+            }
+
+            // Internal sinks must target a configured internal source.
+            //
+            // This prevents runtime errors where the internal sink successfully builds but
+            // fails at runtime because there is no corresponding internal source task
+            // (channel receiver) running.
+            if sink.sink_type == "internal" {
+                #[derive(Debug, Deserialize)]
+                struct InternalSinkTargetConfig {
+                    target: String,
+                }
+
+                let cfg: InternalSinkTargetConfig = serde_yaml::from_value(sink.config.clone())
+                    .map_err(|e| {
+                        Error::config(format!(
+                            "Internal sink '{}' has invalid config: {}",
+                            sink.id, e
+                        ))
+                    })?;
+
+                use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
+                if !is_valid_internal_id(&cfg.target) {
+                    return Err(Error::config(format!(
+                        "Internal sink '{}' has invalid target '{}'. Valid targets are: {}",
+                        sink.id,
+                        cfg.target,
+                        VALID_INTERNAL_IDS.join(", ")
+                    )));
+                }
+
+                if !internal_source_ids.contains(cfg.target.as_str()) {
+                    return Err(Error::config(format!(
+                        "Internal sink '{}' targets '{}' but that internal source is not configured. \
+                         Add a source with id '{}' and type 'internal'.",
+                        sink.id, cfg.target, cfg.target
+                    )));
+                }
             }
         }
 
@@ -609,6 +649,78 @@ pipeline:
             err.to_string()
                 .contains("Internal source must have a built-in id")
         );
+    }
+
+    #[test]
+    fn test_validate_internal_sink_requires_target_internal_source() {
+        // Internal sink targets internal::event, but internal::event source is not configured.
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        url: "http://example.com"
+  sinks:
+    - id: send_to_event
+      type: internal
+      inputs: [src1]
+      config:
+        target: "internal::event"
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("not configured"));
+        assert!(err.to_string().contains("internal::event"));
+    }
+
+    #[test]
+    fn test_validate_internal_sink_invalid_target() {
+        // Internal sink target must be a valid internal ID.
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        url: "http://example.com"
+    - id: internal::event
+      type: internal
+  sinks:
+    - id: send_to_invalid
+      type: internal
+      inputs: [src1]
+      config:
+        target: "internal::unknown"
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        let err = config.validate().unwrap_err();
+        assert!(err.to_string().contains("invalid target"));
+    }
+
+    #[test]
+    fn test_validate_internal_sink_ok_when_target_internal_source_configured() {
+        let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        url: "http://example.com"
+    - id: internal::event
+      type: internal
+  sinks:
+    - id: send_to_event
+      type: internal
+      inputs: [src1]
+      config:
+        target: "internal::event"
+    - id: event_console
+      type: console
+      inputs: [internal::event]
+"#;
+        let config = Config::from_yaml(yaml).unwrap();
+        assert!(config.validate().is_ok());
     }
 
     #[test]

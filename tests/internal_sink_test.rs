@@ -15,6 +15,8 @@ use pipeflow::engine::Engine;
 use pipeflow::source::Event;
 use tempfile::TempDir;
 use tokio::time::timeout;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// Helper to create a temp directory for test outputs
 fn create_temp_dir() -> TempDir {
@@ -67,10 +69,6 @@ pipeline:
             .await;
     });
 
-    // Give pipeline time to start (this short sleep is unavoidable as we need to wait for subscribe)
-    // but we can minimize it. In real reliable test we might want a "ready" signal.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
     // Send an Event through the channel (simulating what internal sink would do)
     let event = Event::new("test_event", serde_json::json!({"data": "hello"}))
         .with_label("source", "e2e_test");
@@ -111,6 +109,18 @@ pipeline:
 async fn test_internal_sink_invalid_payload_format() {
     let temp_dir = create_temp_dir();
     let output_path = temp_dir.path().join("invalid_output.jsonl");
+    let mock_server = MockServer::start().await;
+
+    // Return a valid JSON object, but NOT a valid Event schema (missing required fields).
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "not": "an event",
+            "value": 123
+        })))
+        .expect(1..)
+        .mount(&mock_server)
+        .await;
 
     // Pipeline: http_source -> internal sink (WITHOUT remap, so payload won't match Event schema)
     // This should fail to deserialize and log an error
@@ -121,9 +131,8 @@ pipeline:
     - id: http_source
       type: http_client
       config:
-        url: "https://httpbin.org/json"
-        interval: "1s"
-        max_iterations: 1
+        url: "{}"
+        interval: "100ms"
 
     - id: internal::event
       type: internal
@@ -142,6 +151,7 @@ pipeline:
       config:
         path: "{}"
 "#,
+        mock_server.uri(),
         output_path.display()
     );
 
@@ -161,10 +171,8 @@ pipeline:
             .await;
     });
 
-    // Wait for HTTP request attempting to fire
-    // Since we expect failure, we can't wait for success file.
-    // We just wait a reasonable time for the http request to happen.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Ensure at least one poll happened.
+    common::wait_for_requests(&mock_server, 1, Duration::from_secs(5)).await;
 
     // Shutdown pipeline
     let _ = shutdown_tx.send(());

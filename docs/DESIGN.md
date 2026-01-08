@@ -15,13 +15,13 @@ is not implemented yet. For the current behavior and supported node types, see
 
 ## Design Decisions
 
-| Decision       | Choice                      | Rationale                                    |
-| -------------- | --------------------------- | -------------------------------------------- |
-| Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload              |
-| Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`   |
-| Window State   | Non-persistent              | Restart clears windows, acceptable trade-off |
-| Error Handling | Dead Letter Queue           | All errors routed to `internal::dlq` source  |
-| Config         | YAML + DAG validation       | Declarative, cycle detection at load time    |
+| Decision       | Choice                      | Rationale                                       |
+| -------------- | --------------------------- | ----------------------------------------------- |
+| Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload                 |
+| Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`      |
+| Window State   | Non-persistent              | Restart clears windows, acceptable trade-off    |
+| Error Handling | Dead Letter Queue (planned) | Errors are intended to route to `internal::dlq` |
+| Config         | YAML + DAG validation       | Declarative, cycle detection at load time       |
 
 ## Core Data Model
 
@@ -200,7 +200,7 @@ transforms:
 | ----------- | ----------------------- | ----------- |
 | `blackhole` | Discard (default DLQ)   | Implemented |
 | `console`   | Print to stdout         | Implemented |
-| `internal`  | Send to internal source | Planned     |
+| `internal`  | Send to internal source | Implemented |
 | `file`      | Write to file           | Implemented |
 | `database`  | Database insert         | Planned     |
 | `redis`     | Redis operations        | Planned     |

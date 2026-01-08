@@ -154,6 +154,10 @@ pipeline:
             mappings:
               - from: "$.name"
                 to: "$.name"
+              # NOTE: alternative.me `last_updated` is a Unix timestamp in seconds.
+              # The internal Event schema expects milliseconds. If you need strict
+              # millisecond timestamps, you must adjust upstream or add a future
+              # transform that can apply numeric expressions.
               - from: "$.last_updated"
                 to: "$.timestamp"
               # Map the entire input to payload. Since we can't map root-to-root easily with
@@ -180,6 +184,10 @@ pipeline:
             mappings:
               - from: "$.name"
                 to: "$.name"
+              # NOTE: alternative.me `last_updated` is a Unix timestamp in seconds.
+              # The internal Alert schema expects milliseconds. If you need strict
+              # millisecond timestamps, you must adjust upstream or add a future
+              # transform that can apply numeric expressions.
               - from: "$.last_updated"
                 to: "$.timestamp"
               # Use template for rich message
@@ -247,9 +255,8 @@ pipeline:
       inputs: [to_alert]
       config:
         target: "internal::alert"
-
 # =============================================================================
-# INTERNAL CHANNEL ROUTING 
+# INTERNAL CHANNEL ROUTING
 # =============================================================================
 #
 # To route data to internal::event or internal::alert channels, the message

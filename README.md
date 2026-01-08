@@ -16,8 +16,8 @@ Source → Transform → Sink
 - **Fan-out**: One source can broadcast to multiple sinks
 - **Configurable Broadcast Capacity**: Tune `output_buffer_size` (source/transform broadcast)
 - **Built-in Nodes**:
-  - Sources: `http_client`
-  - Sinks: `console`, `file`, `blackhole`
+  - Sources: `http_client`, `internal`
+  - Sinks: `console`, `file`, `blackhole`, `internal`
 - **CLI**: `run`, `config validate`, `config show`
 
 ## Feature Flags
@@ -102,6 +102,9 @@ async fn main() -> Result<()> {
 - `internal::event` - System events
 - `internal::alert` - Alert notifications
 
+To route pipeline data into an internal channel, use the `internal` sink with a `target`
+and make sure the corresponding internal source is configured (e.g., `internal::event`).
+
 ### Transforms
 
 | Type        | Description              | I/O   | Status      |
@@ -121,7 +124,7 @@ async fn main() -> Result<()> {
 | `redis`     | Redis operations         | Planned     |
 | `notify`    | Email/Telegram/Webhook   | Planned     |
 | `http_api`  | HTTP API calls           | Planned     |
-| `internal`  | Route to internal source | Planned     |
+| `internal`  | Route to internal source | Implemented |
 
 ## Broadcast Buffer Configuration
 
@@ -140,7 +143,9 @@ Notes:
 
 ## Dead Letter Queue
 
-Dead Letter Queue (DLQ) routing is planned but not implemented yet.
+Automatic Dead Letter Queue (DLQ) routing is planned but not implemented yet.
+The `internal::dlq` source is implemented and can be wired to any sink, but messages
+are not automatically routed there today.
 See `docs/DESIGN.md` for the intended design.
 
 ## CLI Commands
@@ -165,7 +170,9 @@ pipeflow config show config.yaml --format yaml
 | HTTP Client Source | Implemented |
 | Internal Sources   | Implemented |
 | Console Sink       | Implemented |
+| File Sink          | Implemented |
 | Blackhole Sink     | Implemented |
+| Internal Sink      | Implemented |
 | Transform Steps    | Implemented |
 | Other Nodes        | Planned     |
 | CLI                | Implemented |
