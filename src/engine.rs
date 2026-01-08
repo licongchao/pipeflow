@@ -407,6 +407,7 @@ impl Engine {
     fn spawn_source_tasks(
         &self,
         node_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        status_tx: mpsc::Sender<(String, std::result::Result<(), String>)>,
     ) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();
 
@@ -418,10 +419,25 @@ impl Engine {
             let shutdown_rx = self.shutdown_tx.subscribe();
             let source = Arc::clone(source);
             let source_id_clone = source_id.clone();
+            let status_tx = status_tx.clone();
 
             let handle = tokio::spawn(async move {
-                if let Err(e) = source.run(sender, shutdown_rx).await {
-                    tracing::error!(source_id = %source_id_clone, error = %e, "Source task failed");
+                let result = source.run(sender, shutdown_rx).await;
+
+                // Map Error to String to make it simpler to send over channel
+                // We do this to avoid introducing a complex Error type into the internal channel
+                let status = match result {
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                };
+
+                // Notify engine of completion (success or failure)
+                if let Err(e) = status_tx.send((source_id_clone.clone(), status)).await {
+                    tracing::debug!(
+                        source_id = %source_id_clone,
+                        error = %e,
+                        "Failed to report source status (engine likely shutting down)"
+                    );
                 }
             });
             handles.push(handle);
@@ -512,7 +528,7 @@ impl Engine {
                                         error = %e,
                                         "Transform failed to process message"
                                     );
-                                    // TODO: Send to DLQ
+                                    // TODO(fix): Implement DLQ routing for transform errors
                                 }
                             }
                         }
@@ -717,11 +733,14 @@ impl Engine {
 
         let node_channels = self.create_node_channels();
 
+        // Create channel for source status updates
+        let (status_tx, mut status_rx) = mpsc::channel(100);
+
         // Subscribe downstream nodes before starting sources to avoid a startup race.
         // Order: sinks first, then transforms, then sources
         let sink_handles = self.spawn_sink_tasks(&node_channels);
         let transform_handles = self.spawn_transform_tasks(&node_channels);
-        let source_handles = self.spawn_source_tasks(&node_channels);
+        let source_handles = self.spawn_source_tasks(&node_channels, status_tx);
 
         tracing::info!(
             sources = self.sources.len(),
@@ -730,10 +749,43 @@ impl Engine {
             "Pipeline running"
         );
 
-        // Wait for shutdown signal
-        shutdown_signal.await;
+        let mut active_sources = self.sources.len();
 
-        tracing::info!("Shutdown signal received, stopping pipeline...");
+        // Main event loop
+        tokio::pin!(shutdown_signal);
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_signal => {
+                    tracing::info!("Shutdown signal received, stopping pipeline...");
+                    break;
+                }
+                Some((source_id, result)) = status_rx.recv() => {
+                    match result {
+                        Ok(_) => {
+                            tracing::info!(source_id = %source_id, "Source finished successfully");
+                            active_sources = active_sources.saturating_sub(1);
+
+                            if active_sources == 0 {
+                                tracing::info!("All sources finished, shutting down pipeline...");
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                source_id = %source_id,
+                                error = %e,
+                                "Source failed, triggering fail-fast shutdown"
+                            );
+                            break;
+                        }
+                    }
+                }
+                else => {
+                     // status_rx closed (should not happen while sources are running)
+                     break;
+                }
+            }
+        }
 
         // Send shutdown signal to all sources
         let _ = self.shutdown_tx.send(());
@@ -1079,6 +1131,83 @@ pipeline:
             err.contains("must have a built-in id"),
             "Error was: {}",
             err
+        );
+    }
+
+    // ========== Lifecycle verification tests ==========
+
+    struct MockSource {
+        id: String,
+        finish_after: Option<tokio::time::Duration>,
+        fail_after: Option<tokio::time::Duration>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::source::Source for MockSource {
+        fn id(&self) -> &str {
+            &self.id
+        }
+
+        async fn run(
+            &self,
+            _sender: broadcast::Sender<SharedMessage>,
+            mut shutdown: broadcast::Receiver<()>,
+        ) -> crate::error::Result<()> {
+            if let Some(d) = self.finish_after {
+                tokio::select! {
+                    _ = tokio::time::sleep(d) => Ok(()),
+                    _ = shutdown.recv() => Ok(()),
+                }
+            } else if let Some(d) = self.fail_after {
+                tokio::select! {
+                    _ = tokio::time::sleep(d) => Err(crate::error::Error::source("Mock failure")),
+                    _ = shutdown.recv() => Ok(()),
+                }
+            } else {
+                // Run forever until shutdown
+                let _ = shutdown.recv().await;
+                Ok(())
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_lifecycle_fail_fast() {
+        let mut engine = Engine::from_config(minimal_config()).unwrap();
+        // Inject failing source
+        let source = Arc::new(MockSource {
+            id: "failing".to_string(),
+            finish_after: None,
+            fail_after: Some(tokio::time::Duration::from_millis(50)),
+        });
+        engine.sources.insert("failing".to_string(), source);
+
+        // Run should return Ok(()) but stop after ~50ms
+        // Use timeout to ensure it doesn't hang if fail-fast is broken
+        let result = tokio::time::timeout(tokio::time::Duration::from_secs(1), engine.run()).await;
+
+        assert!(
+            result.is_ok(),
+            "Engine should exit within timeout (Fail-Fast triggered)"
+        );
+        assert!(result.unwrap().is_ok(), "Engine run should return Ok");
+    }
+
+    #[tokio::test]
+    async fn test_lifecycle_auto_shutdown() {
+        let mut engine = Engine::from_config(minimal_config()).unwrap();
+        // Inject finishing source
+        let source = Arc::new(MockSource {
+            id: "finishing".to_string(),
+            finish_after: Some(tokio::time::Duration::from_millis(50)),
+            fail_after: None,
+        });
+        engine.sources.insert("finishing".to_string(), source);
+
+        let result = tokio::time::timeout(tokio::time::Duration::from_secs(1), engine.run()).await;
+        assert!(
+            result.is_ok(),
+            "Engine should Auto-Shutdown when source finishes"
         );
     }
 }
