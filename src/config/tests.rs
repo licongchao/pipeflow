@@ -550,7 +550,7 @@ pipeline:
     - id: implicit_console
       type: internal
       inputs: [src1]
-      # No config -> should default to console jsonl
+      # No config -> should default to console json
 "#;
     let mut config = Config::from_yaml(yaml).unwrap();
     config.normalize().unwrap();
@@ -558,8 +558,11 @@ pipeline:
 
     let sink = &config.pipeline.sinks[0];
     assert_eq!(sink.sink_type, "console");
-    let json = serde_json::to_string(&sink.config).unwrap();
-    assert!(json.contains("jsonl"));
+    let json_str = serde_json::to_string(&sink.config).unwrap();
+    assert!(
+        json_str.contains(r#""format":"json""#),
+        "Expected format: json, got: {json_str}"
+    );
 }
 
 #[test]

@@ -195,17 +195,18 @@ impl Config {
             existing_source_ids.insert(id);
         }
 
-        // 3. Fix internal sinks with no target -> console jsonl
+        // 3. Fix internal sinks with no target -> console json
         for sink in &mut self.pipeline.sinks {
             if sink.sink_type == "internal" {
                 let has_target = sink.config.get("target").is_some();
                 if !has_target {
                     tracing::info!(
-                        "Sink '{}' is type 'internal' but has no target. Defaulting to Console JSONL.",
+                        "Sink '{}' is type 'internal' but has no target. Defaulting to Console JSON.",
                         sink.id
                     );
                     sink.sink_type = "console".to_string();
-                    sink.config = serde_yaml::from_str("format: jsonl").unwrap();
+                    sink.config = serde_yaml::from_str("format: json")
+                        .expect("hardcoded 'format: json' is always valid YAML");
                 }
             }
         }

@@ -4,6 +4,16 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::time::sleep;
 
+/// Returns the default test timeout, configurable via `PIPEFLOW_TEST_TIMEOUT` env var.
+/// Default is 10 seconds.
+pub fn default_test_timeout() -> Duration {
+    std::env::var("PIPEFLOW_TEST_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or_else(|| Duration::from_secs(10))
+}
+
 /// Waits for a file to exist and contain at least one line.
 /// Returns the file content if successful, panics on timeout.
 pub async fn wait_for_file_content(path: impl AsRef<Path>, timeout: Duration) -> String {

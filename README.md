@@ -38,6 +38,10 @@ configuration error explaining which feature is required.
 
 ## Quick Start
 
+### Requirements
+
+- Rust 1.92 or later (uses Rust 2024 edition)
+
 ### Installation
 
 ```bash
@@ -148,7 +152,7 @@ To route pipeline data into an internal channel, use the `internal` sink with a 
 and make sure the corresponding internal source is configured (e.g., `internal::event`).
 
 Note: An `internal` sink **without** a `target` is treated as a convenience and is normalized
-to a `console` sink with `format: jsonl`.
+to a `console` sink with `format: json`.
 
 ### Transforms
 
@@ -171,6 +175,21 @@ to a `console` sink with `format: jsonl`.
 | `http_api`  | HTTP API calls           | Planned     |
 | `internal`  | Route to internal source | Implemented |
 
+#### Console Sink Configuration
+
+| Parameter | Default  | Description                                                              |
+| --------- | -------- | ------------------------------------------------------------------------ |
+| `format`  | `pretty` | Output format: `pretty` (indented JSON), `json` (compact), `text` (payload only) |
+
+#### File Sink Configuration
+
+| Parameter        | Default | Description                                              |
+| ---------------- | ------- | -------------------------------------------------------- |
+| `path`           | —       | Output file path (required)                              |
+| `format`         | `jsonl` | Output format: `jsonl`, `tsv`, `csv`                     |
+| `append`         | `true`  | Append to existing file; `false` to overwrite            |
+| `include_header` | `false` | Include header row for TSV/CSV formats                   |
+
 ## Broadcast Buffer Configuration
 
 Pipeflow uses `tokio::sync::broadcast` channels to connect nodes that can emit messages
@@ -188,10 +207,16 @@ Notes:
 
 ## Dead Letter Queue
 
-Automatic Dead Letter Queue (DLQ) routing is planned but not implemented yet.
-The `internal::dlq` source is implemented and can be wired to any sink, but messages
-are not automatically routed there today.
-See `docs/DESIGN.md` for the intended design.
+The `internal::dlq` source is implemented and can be wired to any sink. Chain-depth protection
+prevents infinite loops when messages are routed through internal sources (max depth: 8).
+
+**Current status:**
+
+- `internal::dlq` source: Implemented
+- Chain-depth protection: Implemented
+- Automatic DLQ routing on transform errors: Planned (errors are currently logged)
+
+See `docs/DESIGN.md` for the full design.
 
 ## CLI Commands
 

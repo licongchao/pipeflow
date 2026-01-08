@@ -1,0 +1,66 @@
+# Dead Letter Queue (DLQ) Handling Example
+#
+# This example demonstrates how to configure the internal::dlq source
+# to capture and process error messages from the pipeline.
+#
+# Current DLQ status:
+# - internal::dlq source: Implemented
+# - Chain-depth protection: Implemented (prevents infinite loops, max depth: 8)
+# - Automatic DLQ routing on transform errors: Planned (currently errors are logged)
+#
+# This example shows how to manually wire up DLQ handling for future use.
+
+global:
+  output_buffer_size: 1024
+
+pipeline:
+  sources:
+    # Main data source
+    - id: api_poller
+      type: http_client
+      config:
+        url: "https://jsonplaceholder.typicode.com/posts/1"
+        interval: "30s"
+
+    # DLQ source - receives messages that failed processing
+    # Note: Automatic routing is planned. Currently, you can manually
+    # route messages here via internal sink for testing.
+    - id: internal::dlq
+      type: internal
+
+  transforms:
+    # Main processing pipeline
+    - id: process_data
+      inputs: [api_poller]
+      steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.id"
+                to: "$.post_id"
+              - from: "$.title"
+                to: "$.title"
+
+  sinks:
+    # Main output
+    - id: main_output
+      type: console
+      inputs: [process_data]
+      config:
+        format: pretty
+
+    # DLQ output - write failed messages to a file for analysis
+    - id: dlq_output
+      type: file
+      inputs: [internal::dlq]
+      config:
+        path: "./dlq_messages.jsonl"
+        format: jsonl
+        append: true
+
+    # Optional: Also print DLQ messages to console for debugging
+    - id: dlq_console
+      type: console
+      inputs: [internal::dlq]
+      config:
+        format: json
