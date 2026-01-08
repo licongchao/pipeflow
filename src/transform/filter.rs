@@ -12,7 +12,7 @@ use crate::transform::step::Step;
 
 /// Comparison operators for filter conditions
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum FilterOperator {
     /// Equal (==)
     #[default]
@@ -31,6 +31,14 @@ pub enum FilterOperator {
     Contains,
     /// String matches regex pattern
     Matches,
+    /// Absolute value greater than (|a| > |b|)
+    AbsGt,
+    /// Absolute value greater than or equal (|a| >= |b|)
+    AbsGe,
+    /// Absolute value less than (|a| < |b|)
+    AbsLt,
+    /// Absolute value less than or equal (|a| <= |b|)
+    AbsLe,
 }
 
 /// Condition mode for combining multiple conditions
@@ -181,7 +189,33 @@ impl CompiledCondition {
                     false
                 }
             }
+            FilterOperator::AbsGt => {
+                compare_abs_values(field_value, expected) == Some(std::cmp::Ordering::Greater)
+            }
+            FilterOperator::AbsGe => matches!(
+                compare_abs_values(field_value, expected),
+                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            ),
+            FilterOperator::AbsLt => {
+                compare_abs_values(field_value, expected) == Some(std::cmp::Ordering::Less)
+            }
+            FilterOperator::AbsLe => matches!(
+                compare_abs_values(field_value, expected),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            ),
         }
+    }
+}
+
+/// Compare absolute values of two numbers
+fn compare_abs_values(a: &serde_json::Value, b: &serde_json::Value) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => {
+            let a_f64 = a.as_f64()?.abs();
+            let b_f64 = b.as_f64()?.abs();
+            a_f64.partial_cmp(&b_f64)
+        }
+        _ => None,
     }
 }
 
@@ -516,6 +550,32 @@ conditions:
         assert!(step.process(msg).unwrap().is_some());
 
         let msg = make_msg(json!({"email": "alice@other.com"}));
+        assert!(step.process(msg).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_filter_abs_gt_operator() {
+        let config = FilterStepConfig::Single(FilterCondition {
+            field: "$.change".into(),
+            operator: FilterOperator::AbsGt,
+            value: json!(2.0),
+        });
+        let step = FilterStep::new(config).unwrap();
+
+        // 3.0 > 2.0 -> pass
+        let msg = make_msg(json!({"change": 3.0}));
+        assert!(step.process(msg).unwrap().is_some());
+
+        // -5.0 (abs 5.0) > 2.0 -> pass
+        let msg = make_msg(json!({"change": -5.0}));
+        assert!(step.process(msg).unwrap().is_some());
+
+        // 1.0 < 2.0 -> fail
+        let msg = make_msg(json!({"change": 1.0}));
+        assert!(step.process(msg).unwrap().is_none());
+
+        // -1.0 (abs 1.0) < 2.0 -> fail
+        let msg = make_msg(json!({"change": -1.0}));
         assert!(step.process(msg).unwrap().is_none());
     }
 

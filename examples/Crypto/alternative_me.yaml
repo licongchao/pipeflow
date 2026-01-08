@@ -132,20 +132,14 @@ pipeline:
             mode: or
             conditions:
               - field: "$.percent_change_7d"
-                operator: gt
+                operator: abs_gt
                 value: 2
-              - field: "$.percent_change_7d"
-                operator: lt
-                value: -2
               - field: "$.percent_change_24h"
-                operator: gt
+                operator: abs_gt
                 value: 3
-              - field: "$.percent_change_24h"
-                operator: lt
-                value: -3
               - field: "$.percent_change_1h"
-                operator: lt
-                value: -4
+                operator: abs_gt
+                value: 4
 
     # -------------------------------------------------------------------------
     # Schema Map: crypto data -> Event schema
@@ -188,11 +182,11 @@ pipeline:
                 to: "$.name"
               - from: "$.last_updated"
                 to: "$.timestamp"
-              # Using symbol as message placeholder since we can't do literals yet
-              - from: "$.symbol"
+              # Use template for rich message
+              - from: "Price alert for {{ $.name }}: 1h {{ $.percent_change_1h }}% | 24h {{ $.percent_change_24h }}% | 7d {{ $.percent_change_7d }}%"
                 to: "$.message"
-              # Severity is required.
-              - value: "warning"
+              # Use static string for severity
+              - from: "warning"
                 to: "$.severity"
             keep_unmapped: false
 
