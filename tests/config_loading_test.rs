@@ -1,3 +1,5 @@
+#![cfg(feature = "file")]
+
 //! Integration tests for configuration loading behaviors.
 //!
 //! These tests cover:
@@ -21,6 +23,7 @@ fn create_temp_dir() -> TempDir {
 }
 
 #[tokio::test]
+#[cfg(feature = "file")]
 async fn test_config_from_directory_merge_and_run() {
     let temp_dir = create_temp_dir();
     let cfg_dir = temp_dir.path().join("cfg");
@@ -126,6 +129,7 @@ pipeline:
 }
 
 #[tokio::test]
+#[cfg(feature = "file")]
 async fn test_outputs_topology_is_normalized_end_to_end() {
     let temp_dir = create_temp_dir();
     let output_path = temp_dir.path().join("out.jsonl");

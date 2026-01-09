@@ -155,6 +155,9 @@ impl Sink for FileSink {
             .await
             .map_err(|e| Error::sink(format!("Failed to flush file: {}", e)))?;
 
+        // Use debug! to avoid spamming logs on every message
+        tracing::debug!(sink_id = %self.id, "Written message to file");
+
         Ok(())
     }
 }

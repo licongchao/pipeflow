@@ -10,7 +10,7 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::config::{Config, SinkConfig};
 use crate::error::{Error, Result};
-use crate::message::{DeadLetter, SharedMessage};
+use crate::message::{DeadLetter, NodeType, SharedMessage};
 use crate::sink::Sink;
 use crate::source::Source;
 use crate::source::internal::{ALERT_SOURCE_ID, Alert, DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event};
@@ -288,6 +288,12 @@ impl Engine {
                     .map_err(|e| Error::config(format!("Invalid filter config: {}", e)))?;
                 Ok(Box::new(FilterStep::new(filter_config)?))
             }
+            "hash" => {
+                use crate::transform::hash::{HashStep, HashStepConfig};
+                let hash_config: HashStepConfig = serde_yaml::from_value(config.config.clone())
+                    .map_err(|e| Error::config(format!("Invalid hash config: {}", e)))?;
+                Ok(Box::new(HashStep::new(hash_config)?))
+            }
             "remap" => {
                 use crate::transform::remap::{RemapStep, RemapStepConfig};
                 let remap_config: RemapStepConfig =
@@ -344,6 +350,21 @@ impl Engine {
                 }
             }
             "blackhole" => Ok(Arc::new(BlackholeSink::new(&config.id)) as Arc<dyn Sink>),
+            "sql" => {
+                #[cfg(feature = "database")]
+                {
+                    use crate::sink::sql::{SqlSink, SqlSinkConfig};
+                    let sql_config: SqlSinkConfig =
+                        serde_yaml::from_value(config.config.clone())
+                            .map_err(|e| Error::config(format!("Invalid sql config: {}", e)))?;
+                    let sink = SqlSink::new(&config.id, sql_config).await?;
+                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                }
+                #[cfg(not(feature = "database"))]
+                {
+                    Err(Error::config("Sink type 'sql' requires feature 'database'"))
+                }
+            }
             other => Err(Error::config(format!("Unknown sink type: {}", other))),
         }
     }
@@ -581,6 +602,7 @@ impl Engine {
     fn spawn_sink_tasks(
         &self,
         broadcast_senders: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        internal_channels: Option<InternalChannels>,
     ) -> Vec<JoinHandle<()>> {
         let mut sink_handles = Vec::with_capacity(self.sinks.len());
 
@@ -624,6 +646,7 @@ impl Engine {
 
             let sink = Arc::clone(sink);
             let sink_id_clone = sink_id.clone();
+            let dlq_sender = internal_channels.clone();
 
             // Spawn sink task with merged streams - no forwarder overhead
             let handle = tokio::spawn(async move {
@@ -640,12 +663,36 @@ impl Engine {
                     #[allow(unreachable_patterns)]
                     match result {
                         Ok(msg) => {
-                            if let Err(e) = sink.process(msg).await {
+                            if let Err(e) = sink.process(msg.clone()).await {
                                 tracing::error!(
                                     sink_id = %sink_id_clone,
                                     error = %e,
                                     "Sink failed to process message"
                                 );
+                                // Route failed message to DLQ if configured
+                                if let Some(ref channels) = dlq_sender {
+                                    if msg.meta.source_node == DLQ_SOURCE_ID {
+                                        tracing::debug!(
+                                            sink_id = %sink_id_clone,
+                                            "Skipping DLQ routing for DLQ-originated message"
+                                        );
+                                    } else {
+                                        let dead_letter = DeadLetter::new(
+                                            (*msg).clone(),
+                                            e.to_string(),
+                                            sink_id_clone.clone(),
+                                            NodeType::Sink,
+                                        );
+                                        if let Err(send_err) = channels.dlq.send(dead_letter).await
+                                        {
+                                            tracing::warn!(
+                                                sink_id = %sink_id_clone,
+                                                error = %send_err,
+                                                "Failed to send to DLQ (no receiver configured)"
+                                            );
+                                        }
+                                    }
+                                }
                             }
                         }
                         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(
@@ -741,7 +788,7 @@ impl Engine {
 
         // Subscribe downstream nodes before starting sources to avoid a startup race.
         // Order: sinks first, then transforms, then sources
-        let sink_handles = self.spawn_sink_tasks(&node_channels);
+        let sink_handles = self.spawn_sink_tasks(&node_channels, self.internal_channels.clone());
         let transform_handles = self.spawn_transform_tasks(&node_channels);
         let source_handles = self.spawn_source_tasks(&node_channels, status_tx);
 

@@ -16,6 +16,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// The engine currently logs the error and continues.
 /// We verify it doesn't crash and can recover or at least keep running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[cfg(feature = "file")]
 async fn test_http_source_500_error() {
     let mock_server = MockServer::start().await;
     let temp_dir = tempfile::tempdir().unwrap();

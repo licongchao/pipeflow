@@ -1,3 +1,5 @@
+#![cfg(feature = "file")]
+
 //! E2E tests for HTTP Client to File pipeline
 //!
 //! These tests verify file sink behavior:
@@ -12,19 +14,16 @@ mod common;
 
 use std::time::Duration;
 
-use pipeflow::config::Config;
-use pipeflow::engine::Engine;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 /// Scenario: Basic File Writing
 ///
 /// Verifies that messages are written to the file in JSONL format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_basic_file_writing() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -33,7 +32,7 @@ async fn test_basic_file_writing() {
             "count": 42
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -53,22 +52,11 @@ pipeline:
         path: "{}"
         append: true
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content to appear instead of sleeping blindly
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -98,9 +86,8 @@ pipeline:
 /// Verifies that multiple poll cycles result in multiple lines in the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multiple_messages_accumulate() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -108,7 +95,7 @@ async fn test_multiple_messages_accumulate() {
             "status": "ok"
         })))
         .expect(3..) // Expect at least 3 requests
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -127,22 +114,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 3 lines
     let lines = common::wait_for_lines(&output_path, 3, Duration::from_secs(5)).await;
@@ -170,9 +146,8 @@ pipeline:
 /// Verifies that append=false overwrites the file on startup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_overwrite_mode() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     // Pre-populate the file with existing content
     std::fs::write(&output_path, "existing content\n").unwrap();
@@ -183,7 +158,7 @@ async fn test_overwrite_mode() {
             "new": true
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -203,22 +178,11 @@ pipeline:
         path: "{}"
         append: false
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for file content to NOT act like append (check for new content)
     // Here we can just wait for *any* content that matches our expectation,
@@ -255,9 +219,8 @@ pipeline:
 /// Verifies that messages are written in tab-separated values format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_tsv_format() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.tsv");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.tsv");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -266,7 +229,7 @@ async fn test_file_sink_tsv_format() {
             "score": 95
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -286,22 +249,11 @@ pipeline:
         path: "{}"
         format: tsv
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content to appear
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -328,9 +280,8 @@ pipeline:
 /// Verifies that messages are written in comma-separated values format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_csv_format() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.csv");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.csv");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -339,7 +290,7 @@ async fn test_file_sink_csv_format() {
             "temperature": 72
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -359,22 +310,11 @@ pipeline:
         path: "{}"
         format: csv
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content to appear
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -401,9 +341,8 @@ pipeline:
 /// Verifies that include_header: true writes column names as the first line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_csv_with_header() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output_with_header.csv");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output_with_header.csv");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -412,7 +351,7 @@ async fn test_file_sink_csv_with_header() {
             "age": 30
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -434,22 +373,11 @@ pipeline:
         include_header: true
         append: false
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 2 lines (header + 1 data row)
     let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;
@@ -487,9 +415,8 @@ pipeline:
 /// Verifies that include_header: true writes column names as the first line for TSV.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_tsv_with_header() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output_with_header.tsv");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output_with_header.tsv");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -498,7 +425,7 @@ async fn test_file_sink_tsv_with_header() {
             "price": 99
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -520,22 +447,11 @@ pipeline:
         include_header: true
         append: false
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 2 lines (header + 1 data row)
     let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;

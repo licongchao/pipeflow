@@ -1,3 +1,5 @@
+#![cfg(feature = "file")]
+
 //! E2E tests for HTTP Client to Multiple Sinks (Fan-Out) pipeline
 //!
 //! These tests verify multi-sink behavior:
@@ -9,8 +11,6 @@
 
 use std::time::Duration;
 
-use pipeflow::config::Config;
-use pipeflow::engine::Engine;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -22,9 +22,8 @@ mod common;
 /// The file sink should contain messages even though console sink is also running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_both_receive_messages() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -33,7 +32,7 @@ async fn test_multi_sink_both_receive_messages() {
             "value": 123
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -60,22 +59,11 @@ pipeline:
         path: "{}"
         append: true
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -102,9 +90,8 @@ pipeline:
 /// Verifies that multiple messages over time are all delivered to both sinks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_multiple_messages() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -112,7 +99,7 @@ async fn test_multi_sink_multiple_messages() {
             "status": "ok"
         })))
         .expect(3..) // Expect at least 3 requests
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -134,22 +121,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 3 poll cycles
     let lines = common::wait_for_lines(&output_path, 3, Duration::from_secs(5)).await;
@@ -179,9 +155,8 @@ pipeline:
 /// Verifies that sinks can have independent configurations.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_independent_configs() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -189,7 +164,7 @@ async fn test_multi_sink_independent_configs() {
             "data": "test"
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -216,25 +191,14 @@ pipeline:
         path: "{}"
         append: false
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
     // Pre-populate file to test overwrite
     std::fs::write(&output_path, "old content\n").unwrap();
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for file changes (overwrite mode)
     // Since we can't easily wait for "overwrite", we wait for the loop to fetch data
@@ -274,10 +238,9 @@ pipeline:
 /// Verifies that sinks receive messages from ALL connected sources.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_many_to_many_topology() {
-    let mock_server1 = MockServer::start().await;
+    let harness = common::TestHarness::new().await;
     let mock_server2 = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let output_path = harness.output_path("output.jsonl");
 
     // Source 1
     Mock::given(method("GET"))
@@ -287,7 +250,7 @@ async fn test_many_to_many_topology() {
             "id": 1
         })))
         .expect(1..)
-        .mount(&mock_server1)
+        .mount(&harness.mock_server)
         .await;
 
     // Source 2
@@ -324,23 +287,12 @@ pipeline:
         path: "{}"
         append: true
 "#,
-        mock_server1.uri(),
+        harness.mock_server.uri(),
         mock_server2.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for a bit
     // Wait for a bit
@@ -382,7 +334,7 @@ pipeline:
 /// - src3 should NOT go to Console
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_mixed_topology() {
-    let mock_src1 = MockServer::start().await;
+    let harness = common::TestHarness::new().await;
     let mock_src2 = MockServer::start().await; // Shared
     let mock_src3 = MockServer::start().await;
     // output_file removed
@@ -394,7 +346,7 @@ async fn test_mixed_topology() {
             "val": "cpu"
         })))
         .expect(1..)
-        .mount(&mock_src1)
+        .mount(&harness.mock_server)
         .await;
 
     // Source 2 (Mem - Shared)
@@ -418,9 +370,8 @@ async fn test_mixed_topology() {
         .await;
 
     // Rewrite with two files properly
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path_a = temp_dir.path().join("sink_a.jsonl");
-    let output_path_b = temp_dir.path().join("sink_b.jsonl");
+    let output_path_a = harness.output_path("sink_a.jsonl");
+    let output_path_b = harness.output_path("sink_b.jsonl");
 
     let yaml = format!(
         r#"
@@ -456,25 +407,14 @@ pipeline:
         path: "{}"
         append: true
 "#,
-        mock_src1.uri(),
+        harness.mock_server.uri(),
         mock_src2.uri(),
         mock_src3.uri(),
         output_path_a.display(),
         output_path_b.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for both output files
     let content_a = common::wait_for_file_content(&output_path_a, Duration::from_secs(5)).await;

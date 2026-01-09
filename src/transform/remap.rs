@@ -1,33 +1,23 @@
 //! Remap step for field mapping
 //!
 //! Transforms message payload by remapping fields from source paths to target paths.
-//! Supports JSONPath-like expressions for field access.
+//! Supports JSONPath-like expressions, static values, built-in variables, and templates.
+//!
+//! # Value Sources
+//!
+//! - **Static values**: `value: "hello"` or `value: 123`
+//! - **Built-in variables**: `value: "$UUID"`, `value: "$NOW"`, `value: "$TIMESTAMP"`, etc.
+//! - **JSONPath**: `from: "$.data.user_id"`
+//! - **Templates**: `from: "{{ $.name }}: {{ $.value }}"` or `from: "ID: {{ $UUID }}"`
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::message::Message;
-use crate::transform::json_path;
+use crate::transform::json_path::CompiledPath;
 use crate::transform::step::Step;
-
-/// Single field mapping definition
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FieldMapping {
-    /// Source field path (JSONPath-like, e.g., `$.data.user_id`)
-    /// OR static string (e.g. "my_value")
-    /// OR template string (e.g. "Value: {{ $.data.value }}")
-    /// One of `from` or `value` must be specified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    /// Static value to inject (e.g., "warning", 123, true)
-    /// One of `from` or `value` must be specified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<Value>,
-    /// Target field path (e.g., `$.user_id`)
-    pub to: String,
-}
+use crate::transform::value::{CompiledMapping, FieldMapping, ValueSource};
 
 /// Remap step configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,33 +37,6 @@ pub struct RemapStepConfig {
     pub keep_unmapped: bool,
 }
 
-/// Source for a mapping value
-enum MappingSource {
-    /// Extract from JSON path relative to root
-    Path(json_path::CompiledPath),
-    /// Use a static value
-    Static(Value),
-    /// String template with interpolation regions (e.g., "{{ $.field }}")
-    Template {
-        /// Format string with placeholders replaced by {} for formatting
-        /// Actually, we'll keep the original parts to reconstruct efficiently
-        parts: Vec<TemplatePart>,
-    },
-}
-
-enum TemplatePart {
-    Literal(String),
-    Path(json_path::CompiledPath),
-}
-
-/// Pre-compiled field mapping for efficient runtime execution
-struct CompiledMapping {
-    /// Source for the value
-    source: MappingSource,
-    /// Pre-compiled target path
-    to: json_path::CompiledPath,
-}
-
 /// Remap step that transforms message payload by remapping fields
 pub struct RemapStep {
     /// Pre-compiled mappings (compiled once at construction)
@@ -91,71 +54,13 @@ impl RemapStep {
             return Err(Error::config("Remap step requires at least one mapping"));
         }
 
-        // Regex for template interpolation: {{ $.path }}
-        static TEMPLATE_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-        let template_re = TEMPLATE_RE.get_or_init(|| Regex::new(r"\{\{\s*(.*?)\s*\}\}").unwrap());
-
-        // Pre-compile all mappings
+        // Pre-compile all mappings using shared FieldMapping::compile()
         let mut mappings = Vec::with_capacity(config.mappings.len());
         for m in &config.mappings {
-            if m.from.is_none() && m.value.is_none() {
-                return Err(Error::config(
-                    "Remap mapping must specify either 'from' or 'value'",
-                ));
-            }
-
-            let source = if let Some(val) = &m.value {
-                MappingSource::Static(val.clone())
-            } else if let Some(from_str) = &m.from {
-                // Heuristic for `from`:
-                // 1. Starts with `$` -> JSONPath
-                // 2. Contains `{{` -> Template
-                // 3. Else -> Static string
-
-                if from_str.trim().starts_with('$') {
-                    // It's a path
-                    MappingSource::Path(json_path::CompiledPath::compile(from_str)?)
-                } else if from_str.contains("{{") {
-                    // It's a template
-                    let mut parts = Vec::new();
-                    let mut last_end = 0;
-
-                    for cap in template_re.captures_iter(from_str) {
-                        let full_match = cap.get(0).unwrap();
-                        let path_str = cap.get(1).unwrap().as_str();
-
-                        // Add literal part before the match
-                        if full_match.start() > last_end {
-                            parts.push(TemplatePart::Literal(
-                                from_str[last_end..full_match.start()].to_string(),
-                            ));
-                        }
-
-                        // Add path part
-                        parts.push(TemplatePart::Path(json_path::CompiledPath::compile(
-                            path_str,
-                        )?));
-
-                        last_end = full_match.end();
-                    }
-
-                    // Add remaining literal part
-                    if last_end < from_str.len() {
-                        parts.push(TemplatePart::Literal(from_str[last_end..].to_string()));
-                    }
-
-                    MappingSource::Template { parts }
-                } else {
-                    // Treat as static string
-                    MappingSource::Static(Value::String(from_str.clone()))
-                }
-            } else {
-                unreachable!() // Checked above
-            };
-
-            let to = json_path::CompiledPath::compile(&m.to)?;
-
-            mappings.push(CompiledMapping { source, to });
+            let compiled = m
+                .compile()
+                .map_err(|e| Error::config(format!("Remap mapping to '{}': {}", m.to, e)))?;
+            mappings.push(compiled);
         }
 
         Ok(Self {
@@ -171,76 +76,43 @@ impl Step for RemapStep {
     }
 
     fn process(&self, mut msg: Message) -> Result<Option<Message>> {
-        // Move payload out to avoid cloning the full JSON value up front.
-        let source = std::mem::take(&mut msg.payload);
-
-        // Calculate all updates based on source payload
-        let mut updates: Vec<(&json_path::CompiledPath, Value)> =
-            Vec::with_capacity(self.mappings.len());
+        // Calculate all updates based on message (snapshot semantics)
+        // Note: ValueSource::resolve uses the full Message for variable access
+        let mut updates: Vec<(&CompiledPath, Value)> = Vec::with_capacity(self.mappings.len());
 
         for mapping in &self.mappings {
-            let extracted_value = match &mapping.source {
-                MappingSource::Static(val) => Some(val.clone()),
-                MappingSource::Path(path) => path.extract(&source).cloned(),
-                MappingSource::Template { parts } => {
-                    let mut result = String::new();
-                    let mut all_found = true;
+            let value = mapping.source.resolve(&msg);
 
-                    for part in parts {
-                        match part {
-                            TemplatePart::Literal(s) => result.push_str(s),
-                            TemplatePart::Path(path) => {
-                                if let Some(val) = path.extract(&source) {
-                                    if let Some(s) = val.as_str() {
-                                        result.push_str(s);
-                                    } else {
-                                        // Fallback for non-string values: simplistic to_string
-                                        // For full fidelity we might want better formatting,
-                                        // but for now simple string display is reasonable.
-                                        result.push_str(&val.to_string());
-                                    }
-                                } else {
-                                    // If any part of the template is missing, the entire mapping fails (returns None).
-                                    all_found = false;
-                                    tracing::debug!(
-                                        path = %path,
-                                        "Template field missing, skipping mapping"
-                                    );
-                                    break;
-                                }
-                            }
-                        }
-                    }
-
-                    if all_found {
-                        Some(Value::String(result))
-                    } else {
-                        None
-                    }
+            // Skip null values from missing JSONPath extractions
+            if value.is_null() {
+                if let ValueSource::JsonPath(_) = &mapping.source {
+                    tracing::debug!(to = %mapping.to, "Source field not found, skipping mapping");
+                    continue;
                 }
-            };
-
-            if let Some(value) = extracted_value {
-                updates.push((&mapping.to, value));
-                tracing::trace!(to = %mapping.to, "Remapped field");
-            } else if let MappingSource::Path(path) = &mapping.source {
-                tracing::debug!(from = %path, "Source field not found, skipping mapping");
+                // For templates with missing fields, also skip
+                if let ValueSource::Template(_) = &mapping.source {
+                    tracing::debug!(to = %mapping.to, "Template field missing, skipping mapping");
+                    continue;
+                }
             }
+
+            updates.push((&mapping.to, value));
+            tracing::trace!(to = %mapping.to, "Remapped field");
         }
 
         // Construct new payload
-        let mut new_payload = if self.keep_unmapped {
-            source
+        let new_payload = if self.keep_unmapped {
+            std::mem::take(&mut msg.payload)
         } else {
             Value::Object(serde_json::Map::new())
         };
+        msg.payload = new_payload;
 
         // Apply updates
         for (to, value) in updates {
-            to.set(&mut new_payload, value);
+            to.set(&mut msg.payload, value);
         }
 
-        msg.payload = new_payload;
         Ok(Some(msg))
     }
 }
@@ -513,9 +385,7 @@ mod tests {
 
     #[test]
     fn test_remap_value_precedence() {
-        // If both `value` and `from` are present (though config usually prevents this via struct definition optionality,
-        // deserialization allows both to be None or Some. Our validation logic says "Must specify at least one".
-        // If both are Some, `value` takes precedence in our logic implementation loop.
+        // If both `value` and `from` are present, `value` takes precedence
         let config = RemapStepConfig {
             mappings: vec![FieldMapping {
                 from: Some("$.ignore".into()),
@@ -530,5 +400,103 @@ mod tests {
         let result = step.process(msg).unwrap().unwrap();
 
         assert_eq!(result.payload["result"], "priority");
+    }
+
+    // ========== New Variable Tests ==========
+
+    #[test]
+    fn test_remap_builtin_variable_uuid() {
+        let config = RemapStepConfig {
+            mappings: vec![FieldMapping {
+                from: None,
+                value: Some(json!("$UUID")),
+                to: "$.id".into(),
+            }],
+            keep_unmapped: false,
+        };
+        let step = RemapStep::new(config).unwrap();
+
+        let msg = make_msg(json!({}));
+        let result = step.process(msg).unwrap().unwrap();
+
+        let uuid = result.payload["id"].as_str().unwrap();
+        assert_eq!(uuid.len(), 36); // UUID format
+    }
+
+    #[test]
+    fn test_remap_builtin_variable_now() {
+        let config = RemapStepConfig {
+            mappings: vec![FieldMapping {
+                from: None,
+                value: Some(json!("$NOW")),
+                to: "$.timestamp".into(),
+            }],
+            keep_unmapped: false,
+        };
+        let step = RemapStep::new(config).unwrap();
+
+        let msg = make_msg(json!({}));
+        let result = step.process(msg).unwrap().unwrap();
+
+        let ts = result.payload["timestamp"].as_str().unwrap();
+        assert!(ts.contains("T")); // ISO 8601 format
+    }
+
+    #[test]
+    fn test_remap_builtin_variable_source_id() {
+        let config = RemapStepConfig {
+            mappings: vec![FieldMapping {
+                from: None,
+                value: Some(json!("$SOURCE_ID")),
+                to: "$.source".into(),
+            }],
+            keep_unmapped: false,
+        };
+        let step = RemapStep::new(config).unwrap();
+
+        let msg = make_msg(json!({}));
+        let result = step.process(msg).unwrap().unwrap();
+
+        assert_eq!(result.payload["source"], "test");
+    }
+
+    #[test]
+    fn test_remap_template_with_variable() {
+        let config = RemapStepConfig {
+            mappings: vec![FieldMapping {
+                from: Some("ID: {{ $UUID }}".into()),
+                value: None,
+                to: "$.generated".into(),
+            }],
+            keep_unmapped: false,
+        };
+        let step = RemapStep::new(config).unwrap();
+
+        let msg = make_msg(json!({}));
+        let result = step.process(msg).unwrap().unwrap();
+
+        let generated = result.payload["generated"].as_str().unwrap();
+        assert!(generated.starts_with("ID: "));
+        assert!(generated.len() >= 40); // "ID: " + 36 char UUID
+    }
+
+    #[test]
+    fn test_remap_variable_from_field() {
+        // Variable specified in `from` field directly
+        let config = RemapStepConfig {
+            mappings: vec![FieldMapping {
+                from: Some("$NOW".into()),
+                value: None,
+                to: "$.ts".into(),
+            }],
+            keep_unmapped: false,
+        };
+        let step = RemapStep::new(config).unwrap();
+
+        let msg = make_msg(json!({}));
+        let result = step.process(msg).unwrap().unwrap();
+
+        let ts = result.payload["ts"].as_str().unwrap();
+        assert!(ts.contains("T"));
     }
 }

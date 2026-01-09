@@ -54,7 +54,7 @@ pipeline:
       type: file
       inputs: [internal::dlq]
       config:
-        path: "./dlq_messages.jsonl"
+        path: "./data/dlq_messages.jsonl"
         format: jsonl
         append: true
 

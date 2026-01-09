@@ -1,8 +1,54 @@
 #![allow(dead_code)]
 
-use std::path::Path;
+use pipeflow::config::Config;
+use pipeflow::engine::Engine;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::sleep;
+
+pub struct TestHarness {
+    pub mock_server: wiremock::MockServer,
+    pub temp_dir: tempfile::TempDir,
+}
+
+impl TestHarness {
+    pub async fn new() -> Self {
+        let mock_server = wiremock::MockServer::start().await;
+        let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+        Self {
+            mock_server,
+            temp_dir,
+        }
+    }
+
+    pub fn output_path(&self, filename: &str) -> PathBuf {
+        self.temp_dir.path().join(filename)
+    }
+
+    pub async fn run_pipeline(
+        &self,
+        yaml: &str,
+    ) -> (
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+        let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+        engine.build().await.expect("Failed to build Engine");
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            engine
+                .run_with_signal(async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .map_err(anyhow::Error::from)
+        });
+
+        (shutdown_tx, handle)
+    }
+}
 
 /// Returns the default test timeout, configurable via `PIPEFLOW_TEST_TIMEOUT` env var.
 /// Default is 10 seconds.

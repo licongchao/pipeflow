@@ -234,7 +234,7 @@ transforms:
 | `console`   | Print to stdout         | Implemented |
 | `internal`  | Send to internal source | Implemented |
 | `file`      | Write to file           | Implemented |
-| `database`  | Database insert         | Planned     |
+| `sql`       | SQL Database insert     | Implemented |
 | `redis`     | Redis operations        | Planned     |
 | `notify`    | Email/Telegram/Webhook  | Planned     |
 | `http_api`  | HTTP API calls          | Planned     |

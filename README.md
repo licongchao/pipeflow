@@ -169,7 +169,7 @@ to a `console` sink with `format: json`.
 | `blackhole` | Discard messages         | Implemented |
 | `console`   | Print to stdout          | Implemented |
 | `file`      | Write to file            | Implemented |
-| `database`  | Database insert          | Planned     |
+| `sql`       | SQL Database insert      | Implemented |
 | `redis`     | Redis operations         | Planned     |
 | `notify`    | Email/Telegram/Webhook   | Planned     |
 | `http_api`  | HTTP API calls           | Planned     |

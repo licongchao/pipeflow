@@ -61,6 +61,7 @@ cargo run -- -v run examples/http_to_console.yaml  # Verbose/debug output
 
 - `console` - stdout output (pretty/compact/text format)
 - `file` - JSONL/TSV/CSV file output
+- `sql` - SQLite/PostgreSQL database output (feature-gated: `database`)
 - `blackhole` - discard messages
 - `internal` - route to internal sources
 

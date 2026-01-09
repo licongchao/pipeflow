@@ -10,6 +10,8 @@ pub mod console;
 #[cfg(feature = "file")]
 pub mod file;
 pub mod internal;
+#[cfg(feature = "database")]
+pub mod sql;
 
 /// Sink consumes messages from the pipeline
 #[async_trait]

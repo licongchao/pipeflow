@@ -37,12 +37,41 @@ impl Transform for TransformPipeline {
     async fn process(&self, msg: Message) -> Result<Vec<Message>> {
         let mut current = msg;
 
+        // processing start log
+        tracing::debug!(
+            transform_id = %self.id,
+            "Pipeline processing message"
+        );
+
         for step in &self.steps {
+            let step_type = step.step_type();
+
+            // step start log
+            tracing::trace!(
+                transform_id = %self.id,
+                step = %step_type,
+                "Executing step"
+            );
+
             match step.process(current)? {
-                Some(output) => current = output,
-                None => return Ok(vec![]), // Message filtered out
+                Some(output) => {
+                    current = output;
+                }
+                None => {
+                    tracing::debug!(
+                        transform_id = %self.id,
+                        step = %step_type,
+                        "Message filtered out by step"
+                    );
+                    return Ok(vec![]);
+                }
             }
         }
+
+        tracing::debug!(
+            transform_id = %self.id,
+            "Pipeline finished processing"
+        );
 
         Ok(vec![current])
     }

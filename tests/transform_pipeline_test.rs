@@ -10,10 +10,8 @@
 
 use std::time::Duration;
 
-use pipeflow::config::Config;
-use pipeflow::engine::Engine;
 use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{Mock, ResponseTemplate};
 
 mod common;
 
@@ -26,9 +24,8 @@ mod common;
 /// Verifies that messages matching the filter condition are passed through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_step_passes_matching() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -37,7 +34,7 @@ async fn test_filter_step_passes_matching() {
             "value": 42
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -65,22 +62,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).expect("Failed to parse YAML");
-    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
-    engine.build().await.expect("Failed to build Engine");
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -103,9 +89,8 @@ pipeline:
 /// Verifies that messages not matching the filter condition are dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_step_rejects_non_matching() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -114,7 +99,7 @@ async fn test_filter_step_rejects_non_matching() {
             "message": "Something went wrong"
         })))
         .expect(2..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -142,25 +127,14 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for requests to be sure processing happened
-    common::wait_for_requests(&mock_server, 2, Duration::from_secs(5)).await;
+    common::wait_for_requests(&harness.mock_server, 2, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -182,9 +156,8 @@ pipeline:
 /// Verifies that remap step correctly transforms field structure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_remap_step_transforms_fields() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -196,7 +169,7 @@ async fn test_remap_step_transforms_fields() {
             }
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -228,22 +201,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -274,9 +236,8 @@ pipeline:
 /// Verifies that filter + remap steps work correctly when chained together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_step_filter_then_remap() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/"))
@@ -286,7 +247,7 @@ async fn test_multi_step_filter_then_remap() {
             "title": "Hello World"
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -323,22 +284,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -370,9 +320,8 @@ pipeline:
 /// Verifies that all conditions must match when using AND mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_multi_conditions_and() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     // Message that matches BOTH conditions
     Mock::given(method("GET"))
@@ -382,7 +331,7 @@ async fn test_filter_multi_conditions_and() {
             "priority": 5
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -415,22 +364,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -456,9 +394,8 @@ pipeline:
 /// Verifies that at least one condition must match when using OR mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_multi_conditions_or() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     // Message that matches only ONE condition (priority >= 10, but status != "critical")
     Mock::given(method("GET"))
@@ -468,7 +405,7 @@ async fn test_filter_multi_conditions_or() {
             "priority": 15
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -501,22 +438,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -547,9 +473,8 @@ pipeline:
 /// Useful for detecting significant changes regardless of direction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_abs_gt_operator() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     // Message with negative change that should pass abs_gt filter (|-5| > 3)
     Mock::given(method("GET"))
@@ -559,7 +484,7 @@ async fn test_filter_abs_gt_operator() {
             "price_change": -5.5
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -587,22 +512,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -628,9 +542,8 @@ pipeline:
 /// Verifies that matches operator correctly applies regex patterns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_matches_regex_operator() {
-    let mock_server = MockServer::start().await;
-    let temp_dir = tempfile::tempdir().unwrap();
-    let output_path = temp_dir.path().join("output.jsonl");
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
 
     // Message with email that should match regex pattern
     Mock::given(method("GET"))
@@ -640,7 +553,7 @@ async fn test_filter_matches_regex_operator() {
             "email": "john@example.com"
         })))
         .expect(1..)
-        .mount(&mock_server)
+        .mount(&harness.mock_server)
         .await;
 
     let yaml = format!(
@@ -668,22 +581,11 @@ pipeline:
       config:
         path: "{}"
 "#,
-        mock_server.uri(),
+        harness.mock_server.uri(),
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
     let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;

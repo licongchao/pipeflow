@@ -3,10 +3,12 @@
 //! Transform nodes process messages from upstream and emit to downstream.
 
 pub mod filter;
+pub mod hash;
 pub(crate) mod json_path;
 pub mod pipeline;
 pub mod remap;
 pub mod step;
+pub mod value;
 
 use async_trait::async_trait;
 
