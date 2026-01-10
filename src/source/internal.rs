@@ -10,11 +10,11 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
+use tokio::sync::mpsc::Receiver;
 
 use crate::error::Result;
 use crate::message::{DeadLetter, Message, SharedMessage};
 use crate::source::Source;
-use tokio::sync::mpsc::Receiver;
 
 // ============================================================================
 // Built-in internal source IDs
@@ -70,150 +70,6 @@ impl Event {
     pub fn with_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.labels.insert(key.into(), value.into());
         self
-    }
-}
-
-// ============================================================================
-// DLQ Source - receives failed messages
-// ============================================================================
-
-/// Internal source that receives DeadLetter messages from the DLQ channel
-pub struct DlqSource {
-    receiver: tokio::sync::Mutex<Receiver<DeadLetter>>,
-}
-
-impl DlqSource {
-    /// Create a new DLQ source with the given receiver
-    pub fn new(receiver: Receiver<DeadLetter>) -> Self {
-        Self {
-            receiver: tokio::sync::Mutex::new(receiver),
-        }
-    }
-}
-
-#[async_trait]
-impl Source for DlqSource {
-    fn id(&self) -> &str {
-        DLQ_SOURCE_ID
-    }
-
-    async fn run(
-        &self,
-        sender: broadcast::Sender<SharedMessage>,
-        mut shutdown: broadcast::Receiver<()>,
-    ) -> Result<()> {
-        let mut receiver = self.receiver.lock().await;
-
-        loop {
-            tokio::select! {
-                biased;
-
-                _ = shutdown.recv() => {
-                    tracing::info!("DLQ source shutting down");
-                    break;
-                }
-
-                dead_letter = receiver.recv() => {
-                    match dead_letter {
-                        Some(dl) => {
-                            let payload = serde_json::to_value(&dl)
-                                .unwrap_or_else(|e| {
-                                    serde_json::json!({
-                                        "error": "Failed to serialize DeadLetter",
-                                        "details": e.to_string()
-                                    })
-                                });
-
-                            let message: SharedMessage =
-                                std::sync::Arc::new(Message::new(DLQ_SOURCE_ID, payload));
-
-                            if sender.send(message).is_err() {
-                                tracing::error!("Failed to send DLQ message downstream (no receivers)");
-                                break;
-                            }
-                        }
-                        None => {
-                            tracing::debug!("DLQ channel closed");
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
-    }
-}
-
-// ============================================================================
-// Event Source - receives internal events
-// ============================================================================
-
-/// Internal source that receives Event messages from the event channel
-pub struct EventSource {
-    receiver: tokio::sync::Mutex<Receiver<Event>>,
-}
-
-impl EventSource {
-    /// Create a new event source with the given receiver
-    pub fn new(receiver: Receiver<Event>) -> Self {
-        Self {
-            receiver: tokio::sync::Mutex::new(receiver),
-        }
-    }
-}
-
-#[async_trait]
-impl Source for EventSource {
-    fn id(&self) -> &str {
-        EVENT_SOURCE_ID
-    }
-
-    async fn run(
-        &self,
-        sender: broadcast::Sender<SharedMessage>,
-        mut shutdown: broadcast::Receiver<()>,
-    ) -> Result<()> {
-        let mut receiver = self.receiver.lock().await;
-
-        loop {
-            tokio::select! {
-                biased;
-
-                _ = shutdown.recv() => {
-                    tracing::info!("Event source shutting down");
-                    break;
-                }
-
-                event = receiver.recv() => {
-                    match event {
-                        Some(e) => {
-                            let payload = serde_json::to_value(&e)
-                                .unwrap_or_else(|e| {
-                                    serde_json::json!({
-                                        "error": "Failed to serialize Event",
-                                        "details": e.to_string()
-                                    })
-                                });
-
-                            let message: SharedMessage =
-                                std::sync::Arc::new(Message::new(EVENT_SOURCE_ID, payload));
-
-                            if sender.send(message).is_err() {
-                                tracing::error!("Failed to send event message downstream (no receivers)");
-                                break;
-                            }
-                        }
-                        None => {
-                            tracing::debug!("Event channel closed");
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
     }
 }
 
@@ -275,20 +131,148 @@ impl Alert {
 }
 
 // ============================================================================
+// Generic Internal Source - shared implementation for DLQ, Event, Alert
+// ============================================================================
+
+/// Generic internal source that receives messages from an mpsc channel.
+///
+/// This struct provides a unified implementation for all internal sources,
+/// eliminating code duplication between DlqSource, EventSource, and AlertSource.
+struct InternalSource<T: Serialize + Send + 'static> {
+    source_id: &'static str,
+    type_name: &'static str,
+    receiver: tokio::sync::Mutex<Receiver<T>>,
+}
+
+impl<T: Serialize + Send + 'static> InternalSource<T> {
+    fn new(source_id: &'static str, type_name: &'static str, receiver: Receiver<T>) -> Self {
+        Self {
+            source_id,
+            type_name,
+            receiver: tokio::sync::Mutex::new(receiver),
+        }
+    }
+
+    async fn run_loop(
+        &self,
+        sender: broadcast::Sender<SharedMessage>,
+        mut shutdown: broadcast::Receiver<()>,
+    ) -> Result<()> {
+        let mut receiver = self.receiver.lock().await;
+
+        loop {
+            tokio::select! {
+                biased;
+
+                _ = shutdown.recv() => {
+                    tracing::info!("{} source shutting down", self.type_name);
+                    break;
+                }
+
+                item = receiver.recv() => {
+                    match item {
+                        Some(data) => {
+                            let payload = serde_json::to_value(&data)
+                                .unwrap_or_else(|e| {
+                                    serde_json::json!({
+                                        "error": format!("Failed to serialize {}", self.type_name),
+                                        "details": e.to_string()
+                                    })
+                                });
+
+                            let message: SharedMessage =
+                                std::sync::Arc::new(Message::new(self.source_id, payload));
+
+                            if sender.send(message).is_err() {
+                                tracing::error!(
+                                    "Failed to send {} message downstream (no receivers)",
+                                    self.type_name
+                                );
+                                break;
+                            }
+                        }
+                        None => {
+                            tracing::debug!("{} channel closed", self.type_name);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+// ============================================================================
+// DLQ Source - receives failed messages
+// ============================================================================
+
+/// Internal source that receives DeadLetter messages from the DLQ channel
+pub struct DlqSource(InternalSource<DeadLetter>);
+
+impl DlqSource {
+    /// Create a new DLQ source with the given receiver
+    pub fn new(receiver: Receiver<DeadLetter>) -> Self {
+        Self(InternalSource::new(DLQ_SOURCE_ID, "DLQ", receiver))
+    }
+}
+
+#[async_trait]
+impl Source for DlqSource {
+    fn id(&self) -> &str {
+        DLQ_SOURCE_ID
+    }
+
+    async fn run(
+        &self,
+        sender: broadcast::Sender<SharedMessage>,
+        shutdown: broadcast::Receiver<()>,
+    ) -> Result<()> {
+        self.0.run_loop(sender, shutdown).await
+    }
+}
+
+// ============================================================================
+// Event Source - receives internal events
+// ============================================================================
+
+/// Internal source that receives Event messages from the event channel
+pub struct EventSource(InternalSource<Event>);
+
+impl EventSource {
+    /// Create a new event source with the given receiver
+    pub fn new(receiver: Receiver<Event>) -> Self {
+        Self(InternalSource::new(EVENT_SOURCE_ID, "Event", receiver))
+    }
+}
+
+#[async_trait]
+impl Source for EventSource {
+    fn id(&self) -> &str {
+        EVENT_SOURCE_ID
+    }
+
+    async fn run(
+        &self,
+        sender: broadcast::Sender<SharedMessage>,
+        shutdown: broadcast::Receiver<()>,
+    ) -> Result<()> {
+        self.0.run_loop(sender, shutdown).await
+    }
+}
+
+// ============================================================================
 // Alert Source - receives internal alerts
 // ============================================================================
 
 /// Internal source that receives Alert messages from the alert channel
-pub struct AlertSource {
-    receiver: tokio::sync::Mutex<Receiver<Alert>>,
-}
+pub struct AlertSource(InternalSource<Alert>);
 
 impl AlertSource {
     /// Create a new alert source with the given receiver
     pub fn new(receiver: Receiver<Alert>) -> Self {
-        Self {
-            receiver: tokio::sync::Mutex::new(receiver),
-        }
+        Self(InternalSource::new(ALERT_SOURCE_ID, "Alert", receiver))
     }
 }
 
@@ -301,48 +285,9 @@ impl Source for AlertSource {
     async fn run(
         &self,
         sender: broadcast::Sender<SharedMessage>,
-        mut shutdown: broadcast::Receiver<()>,
+        shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
-        let mut receiver = self.receiver.lock().await;
-
-        loop {
-            tokio::select! {
-                biased;
-
-                _ = shutdown.recv() => {
-                    tracing::info!("Alert source shutting down");
-                    break;
-                }
-
-                alert = receiver.recv() => {
-                    match alert {
-                        Some(a) => {
-                            let payload = serde_json::to_value(&a)
-                                .unwrap_or_else(|e| {
-                                    serde_json::json!({
-                                        "error": "Failed to serialize Alert",
-                                        "details": e.to_string()
-                                    })
-                                });
-
-                            let message: SharedMessage =
-                                std::sync::Arc::new(Message::new(ALERT_SOURCE_ID, payload));
-
-                            if sender.send(message).is_err() {
-                                tracing::error!("Failed to send alert message downstream (no receivers)");
-                                break;
-                            }
-                        }
-                        None => {
-                            tracing::debug!("Alert channel closed");
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(())
+        self.0.run_loop(sender, shutdown).await
     }
 }
 

@@ -86,25 +86,12 @@ impl HashStep {
     }
 
     fn hash_hex(algo: HashAlgo, bytes: &[u8]) -> String {
+        use digest::Digest;
+
         match algo {
-            HashAlgo::Md5 => {
-                use md5::{Digest, Md5};
-                let mut hasher = Md5::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
-            HashAlgo::Sha1 => {
-                use sha1::{Digest, Sha1};
-                let mut hasher = Sha1::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
-            HashAlgo::Sha256 => {
-                use sha2::{Digest, Sha256};
-                let mut hasher = Sha256::new();
-                hasher.update(bytes);
-                hex::encode(hasher.finalize())
-            }
+            HashAlgo::Md5 => hex::encode(md5::Md5::digest(bytes)),
+            HashAlgo::Sha1 => hex::encode(sha1::Sha1::digest(bytes)),
+            HashAlgo::Sha256 => hex::encode(sha2::Sha256::digest(bytes)),
         }
     }
 }

@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::message::Message;
 use crate::transform::json_path::CompiledPath;
 use crate::transform::step::Step;
-use crate::transform::value::{CompiledMapping, FieldMapping, ValueSource};
+use crate::transform::value::{CompiledMapping, FieldMapping};
 
 /// Remap step configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,17 +83,10 @@ impl Step for RemapStep {
         for mapping in &self.mappings {
             let value = mapping.source.resolve(&msg);
 
-            // Skip null values from missing JSONPath extractions
-            if value.is_null() {
-                if let ValueSource::JsonPath(_) = &mapping.source {
-                    tracing::debug!(to = %mapping.to, "Source field not found, skipping mapping");
-                    continue;
-                }
-                // For templates with missing fields, also skip
-                if let ValueSource::Template(_) = &mapping.source {
-                    tracing::debug!(to = %mapping.to, "Template field missing, skipping mapping");
-                    continue;
-                }
+            // Skip null values from missing JSONPath/Template extractions
+            if value.is_null() && mapping.source.should_skip_null() {
+                tracing::debug!(to = %mapping.to, "Source resolved to null, skipping mapping");
+                continue;
             }
 
             updates.push((&mapping.to, value));

@@ -107,29 +107,79 @@ pub async fn wait_for_lines(
 pub async fn wait_for_requests(server: &wiremock::MockServer, count: usize, timeout: Duration) {
     let start = std::time::Instant::now();
     while start.elapsed() < timeout {
-        if server
+        let received = server
             .received_requests()
             .await
             .map(|r| r.len())
-            .unwrap_or(0)
-            >= count
-        {
+            .unwrap_or(0);
+        if received >= count {
             return;
         }
         sleep(Duration::from_millis(50)).await;
     }
 
-    // We don't panic here strictly if we want to assert explicitly in the test,
-    // but helper usually implies "wait or fail".
-    // For now let's just return and let the test assertion fail if needed,
-    // OR panic to be consistent. Let's panic to be consistent with other helpers.
+    let received = server
+        .received_requests()
+        .await
+        .map(|r| r.len())
+        .unwrap_or(0);
     panic!(
         "Timeout waiting for {} requests. Received: {}",
-        count,
-        server
-            .received_requests()
-            .await
-            .map(|r| r.len())
-            .unwrap_or(0)
+        count, received
     );
+}
+
+/// Test harness for internal sources (DLQ, Event, Alert).
+///
+/// Provides a simplified way to test pipelines with internal sources by handling
+/// engine setup, channel access, and graceful shutdown.
+pub struct InternalSourceHarness {
+    pub temp_dir: tempfile::TempDir,
+    pub channels: pipeflow::engine::InternalChannels,
+    shutdown_tx: tokio::sync::oneshot::Sender<()>,
+    engine_handle: tokio::task::JoinHandle<()>,
+}
+
+impl InternalSourceHarness {
+    /// Create a new harness from a YAML config string.
+    ///
+    /// The config must include at least one internal source.
+    pub async fn new(yaml: &str) -> Self {
+        let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+        let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+        let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+        engine.build().await.expect("Failed to build Engine");
+
+        let channels = engine
+            .internal_channels()
+            .expect("Internal channels should exist")
+            .clone();
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let engine_handle = tokio::spawn(async move {
+            let _ = engine
+                .run_with_signal(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await;
+        });
+
+        Self {
+            temp_dir,
+            channels,
+            shutdown_tx,
+            engine_handle,
+        }
+    }
+
+    /// Get the path to a file in the temp directory.
+    pub fn output_path(&self, filename: &str) -> PathBuf {
+        self.temp_dir.path().join(filename)
+    }
+
+    /// Shutdown the pipeline gracefully with a timeout.
+    pub async fn shutdown(self, timeout: Duration) {
+        let _ = self.shutdown_tx.send(());
+        let _ = tokio::time::timeout(timeout, self.engine_handle).await;
+    }
 }

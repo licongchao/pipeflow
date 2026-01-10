@@ -101,41 +101,40 @@ impl Config {
     /// - Default internal sinks with no target to console/jsonl
     pub fn normalize(&mut self) -> Result<()> {
         // 0. Resolve 'outputs' fields to 'inputs'
+        // Collect outputs from sources and transforms into a map: target -> [emitter_ids]
         let mut extra_inputs: HashMap<String, Vec<String>> = HashMap::new();
 
+        let collect_outputs =
+            |outputs: &[String], emitter_id: &str, map: &mut HashMap<String, Vec<String>>| {
+                for target in outputs {
+                    map.entry(target.clone())
+                        .or_default()
+                        .push(emitter_id.to_string());
+                }
+            };
+
         for source in &self.pipeline.sources {
-            for target in &source.outputs {
-                extra_inputs
-                    .entry(target.clone())
-                    .or_default()
-                    .push(source.id.clone());
-            }
+            collect_outputs(&source.outputs, &source.id, &mut extra_inputs);
         }
         for transform in &self.pipeline.transforms {
-            for target in &transform.outputs {
-                extra_inputs
-                    .entry(target.clone())
-                    .or_default()
-                    .push(transform.id.clone());
-            }
+            collect_outputs(&transform.outputs, &transform.id, &mut extra_inputs);
         }
 
-        // Apply extra inputs to transforms
+        // Apply extra inputs to transforms and sinks, then deduplicate
+        let apply_extra_inputs =
+            |inputs: &mut Vec<String>, id: &str, map: &mut HashMap<String, Vec<String>>| {
+                if let Some(extras) = map.remove(id) {
+                    inputs.extend(extras);
+                }
+                inputs.sort();
+                inputs.dedup();
+            };
+
         for transform in &mut self.pipeline.transforms {
-            if let Some(extras) = extra_inputs.remove(&transform.id) {
-                transform.inputs.extend(extras);
-            }
-            transform.inputs.sort();
-            transform.inputs.dedup();
+            apply_extra_inputs(&mut transform.inputs, &transform.id, &mut extra_inputs);
         }
-
-        // Apply extra inputs to sinks
         for sink in &mut self.pipeline.sinks {
-            if let Some(extras) = extra_inputs.remove(&sink.id) {
-                sink.inputs.extend(extras);
-            }
-            sink.inputs.sort();
-            sink.inputs.dedup();
+            apply_extra_inputs(&mut sink.inputs, &sink.id, &mut extra_inputs);
         }
 
         // If extra_inputs is not empty, it means some outputs target non-existent nodes
@@ -336,8 +335,8 @@ impl Config {
 
         // Validate input references exist and are emitters
         for transform in &self.pipeline.transforms {
-            for input in &transform.inputs {
-                let input = input.as_str();
+            for input_str in &transform.inputs {
+                let input = input_str.as_str();
                 if !ids.contains(input) {
                     return Err(Error::config(format!(
                         "Transform '{}' references unknown input '{}'",
@@ -354,8 +353,8 @@ impl Config {
             }
         }
         for sink in &self.pipeline.sinks {
-            for input in &sink.inputs {
-                let input = input.as_str();
+            for input_str in &sink.inputs {
+                let input = input_str.as_str();
                 if !ids.contains(input) {
                     return Err(Error::config(format!(
                         "Sink '{}' references unknown input '{}'",

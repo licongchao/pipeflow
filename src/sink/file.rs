@@ -108,6 +108,24 @@ impl FileSink {
     }
 }
 
+impl FileSink {
+    /// Write a line to the file with newline and flush
+    async fn write_line(writer: &mut BufWriter<File>, line: &str) -> Result<()> {
+        writer
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| Error::sink(format!("Failed to write to file: {}", e)))?;
+        writer
+            .write_all(b"\n")
+            .await
+            .map_err(|e| Error::sink(format!("Failed to write newline: {}", e)))?;
+        writer
+            .flush()
+            .await
+            .map_err(|e| Error::sink(format!("Failed to flush file: {}", e)))
+    }
+}
+
 #[async_trait]
 impl Sink for FileSink {
     fn id(&self) -> &str {
@@ -129,33 +147,13 @@ impl Sink for FileSink {
             let mut header_written = self.header_written.lock().await;
             if !*header_written {
                 if let Some(header) = generate_header(&msg.payload, self.format) {
-                    writer
-                        .write_all(header.as_bytes())
-                        .await
-                        .map_err(|e| Error::sink(format!("Failed to write header: {}", e)))?;
-                    writer
-                        .write_all(b"\n")
-                        .await
-                        .map_err(|e| Error::sink(format!("Failed to write newline: {}", e)))?;
+                    Self::write_line(&mut writer, &header).await?;
                 }
                 *header_written = true;
             }
         }
 
-        writer
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| Error::sink(format!("Failed to write to file: {}", e)))?;
-        writer
-            .write_all(b"\n")
-            .await
-            .map_err(|e| Error::sink(format!("Failed to write newline: {}", e)))?;
-        writer
-            .flush()
-            .await
-            .map_err(|e| Error::sink(format!("Failed to flush file: {}", e)))?;
-
-        // Use debug! to avoid spamming logs on every message
+        Self::write_line(&mut writer, &line).await?;
         tracing::debug!(sink_id = %self.id, "Written message to file");
 
         Ok(())
@@ -169,6 +167,7 @@ fn generate_header(value: &serde_json::Value, format: FileFormat) -> Option<Stri
         FileFormat::Csv => ',',
         FileFormat::Jsonl => return None,
     };
+    let sep_str = separator.to_string();
 
     match value {
         serde_json::Value::Object(map) => {
@@ -176,12 +175,11 @@ fn generate_header(value: &serde_json::Value, format: FileFormat) -> Option<Stri
                 .keys()
                 .map(|k| format_header_value(k, separator))
                 .collect();
-            Some(headers.join(&separator.to_string()))
+            Some(headers.join(&sep_str))
         }
-        // For arrays, use column indices as headers
         serde_json::Value::Array(arr) => {
             let headers: Vec<String> = (0..arr.len()).map(|i| format!("col_{}", i)).collect();
-            Some(headers.join(&separator.to_string()))
+            Some(headers.join(&sep_str))
         }
         _ => None,
     }
@@ -198,17 +196,19 @@ fn format_header_value(value: &str, separator: char) -> String {
 
 /// Format a JSON value as separated values (TSV or CSV)
 fn format_separated(value: &serde_json::Value, separator: char) -> String {
+    let sep_str = separator.to_string();
+
     match value {
         serde_json::Value::Object(map) => map
             .values()
             .map(|v| format_value(v, separator))
             .collect::<Vec<_>>()
-            .join(&separator.to_string()),
+            .join(&sep_str),
         serde_json::Value::Array(arr) => arr
             .iter()
             .map(|v| format_value(v, separator))
             .collect::<Vec<_>>()
-            .join(&separator.to_string()),
+            .join(&sep_str),
         _ => format_value(value, separator),
     }
 }

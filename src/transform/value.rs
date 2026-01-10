@@ -78,6 +78,14 @@ pub enum ValueSource {
 }
 
 impl ValueSource {
+    /// Returns true if null values from this source should be skipped in mappings.
+    ///
+    /// JSONPath and Template sources return null when the field is missing,
+    /// which typically means "skip this mapping" rather than "set to null".
+    pub fn should_skip_null(&self) -> bool {
+        matches!(self, Self::JsonPath(_) | Self::Template(_))
+    }
+
     /// Compile a value source from `from` and `value` config fields
     ///
     /// Logic:

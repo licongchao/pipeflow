@@ -41,7 +41,7 @@ use crate::sink::Sink;
 use crate::source::internal::{
     ALERT_SOURCE_ID, Alert, DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, VALID_INTERNAL_IDS,
 };
-use crate::transform::value::{CompiledMapping, FieldMapping, ValueSource};
+use crate::transform::value::{CompiledMapping, FieldMapping};
 
 /// Internal sink configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,16 +132,11 @@ impl InternalSink {
 
         for mapping in &self.mappings {
             let value = mapping.source.resolve(msg);
-            // Match remap semantics: skip missing JsonPath/template values.
-            if value.is_null() {
-                if let ValueSource::JsonPath(_) = &mapping.source {
-                    tracing::debug!(to = %mapping.to, "Source field not found, skipping mapping");
-                    continue;
-                }
-                if let ValueSource::Template(_) = &mapping.source {
-                    tracing::debug!(to = %mapping.to, "Template field missing, skipping mapping");
-                    continue;
-                }
+
+            // Skip null values from missing JSONPath/Template extractions
+            if value.is_null() && mapping.source.should_skip_null() {
+                tracing::debug!(to = %mapping.to, "Source resolved to null, skipping mapping");
+                continue;
             }
 
             mapping.to.set(&mut payload, value);

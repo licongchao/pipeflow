@@ -73,15 +73,12 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     // Initialize tracing
-    if cli.verbose {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .init();
+    let log_level = if cli.verbose {
+        tracing::Level::DEBUG
     } else {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::INFO)
-            .init();
-    }
+        tracing::Level::INFO
+    };
+    tracing_subscriber::fmt().with_max_level(log_level).init();
 
     let result = match cli.command {
         Commands::Run { config } => cmd_run(config).await,
@@ -252,20 +249,17 @@ fn cmd_graph(path: PathBuf) -> Result<()> {
     }
 
     let fmt_node = |id: &str, meta: &BTreeMap<String, NodeMeta>| -> String {
-        match meta.get(id) {
-            Some(m) => match m.kind {
-                NodeKind::Source => format!("{id} [{}:{}]", m.kind.label(), m.ty),
-                NodeKind::Transform => {
-                    if m.steps.is_empty() {
-                        format!("{id} [{}]", m.kind.label())
-                    } else {
-                        format!("{id} [{}:{}]", m.kind.label(), m.steps.join(" -> "))
-                    }
-                }
-                NodeKind::Sink => format!("{id} [{}:{}]", m.kind.label(), m.ty),
-            },
-            None => id.to_string(),
-        }
+        let Some(m) = meta.get(id) else {
+            return id.to_string();
+        };
+
+        let type_info = if m.kind == NodeKind::Transform && !m.steps.is_empty() {
+            m.steps.join(" -> ")
+        } else {
+            m.ty.clone()
+        };
+
+        format!("{id} [{}:{}]", m.kind.label(), type_info)
     };
 
     println!("Pipeline Graph (normalized)");

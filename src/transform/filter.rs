@@ -124,10 +124,8 @@ struct CompiledCondition {
 
 impl CompiledCondition {
     fn new(condition: FilterCondition) -> Result<Self> {
-        // Pre-compile the JSONPath
         let path = json_path::CompiledPath::compile(&condition.field)?;
 
-        // Pre-compile regex if needed
         let regex = if condition.operator == FilterOperator::Matches {
             let pattern = condition
                 .value
@@ -151,57 +149,43 @@ impl CompiledCondition {
 
     /// Evaluate this condition against a payload (no string parsing at runtime)
     fn evaluate(&self, payload: &serde_json::Value) -> bool {
-        let field_value = match self.path.extract(payload) {
-            Some(v) => v,
-            None => return false, // Field not found = condition fails
+        let Some(field_value) = self.path.extract(payload) else {
+            return false; // Field not found = condition fails
         };
 
-        let expected = &self.expected;
+        use FilterOperator::*;
+        use std::cmp::Ordering::{Equal, Greater, Less};
 
         match self.operator {
-            FilterOperator::Eq => field_value == expected,
-            FilterOperator::Ne => field_value != expected,
-            FilterOperator::Gt => {
-                compare_values(field_value, expected) == Some(std::cmp::Ordering::Greater)
-            }
-            FilterOperator::Ge => matches!(
-                compare_values(field_value, expected),
-                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            Eq => field_value == &self.expected,
+            Ne => field_value != &self.expected,
+            Gt => compare_values(field_value, &self.expected) == Some(Greater),
+            Ge => matches!(
+                compare_values(field_value, &self.expected),
+                Some(Greater | Equal)
             ),
-            FilterOperator::Lt => {
-                compare_values(field_value, expected) == Some(std::cmp::Ordering::Less)
-            }
-            FilterOperator::Le => matches!(
-                compare_values(field_value, expected),
-                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            Lt => compare_values(field_value, &self.expected) == Some(Less),
+            Le => matches!(
+                compare_values(field_value, &self.expected),
+                Some(Less | Equal)
             ),
-            FilterOperator::Contains => {
-                if let (Some(haystack), Some(needle)) = (field_value.as_str(), expected.as_str()) {
-                    haystack.contains(needle)
-                } else {
-                    false
-                }
-            }
-            FilterOperator::Matches => {
-                if let (Some(text), Some(regex)) = (field_value.as_str(), &self.regex) {
-                    regex.is_match(text)
-                } else {
-                    false
-                }
-            }
-            FilterOperator::AbsGt => {
-                compare_abs_values(field_value, expected) == Some(std::cmp::Ordering::Greater)
-            }
-            FilterOperator::AbsGe => matches!(
-                compare_abs_values(field_value, expected),
-                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+            Contains => matches!(
+                (field_value.as_str(), self.expected.as_str()),
+                (Some(haystack), Some(needle)) if haystack.contains(needle)
             ),
-            FilterOperator::AbsLt => {
-                compare_abs_values(field_value, expected) == Some(std::cmp::Ordering::Less)
-            }
-            FilterOperator::AbsLe => matches!(
-                compare_abs_values(field_value, expected),
-                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            Matches => matches!(
+                (field_value.as_str(), &self.regex),
+                (Some(text), Some(re)) if re.is_match(text)
+            ),
+            AbsGt => compare_abs_values(field_value, &self.expected) == Some(Greater),
+            AbsGe => matches!(
+                compare_abs_values(field_value, &self.expected),
+                Some(Greater | Equal)
+            ),
+            AbsLt => compare_abs_values(field_value, &self.expected) == Some(Less),
+            AbsLe => matches!(
+                compare_abs_values(field_value, &self.expected),
+                Some(Less | Equal)
             ),
         }
     }
@@ -275,23 +259,14 @@ impl Step for FilterStep {
     fn process(&self, msg: Message) -> Result<Option<Message>> {
         let passes = self.evaluate(&msg.payload);
 
-        if passes {
-            tracing::debug!(
-                conditions_count = self.conditions.len(),
-                mode = ?self.mode,
-                result = "passed",
-                "Message passed filter step"
-            );
-            Ok(Some(msg))
-        } else {
-            tracing::debug!(
-                conditions_count = self.conditions.len(),
-                mode = ?self.mode,
-                result = "rejected",
-                "Message rejected by filter step"
-            );
-            Ok(None)
-        }
+        tracing::debug!(
+            conditions_count = self.conditions.len(),
+            mode = ?self.mode,
+            result = if passes { "passed" } else { "rejected" },
+            "Filter step evaluation"
+        );
+
+        Ok(if passes { Some(msg) } else { None })
     }
 }
 
