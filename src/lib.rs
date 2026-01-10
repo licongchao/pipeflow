@@ -48,6 +48,8 @@ pub mod error;
 pub mod message;
 pub mod sink;
 pub mod source;
+#[cfg(feature = "database")]
+pub(crate) mod sql_common;
 pub mod transform;
 
 // Re-exports

@@ -200,6 +200,23 @@ impl Engine {
                     ))
                 }
             }
+            "sql" | "database" => {
+                #[cfg(feature = "database")]
+                {
+                    use crate::source::sql::{SqlSource, SqlSourceConfig};
+                    let sql_config: SqlSourceConfig = serde_yaml::from_value(config.clone())
+                        .map_err(|e| Error::config(format!("Invalid sql config: {}", e)))?;
+                    let source = SqlSource::new(id, sql_config)?;
+                    Ok(Arc::new(source))
+                }
+                #[cfg(not(feature = "database"))]
+                {
+                    let _ = config;
+                    Err(Error::config(
+                        "Source type 'sql' requires feature 'database'",
+                    ))
+                }
+            }
             other => Err(Error::config(format!("Unknown source type: {}", other))),
         }
     }

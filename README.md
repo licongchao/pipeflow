@@ -138,7 +138,7 @@ async fn main() -> Result<()> {
 | `internal`    | Built-in internal sources (`internal::dlq/event/alert`) | Implemented |
 | `http_client` | HTTP polling                                            | Implemented |
 | `http_server` | HTTP push/webhook                                       | Planned     |
-| `database`    | Database polling/CDC                                    | Planned     |
+| `sql`         | SQL polling                                             | Implemented |
 | `file`        | File watching                                           | Planned     |
 | `websocket`   | WebSocket streaming                                     | Planned     |
 

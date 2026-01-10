@@ -9,6 +9,8 @@ use crate::message::SharedMessage;
 #[cfg(feature = "http-client")]
 pub mod http_client;
 pub mod internal;
+#[cfg(feature = "database")]
+pub mod sql;
 
 // Re-export internal source types for public access
 pub use internal::{

@@ -27,8 +27,6 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
 use sqlx::types::Json;
 use std::borrow::Cow;
 use tokio::sync::Mutex;
@@ -37,13 +35,11 @@ use tracing::info;
 use crate::error::{Error, Result};
 use crate::message::SharedMessage;
 use crate::sink::Sink;
+use crate::sql_common::SqlPool;
 use crate::transform::value::ValueSource;
 
-#[derive(Debug)]
-enum SqlPool {
-    Sqlite(SqlitePool),
-    Postgres(PgPool),
-}
+// Re-export SqlDriver for public API
+pub use crate::sql_common::SqlDriver;
 
 fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();
@@ -84,17 +80,6 @@ fn validate_table_ident(name: &str) -> Result<()> {
     }
 
     Ok(())
-}
-
-/// SQL database driver
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SqlDriver {
-    /// SQLite database
-    #[default]
-    Sqlite,
-    /// PostgreSQL database
-    Postgres,
 }
 
 /// Single column mapping definition
@@ -188,32 +173,8 @@ impl SqlSink {
             validate_column_ident(&col.name)?;
         }
 
-        // Build connection URL based on driver
-        let pool = match config.driver {
-            SqlDriver::Sqlite => {
-                let connection_url = if config.connection == ":memory:" {
-                    "sqlite::memory:".to_string()
-                } else {
-                    format!("sqlite:{}", config.connection)
-                };
-
-                // SQLite is frequently file-backed and single-writer; keep the pool small.
-                let pool = SqlitePoolOptions::new()
-                    .max_connections(1)
-                    .connect(&connection_url)
-                    .await
-                    .map_err(|e| Error::config(format!("Failed to connect to sqlite: {}", e)))?;
-                SqlPool::Sqlite(pool)
-            }
-            SqlDriver::Postgres => {
-                let pool = PgPoolOptions::new()
-                    .max_connections(5)
-                    .connect(&config.connection)
-                    .await
-                    .map_err(|e| Error::config(format!("Failed to connect to postgres: {}", e)))?;
-                SqlPool::Postgres(pool)
-            }
-        };
+        // Connect to database using shared connection logic
+        let pool = SqlPool::connect(config.driver, &config.connection).await?;
 
         // Build insert SQL
         let column_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
@@ -336,6 +297,7 @@ impl Sink for SqlSink {
         &self.id
     }
 
+    #[tracing::instrument(skip(self, msg), fields(sink_id = %self.id, table = %self.table))]
     async fn process(&self, msg: SharedMessage) -> Result<()> {
         // Extract values for all columns using shared ValueSource
         let values: Vec<Value> = self

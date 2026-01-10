@@ -86,7 +86,7 @@ pub struct DeadLetter {
 | `internal`    | Built-in internal sources | (see below)            | Implemented |
 | `http_client` | HTTP polling              | url, interval, headers | Implemented |
 | `http_server` | HTTP push/webhook         | bind, path, auth       | Planned     |
-| `database`    | Database polling/CDC      | connection, query      | Planned     |
+| `sql`         | SQL polling               | connection, query      | Implemented |
 | `file`        | File watching             | path, mode             | Planned     |
 | `websocket`   | WebSocket streaming       | url, subscribe_msg     | Planned     |
 
