@@ -23,7 +23,7 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 | File                           | Description                                                                 |
 | ------------------------------ | --------------------------------------------------------------------------- |
-| `Crypto/alternative_me.yaml`   | Real-world cryptocurrency API monitoring with internal routing and alerts.  |
+| `Crypto/alternative_me.yaml`   | Real-world cryptocurrency API monitoring with system routing and notifications.  |
 | `Crypto/alternative_me_split/` | Same pipeline split across multiple files (demonstrates directory loading). |
 
 ## How to Run
@@ -52,7 +52,7 @@ cargo run -- run examples/Crypto/alternative_me_split/
 The `output_buffer_size` parameter controls the broadcast channel capacity:
 
 ```yaml
-global:
+system:
   output_buffer_size: 1024 # Default value
 ```
 

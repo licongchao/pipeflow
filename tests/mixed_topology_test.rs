@@ -44,17 +44,19 @@ pipeline:
       config:
         url: "{}"
         interval: "300ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [console_sink, file_sink]
   sinks:
     # First sink: console (output goes to stdout, not captured)
     - id: console_sink
       type: console
-      inputs: [source]
       config:
         format: json
     # Second sink: file (we can verify this)
     - id: file_sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
         append: true
@@ -111,13 +113,15 @@ pipeline:
       config:
         url: "{}"
         interval: "200ms"
+  transforms:
+    - id: pass_through
+      inputs: [poller]
+      outputs: [console, file]
   sinks:
     - id: console
       type: console
-      inputs: [poller]
     - id: file
       type: file
-      inputs: [poller]
       config:
         path: "{}"
 "#,
@@ -176,17 +180,19 @@ pipeline:
       config:
         url: "{}"
         interval: "300ms"
+  transforms:
+    - id: pass_through
+      inputs: [src]
+      outputs: [pretty_console, overwrite_file]
   sinks:
     # Console with pretty format
     - id: pretty_console
       type: console
-      inputs: [src]
       config:
         format: pretty
     # File with append=false (overwrite mode)
     - id: overwrite_file
       type: file
-      inputs: [src]
       config:
         path: "{}"
         append: false
@@ -278,11 +284,14 @@ pipeline:
       config:
         url: "{}"
         interval: "200ms"
+  transforms:
+    - id: pass_through
+      inputs: [src1, src2]
+      outputs: [file_sink]
   sinks:
     # File sink receives from BOTH sources
     - id: file_sink
       type: file
-      inputs: [src1, src2]
       config:
         path: "{}"
         append: true
@@ -392,17 +401,22 @@ pipeline:
       config:
         url: "{}/"
         interval: "200ms"
+  transforms:
+    - id: to_sink_a
+      inputs: [src1, src2]
+      outputs: [sink_a]
+    - id: to_sink_b
+      inputs: [src2, src3]
+      outputs: [sink_b]
   sinks:
     - id: sink_a
       type: file
-      inputs: [src1, src2]
       config:
         path: "{}"
         append: true
     
     - id: sink_b
       type: file
-      inputs: [src2, src3]
       config:
         path: "{}"
         append: true

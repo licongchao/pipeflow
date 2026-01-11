@@ -129,21 +129,21 @@ pub async fn wait_for_requests(server: &wiremock::MockServer, count: usize, time
     );
 }
 
-/// Test harness for internal sources (DLQ, Event, Alert).
+/// Test harness for system sources (DLQ, Event, Notify).
 ///
-/// Provides a simplified way to test pipelines with internal sources by handling
+/// Provides a simplified way to test pipelines with system sources by handling
 /// engine setup, channel access, and graceful shutdown.
-pub struct InternalSourceHarness {
+pub struct SystemSourceHarness {
     pub temp_dir: tempfile::TempDir,
-    pub channels: pipeflow::engine::InternalChannels,
+    pub channels: pipeflow::engine::SystemChannels,
     shutdown_tx: tokio::sync::oneshot::Sender<()>,
     engine_handle: tokio::task::JoinHandle<()>,
 }
 
-impl InternalSourceHarness {
+impl SystemSourceHarness {
     /// Create a new harness from a YAML config string.
     ///
-    /// The config must include at least one internal source.
+    /// The config must reference at least one system source.
     pub async fn new(yaml: &str) -> Self {
         let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
         let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
@@ -151,8 +151,8 @@ impl InternalSourceHarness {
         engine.build().await.expect("Failed to build Engine");
 
         let channels = engine
-            .internal_channels()
-            .expect("Internal channels should exist")
+            .system_channels()
+            .expect("System channels should exist")
             .clone();
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

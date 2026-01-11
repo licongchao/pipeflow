@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
 use crate::message::{Message, SharedMessage};
-use crate::source::Source;
+use crate::source::{MessageSender, Source};
 
 /// Configuration for the HTTP client source
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -246,7 +246,7 @@ impl HttpClientSource {
     }
 
     /// Fetch data and send it downstream. Returns `false` if the channel is closed.
-    async fn fetch_and_send(&self, sender: &broadcast::Sender<SharedMessage>) -> bool {
+    async fn fetch_and_send(&self, sender: &MessageSender) -> bool {
         match self.fetch().await {
             Ok(payload) => {
                 let message: SharedMessage = std::sync::Arc::new(Message::new(&self.id, payload));
@@ -280,7 +280,7 @@ impl Source for HttpClientSource {
 
     async fn run(
         &self,
-        sender: broadcast::Sender<SharedMessage>,
+        sender: MessageSender,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
         tracing::info!(
@@ -773,6 +773,7 @@ mod tests {
 
         let source = HttpClientSource::new("test_stream", config).unwrap();
         let (tx, mut rx) = broadcast::channel(10);
+        let tx = MessageSender::new(tx, None);
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         // Spawn the source task

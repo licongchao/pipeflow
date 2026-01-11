@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use pipeflow::source::{
-    Source,
+    MessageSender, Source,
     sql::{SqlDriver, SqlSource, SqlSourceConfig},
 };
 use serde_json::json;
@@ -48,6 +48,7 @@ async fn test_sql_source_sqlite_rows() {
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
     let (sender, mut receiver) = broadcast::channel(16);
+    let sender = MessageSender::new(sender, None);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -108,6 +109,7 @@ async fn test_sql_source_empty_results() {
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
     let (sender, mut receiver) = broadcast::channel(16);
+    let sender = MessageSender::new(sender, None);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -155,6 +157,7 @@ async fn test_sql_source_invalid_query() {
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
     let (sender, _receiver) = broadcast::channel(16);
+    let sender = MessageSender::new(sender, None);
     let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -210,6 +213,7 @@ async fn test_sql_source_null_and_blob_values() {
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
     let (sender, mut receiver) = broadcast::channel(16);
+    let sender = MessageSender::new(sender, None);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -264,6 +268,7 @@ async fn test_sql_source_polling_interval() {
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
     let (sender, mut receiver) = broadcast::channel(16);
+    let sender = MessageSender::new(sender, None);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let start = std::time::Instant::now();

@@ -9,9 +9,9 @@ use crate::error::{Error, Result};
 /// Root configuration
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
-    /// Global configuration (e.g. default buffer settings)
-    #[serde(default)]
-    pub global: GlobalConfig,
+    /// System configuration (e.g. default buffer settings)
+    #[serde(default, alias = "global")]
+    pub system: SystemConfig,
 
     /// Pipeline definition
     #[serde(default)]
@@ -84,10 +84,11 @@ impl Config {
 
     /// Merge another configuration into this one
     pub fn merge(&mut self, other: Config) {
-        // Merge global config (override)
-        if other.global.output_buffer_size.is_some() {
-            self.global.output_buffer_size = other.global.output_buffer_size;
+        // Merge system config (override)
+        if other.system.output_buffer_size.is_some() {
+            self.system.output_buffer_size = other.system.output_buffer_size;
         }
+        self.system.sinks.merge(&other.system.sinks);
 
         // Merge pipeline config
         self.pipeline.sources.extend(other.pipeline.sources);
@@ -95,128 +96,14 @@ impl Config {
         self.pipeline.sinks.extend(other.pipeline.sinks);
     }
 
-    /// Normalize configuration:
-    /// - Resolve 'outputs' (push) to 'inputs' (pull)
-    /// - Auto-create missing internal sources referenced in inputs
-    /// - Default internal sinks with no target to console/jsonl
+    /// Normalize configuration.
     pub fn normalize(&mut self) -> Result<()> {
-        // 0. Resolve 'outputs' fields to 'inputs'
-        // Collect outputs from sources and transforms into a map: target -> [emitter_ids]
-        let mut extra_inputs: HashMap<String, Vec<String>> = HashMap::new();
-
-        let collect_outputs =
-            |outputs: &[String], emitter_id: &str, map: &mut HashMap<String, Vec<String>>| {
-                for target in outputs {
-                    map.entry(target.clone())
-                        .or_default()
-                        .push(emitter_id.to_string());
-                }
-            };
-
-        for source in &self.pipeline.sources {
-            collect_outputs(&source.outputs, &source.id, &mut extra_inputs);
-        }
-        for transform in &self.pipeline.transforms {
-            collect_outputs(&transform.outputs, &transform.id, &mut extra_inputs);
-        }
-
-        // Apply extra inputs to transforms and sinks, then deduplicate
-        let apply_extra_inputs =
-            |inputs: &mut Vec<String>, id: &str, map: &mut HashMap<String, Vec<String>>| {
-                if let Some(extras) = map.remove(id) {
-                    inputs.extend(extras);
-                }
-                inputs.sort();
-                inputs.dedup();
-            };
-
-        for transform in &mut self.pipeline.transforms {
-            apply_extra_inputs(&mut transform.inputs, &transform.id, &mut extra_inputs);
-        }
-        for sink in &mut self.pipeline.sinks {
-            apply_extra_inputs(&mut sink.inputs, &sink.id, &mut extra_inputs);
-        }
-
-        // If extra_inputs is not empty, it means some outputs target non-existent nodes
-        // (Note: sources can't be targets of outputs in this version)
-        if !extra_inputs.is_empty() {
-            let mut unknown_targets: Vec<_> = extra_inputs.keys().collect();
-            unknown_targets.sort();
-            return Err(Error::config(format!(
-                "Configuration error: 'outputs' references unknown targets: {:?}",
-                unknown_targets
-            )));
-        }
-
-        let mut existing_source_ids: HashSet<String> =
-            self.pipeline.sources.iter().map(|s| s.id.clone()).collect();
-
-        // 1. Identify referenced internal sources that are missing
-        let mut missing_internal_sources = HashSet::new();
-
-        let mut check_input = |input: &str| {
-            if input.starts_with("internal::") && !existing_source_ids.contains(input) {
-                missing_internal_sources.insert(input.to_string());
-            }
-        };
-
-        for transform in &self.pipeline.transforms {
-            for input in &transform.inputs {
-                check_input(input);
-            }
-        }
-        for sink in &self.pipeline.sinks {
-            for input in &sink.inputs {
-                check_input(input);
-            }
-        }
-
-        // 2. Add missing internal sources
-        for id in missing_internal_sources {
-            // Validate it's a known internal ID type
-            use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
-            if !is_valid_internal_id(&id) {
-                return Err(Error::config(format!(
-                    "Auto-creation failed: '{}' is not a valid internal source ID. Valid IDs: {}",
-                    id,
-                    VALID_INTERNAL_IDS.join(", ")
-                )));
-            }
-
-            tracing::info!("Auto-creating implicit internal source: {}", id);
-            self.pipeline.sources.push(SourceConfig {
-                id: id.clone(),
-                source_type: "internal".to_string(),
-                outputs: vec![],
-                output_buffer_size: None,
-                config: serde_yaml::Value::Null,
-            });
-            existing_source_ids.insert(id);
-        }
-
-        // 3. Fix internal sinks with no target -> console json
-        for sink in &mut self.pipeline.sinks {
-            if sink.sink_type == "internal" {
-                let has_target = sink.config.get("target").is_some();
-                if !has_target {
-                    tracing::info!(
-                        "Sink '{}' is type 'internal' but has no target. Defaulting to Console JSON.",
-                        sink.id
-                    );
-                    sink.sink_type = "console".to_string();
-                    sink.config = serde_yaml::from_str("format: json")
-                        .expect("hardcoded 'format: json' is always valid YAML");
-                }
-            }
-        }
-
         Ok(())
     }
 
-    /// Return all input edges in the pipeline (input/emitter -> consumer).
+    /// Return all edges in the pipeline (source -> transform, transform -> sink).
     ///
-    /// This only includes edges implied by `inputs` on transforms and sinks.
-    /// Sources are emitters only and never consumers in the current model.
+    /// Sources only emit, transforms connect sources to sinks.
     pub fn input_edges(&self) -> Vec<(&str, &str)> {
         let mut edges = Vec::new();
 
@@ -224,11 +111,8 @@ impl Config {
             for input in &transform.inputs {
                 edges.push((input.as_str(), transform.id.as_str()));
             }
-        }
-
-        for sink in &self.pipeline.sinks {
-            for input in &sink.inputs {
-                edges.push((input.as_str(), sink.id.as_str()));
+            for output in &transform.outputs {
+                edges.push((transform.id.as_str(), output.as_str()));
             }
         }
 
@@ -239,8 +123,16 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         let mut ids: HashSet<&str> = HashSet::new();
         let mut source_ids: HashSet<&str> = HashSet::new();
-        let mut transform_ids: HashSet<&str> = HashSet::new();
-        let mut internal_source_ids: HashSet<&str> = HashSet::new();
+        let mut sink_ids: HashSet<&str> = HashSet::new();
+
+        let system_source_ids: HashSet<&str> = crate::source::system::VALID_SYSTEM_SOURCE_IDS
+            .iter()
+            .copied()
+            .collect();
+        let system_sink_ids: HashSet<&str> = crate::sink::system::VALID_SYSTEM_SINK_IDS
+            .iter()
+            .copied()
+            .collect();
 
         // Collect all node IDs and check for duplicates
         for source in &self.pipeline.sources {
@@ -248,19 +140,15 @@ impl Config {
                 return Err(Error::config(format!("Duplicate source ID: {}", source.id)));
             }
             source_ids.insert(source.id.as_str());
-            // Internal sources must use built-in IDs
-            if source.source_type == "internal" {
-                use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
-                if !is_valid_internal_id(&source.id) {
-                    return Err(Error::config(format!(
-                        "Internal source must have a built-in id (one of: {}), got '{}'",
-                        VALID_INTERNAL_IDS.join(", "),
-                        source.id
-                    )));
-                }
-                internal_source_ids.insert(source.id.as_str());
+            if system_source_ids.contains(source.id.as_str()) {
+                return Err(Error::config(format!(
+                    "Source '{}' is reserved for system use",
+                    source.id
+                )));
             }
         }
+        // Collect transform IDs for chain validation
+        let mut transform_ids: HashSet<&str> = HashSet::new();
         for transform in &self.pipeline.transforms {
             if !ids.insert(transform.id.as_str()) {
                 return Err(Error::config(format!(
@@ -275,9 +163,9 @@ impl Config {
                     transform.id
                 )));
             }
-            if transform.steps.is_empty() {
+            if transform.outputs.is_empty() {
                 return Err(Error::config(format!(
-                    "Transform '{}' has no steps defined",
+                    "Transform '{}' has no outputs defined",
                     transform.id
                 )));
             }
@@ -286,104 +174,106 @@ impl Config {
             if !ids.insert(sink.id.as_str()) {
                 return Err(Error::config(format!("Duplicate sink ID: {}", sink.id)));
             }
-            if sink.inputs.is_empty() {
+            sink_ids.insert(sink.id.as_str());
+            if system_sink_ids.contains(sink.id.as_str()) {
                 return Err(Error::config(format!(
-                    "Sink '{}' has no inputs defined",
+                    "Sink '{}' is reserved for system use",
                     sink.id
                 )));
             }
-
-            // Internal sinks must target a configured internal source.
-            //
-            // This prevents runtime errors where the internal sink successfully builds but
-            // fails at runtime because there is no corresponding internal source task
-            // (channel receiver) running.
-            if sink.sink_type == "internal" {
-                let target = sink.internal_target()?.ok_or_else(|| {
-                    Error::config(format!("Internal sink '{}' is missing target", sink.id))
-                })?;
-
-                use crate::source::internal::{VALID_INTERNAL_IDS, is_valid_internal_id};
-                if !is_valid_internal_id(&target) {
-                    return Err(Error::config(format!(
-                        "Internal sink '{}' has invalid target '{}'. Valid targets are: {}",
-                        sink.id,
-                        target,
-                        VALID_INTERNAL_IDS.join(", ")
-                    )));
-                }
-
-                if !internal_source_ids.contains(target.as_str()) {
-                    return Err(Error::config(format!(
-                        "Internal sink '{}' targets '{}' but that internal source is not configured. \
-                         Add a source with id '{}' and type 'internal'.",
-                        sink.id, target, target
-                    )));
-                }
-            }
         }
 
-        // Only sources and transforms can emit messages in the current engine wiring.
-        // Downstream nodes must only reference emitter nodes as inputs.
-        let mut emitter_ids: HashSet<&str> =
-            HashSet::with_capacity(source_ids.len() + transform_ids.len());
-        emitter_ids.extend(source_ids.iter().copied());
-        emitter_ids.extend(transform_ids.iter().copied());
+        // Track used nodes to detect orphans
+        let mut used_source_ids: HashSet<&str> = HashSet::new();
+        let mut used_sink_ids: HashSet<&str> = HashSet::new();
+        let mut used_transform_ids: HashSet<&str> = HashSet::new();
 
-        // Track used emitters to detect orphans
-        let mut used_emitter_ids: HashSet<&str> = HashSet::new();
-
-        // Validate input references exist and are emitters
+        // Validate input references (sources or other transforms)
         for transform in &self.pipeline.transforms {
             for input_str in &transform.inputs {
                 let input = input_str.as_str();
-                if !ids.contains(input) {
+                // Input must be a source, system source, or another transform
+                let is_source = source_ids.contains(input) || system_source_ids.contains(input);
+                let is_transform = transform_ids.contains(input);
+
+                if !is_source && !is_transform {
                     return Err(Error::config(format!(
-                        "Transform '{}' references unknown input '{}'",
+                        "Transform '{}' references unknown input '{}' (must be source or transform)",
                         transform.id, input
                     )));
                 }
-                if !emitter_ids.contains(input) {
+
+                // Prevent self-reference
+                if input == transform.id {
                     return Err(Error::config(format!(
-                        "Transform '{}' references non-emitting input '{}' (must be a source or transform)",
-                        transform.id, input
+                        "Transform '{}' cannot reference itself as input",
+                        transform.id
                     )));
                 }
-                used_emitter_ids.insert(input);
+
+                if source_ids.contains(input) {
+                    used_source_ids.insert(input);
+                }
+                if is_transform {
+                    used_transform_ids.insert(input);
+                }
             }
-        }
-        for sink in &self.pipeline.sinks {
-            for input_str in &sink.inputs {
-                let input = input_str.as_str();
-                if !ids.contains(input) {
+            for output_str in &transform.outputs {
+                let output = output_str.as_str();
+                // Output must be a sink, system sink, or another transform
+                let is_sink = sink_ids.contains(output) || system_sink_ids.contains(output);
+                let is_transform = transform_ids.contains(output);
+
+                if !is_sink && !is_transform {
                     return Err(Error::config(format!(
-                        "Sink '{}' references unknown input '{}'",
-                        sink.id, input
+                        "Transform '{}' references unknown output '{}' (must be sink or transform)",
+                        transform.id, output
                     )));
                 }
-                if !emitter_ids.contains(input) {
+
+                // Prevent self-reference
+                if output == transform.id {
                     return Err(Error::config(format!(
-                        "Sink '{}' references non-emitting input '{}' (must be a source or transform)",
-                        sink.id, input
+                        "Transform '{}' cannot reference itself as output",
+                        transform.id
                     )));
                 }
-                used_emitter_ids.insert(input);
+
+                if sink_ids.contains(output) {
+                    used_sink_ids.insert(output);
+                }
+                if is_sink {
+                    used_transform_ids.insert(transform.id.as_str());
+                }
+                if is_transform {
+                    used_transform_ids.insert(output);
+                }
             }
         }
 
         // Check for unused sources
         for source in &self.pipeline.sources {
-            if !used_emitter_ids.contains(source.id.as_str()) {
+            if !used_source_ids.contains(source.id.as_str()) {
                 return Err(Error::config(format!(
-                    "Source '{}' is not used by any transform or sink",
+                    "Source '{}' is not used by any transform",
                     source.id
+                )));
+            }
+        }
+
+        // Check for unused sinks
+        for sink in &self.pipeline.sinks {
+            if !used_sink_ids.contains(sink.id.as_str()) {
+                return Err(Error::config(format!(
+                    "Sink '{}' is not used by any transform",
+                    sink.id
                 )));
             }
         }
 
         // Check for unused transforms
         for transform in &self.pipeline.transforms {
-            if !used_emitter_ids.contains(transform.id.as_str()) {
+            if !used_transform_ids.contains(transform.id.as_str()) {
                 return Err(Error::config(format!(
                     "Transform '{}' is not used by any transform or sink",
                     transform.id
@@ -413,7 +303,7 @@ impl Config {
             graph.entry(sink.id.as_str()).or_default();
         }
 
-        // Add edges from inputs to their consumers.
+        // Add edges from inputs and outputs to their consumers.
         for (from, to) in self.input_edges() {
             graph.entry(from).or_default().push(to);
         }
@@ -467,9 +357,9 @@ impl Config {
 /// Default buffer size for broadcast outputs (fan-out channels).
 const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 1024;
 
-/// Global configuration
+/// System configuration
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GlobalConfig {
+pub struct SystemConfig {
     /// Default broadcast output buffer size for sources/transforms (default: 1024)
     ///
     /// The default value is `None` so directory-based config merging can distinguish between:
@@ -479,9 +369,13 @@ pub struct GlobalConfig {
     /// The effective default is still applied by `output_buffer_size()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_buffer_size: Option<usize>,
+
+    /// System sink configuration
+    #[serde(default)]
+    pub sinks: crate::sink::system::SystemSinksConfig,
 }
 
-impl GlobalConfig {
+impl SystemConfig {
     /// Get output buffer size with fallback to default
     pub fn output_buffer_size(&self) -> usize {
         self.output_buffer_size
@@ -497,10 +391,7 @@ pub struct SourceConfig {
     /// Source type
     #[serde(rename = "type")]
     pub source_type: String,
-    /// Downstream node IDs (alternative to defining inputs on consumers)
-    #[serde(default)]
-    pub outputs: Vec<String>,
-    /// Broadcast output buffer size (overrides global setting)
+    /// Broadcast output buffer size (overrides system setting)
     #[serde(default)]
     pub output_buffer_size: Option<usize>,
     /// Source-specific configuration
@@ -516,13 +407,13 @@ pub struct TransformConfig {
     /// Input node IDs
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Downstream node IDs (alternative to defining inputs on consumers)
+    /// Downstream sink IDs
     #[serde(default)]
     pub outputs: Vec<String>,
     /// Processing steps (executed sequentially)
     #[serde(default)]
     pub steps: Vec<StepConfig>,
-    /// Broadcast output buffer size (overrides global setting)
+    /// Broadcast output buffer size (overrides system setting)
     #[serde(default)]
     pub output_buffer_size: Option<usize>,
 }
@@ -546,35 +437,9 @@ pub struct SinkConfig {
     /// Sink type
     #[serde(rename = "type")]
     pub sink_type: String,
-    /// Input node IDs
-    #[serde(default)]
-    pub inputs: Vec<String>,
     /// Sink-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
-}
-
-impl SinkConfig {
-    /// Parse the target internal source ID for an internal sink.
-    ///
-    /// Returns:
-    /// - `Ok(None)` if this sink is not of type `internal`
-    /// - `Ok(Some(target))` if this is an internal sink with a valid `target` field
-    pub fn internal_target(&self) -> Result<Option<String>> {
-        if self.sink_type != "internal" {
-            return Ok(None);
-        }
-
-        let cfg: crate::sink::internal::InternalSinkConfig =
-            serde_yaml::from_value(self.config.clone()).map_err(|e| {
-                Error::config(format!(
-                    "Internal sink '{}' has invalid config: {}",
-                    self.id, e
-                ))
-            })?;
-
-        Ok(Some(cfg.target))
-    }
 }
 
 #[cfg(test)]

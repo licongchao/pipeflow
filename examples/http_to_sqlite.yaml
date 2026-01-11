@@ -42,8 +42,9 @@ pipeline:
         interval: "10s"
 
   transforms:
-    - id: extract_fields
+    - id: process_events
       inputs: [api_poller]
+      outputs: [sqlite_out, console_out]
       steps:
         - type: remap
           config:
@@ -53,10 +54,6 @@ pipeline:
                 to: "$.title"
               - from: "$.slideshow.author"
                 to: "$.author"
-
-    - id: add_id
-      inputs: [extract_fields]
-      steps:
         - type: hash
           config:
             mappings:
@@ -68,7 +65,6 @@ pipeline:
   sinks:
     - id: sqlite_out
       type: sql
-      inputs: [add_id]
       config:
         driver: sqlite
         connection: "data/pipeflow_events.db"
@@ -99,6 +95,5 @@ pipeline:
     # Also output to console for debugging
     - id: console_out
       type: console
-      inputs: [add_id]
       config:
         format: json

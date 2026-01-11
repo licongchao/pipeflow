@@ -13,6 +13,7 @@ pipeline:
     # -------------------------------------------------------------------------
     - id: remap_fng
       inputs: [fng_api]
+      outputs: [console_output_fng, fng_file_output]
       steps:
         - type: remap
           config:
@@ -30,24 +31,22 @@ pipeline:
   sinks:
      # Reuse console output by creating a separate sink pointing to same type/config or just separate console sink
      # To avoid ID conflict with crypto console sink, we must use a different ID.
-     # Or we can reuse the console sink if it was defined in global? No, sinks are not reusable like functions.
+     # Or we can reuse the console sink if it was defined in system? No, sinks are not reusable like functions.
      # We must define a new sink or use the multi-input feature if we defined it in one place.
      # However, in this pattern (business logic separation), it's better to have independent sinks or share them via a "shared" file.
-     # Since `console_output` was used by both in the original, let's give this one a unique ID or move console_output to global?
+     # Since `console_output` was used by both in the original, let's give this one a unique ID or move console_output to system?
      # Transforms can't input to sinks defined elsewhere unless they are merged.
      # `console_output` in crypto takes [remap_crypto_currency].
      # We can define `console_output_fng` here.
 
     - id: console_output_fng
       type: console
-      inputs: [remap_fng]
       config:
         format: text
 
     # Fear and Greed Index data -> TSV file
     - id: fng_file_output
       type: file
-      inputs: [remap_fng]
       config:
         path: "./data/fng.tsv"
         format: tsv

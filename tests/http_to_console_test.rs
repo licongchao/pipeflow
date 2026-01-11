@@ -55,10 +55,13 @@ pipeline:
       config:
         url: "{}/api/health"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [health_monitor]
+      outputs: [console_out]
   sinks:
     - id: console_out
       type: console
-      inputs: [health_monitor]
 "#,
         mock_server.uri()
     );
@@ -121,10 +124,13 @@ pipeline:
       config:
         url: "{}/api/data"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [resilient_source]
+      outputs: [console_out]
   sinks:
     - id: console_out
       type: console
-      inputs: [resilient_source]
 "#,
         mock_server.uri()
     );
@@ -178,10 +184,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [poller]
+      outputs: [console_out]
   sinks:
     - id: console_out
       type: console
-      inputs: [poller]
 "#,
         mock_server.uri()
     );

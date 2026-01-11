@@ -133,12 +133,16 @@ impl ValueSource {
     /// Compile a template string into parts
     fn compile_template(template: &str) -> Result<Vec<TemplatePart>> {
         static TEMPLATE_RE: OnceLock<Regex> = OnceLock::new();
-        let re = TEMPLATE_RE.get_or_init(|| Regex::new(r"\{\{\s*(.*?)\s*\}\}").unwrap());
+        let re = TEMPLATE_RE
+            .get_or_init(|| Regex::new(r"\{\{\s*(.*?)\s*\}\}").expect("template regex is valid"));
 
         let mut parts = Vec::new();
         let mut last_end = 0;
 
         for cap in re.captures_iter(template) {
+            // SAFETY: Regex guarantees capture groups exist:
+            // - Group 0 is always the full match
+            // - Group 1 is the inner content from (.*?)
             let full_match = cap.get(0).unwrap();
             let inner = cap.get(1).unwrap().as_str().trim();
 
@@ -181,20 +185,11 @@ impl ValueSource {
                     match part {
                         TemplatePart::Literal(s) => result.push_str(s),
                         TemplatePart::Variable(var) => {
-                            let val = var.evaluate(msg);
-                            if let Some(s) = val.as_str() {
-                                result.push_str(s);
-                            } else {
-                                result.push_str(&val.to_string());
-                            }
+                            append_value_as_string(&mut result, &var.evaluate(msg));
                         }
                         TemplatePart::Path(path) => {
                             if let Some(val) = path.extract(&msg.payload) {
-                                if let Some(s) = val.as_str() {
-                                    result.push_str(s);
-                                } else {
-                                    result.push_str(&val.to_string());
-                                }
+                                append_value_as_string(&mut result, val);
                             } else {
                                 all_found = false;
                             }
@@ -212,6 +207,15 @@ impl ValueSource {
     }
 }
 
+/// Append a JSON value to a string buffer, using the raw string for String values.
+fn append_value_as_string(buf: &mut String, val: &Value) {
+    if let Some(s) = val.as_str() {
+        buf.push_str(s);
+    } else {
+        buf.push_str(&val.to_string());
+    }
+}
+
 // ============================================================================
 // Shared Field Mapping Types
 // ============================================================================
@@ -219,7 +223,7 @@ impl ValueSource {
 /// Field mapping definition for transforms and sinks
 ///
 /// Specifies how to extract or generate a value and where to place it.
-/// Used by remap transforms and internal sinks.
+/// Used by remap transforms.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldMapping {
     /// Source field path (JSONPath-like, e.g., `$.data.user_id`)

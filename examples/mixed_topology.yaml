@@ -34,16 +34,22 @@ pipeline:
         url: "https://httpbin.org/json?id=audit"
         interval: "10s"
 
+  transforms:
+    - id: to_console
+      inputs: [metrics_cpu, metrics_mem] # Pipeline A
+      outputs: [console_metrics]
+    - id: to_file
+      inputs: [metrics_mem, audit_login] # Pipeline B
+      outputs: [file_audit]
+
   sinks:
     - id: console_metrics
       type: console
-      inputs: [metrics_cpu, metrics_mem] # Pipeline A
       config:
         format: json
 
     - id: file_audit
       type: file
-      inputs: [metrics_mem, audit_login] # Pipeline B
       config:
         path: "./data/output_audit.jsonl"
         append: true

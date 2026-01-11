@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::error::{Error, Result};
 use crate::message::{Message, SharedMessage};
-use crate::source::Source;
+use crate::source::{MessageSender, Source};
 use crate::sql_common::SqlPool;
 
 // Re-export SqlDriver for public API
@@ -93,11 +93,7 @@ impl SqlSource {
         SqlPool::connect(self.config.driver, &self.config.connection).await
     }
 
-    async fn poll_and_send(
-        &self,
-        pool: &SqlPool,
-        sender: &broadcast::Sender<SharedMessage>,
-    ) -> bool {
+    async fn poll_and_send(&self, pool: &SqlPool, sender: &MessageSender) -> bool {
         let result = match pool {
             SqlPool::Sqlite(pool) => self.fetch_rows_sqlite(pool, sender).await,
             SqlPool::Postgres(pool) => self.fetch_rows_postgres(pool, sender).await,
@@ -116,7 +112,7 @@ impl SqlSource {
     async fn fetch_rows_sqlite(
         &self,
         pool: &SqlitePool,
-        sender: &broadcast::Sender<SharedMessage>,
+        sender: &MessageSender,
     ) -> Result<PollStatus> {
         tracing::debug!(
             source_id = %self.id,
@@ -149,7 +145,7 @@ impl SqlSource {
     async fn fetch_rows_postgres(
         &self,
         pool: &PgPool,
-        sender: &broadcast::Sender<SharedMessage>,
+        sender: &MessageSender,
     ) -> Result<PollStatus> {
         tracing::debug!(
             source_id = %self.id,
@@ -179,7 +175,7 @@ impl SqlSource {
         Ok(PollStatus::Continue)
     }
 
-    fn send_payload(&self, sender: &broadcast::Sender<SharedMessage>, payload: Value) -> bool {
+    fn send_payload(&self, sender: &MessageSender, payload: Value) -> bool {
         let message: SharedMessage = std::sync::Arc::new(Message::new(&self.id, payload));
         if sender.send(message).is_err() {
             debug!(source_id = %self.id, "No active subscribers, stopping source");
@@ -197,7 +193,7 @@ impl Source for SqlSource {
 
     async fn run(
         &self,
-        sender: broadcast::Sender<SharedMessage>,
+        sender: MessageSender,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
         tracing::info!(

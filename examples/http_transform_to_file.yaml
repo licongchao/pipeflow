@@ -31,6 +31,7 @@ pipeline:
   transforms:
     - id: process_posts
       inputs: [api_poller]
+      outputs: [file_out]
       steps:
         # ---------------------------------------------------------------------
         # Step 1: Filter - Only pass posts from userId == 1
@@ -73,7 +74,6 @@ pipeline:
   sinks:
     - id: file_out
       type: file
-      inputs: [process_posts]
       config:
         path: "./data/transformed_posts.jsonl"
         append: false

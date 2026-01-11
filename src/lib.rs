@@ -24,10 +24,14 @@
 //!         url: "https://httpbin.org/json"
 //!         interval: "10s" # supports "30s", "5m", "1h 30m", etc.
 //!
+//!   transforms:
+//!     - id: pass_through
+//!       inputs: [api_poller]
+//!       outputs: [console_out]
+//!
 //!   sinks:
 //!     - id: console_out
 //!       type: console
-//!       inputs: [api_poller]
 //!       config:
 //!         format: pretty
 //! ```
@@ -53,15 +57,16 @@ pub(crate) mod sql_common;
 pub mod transform;
 
 // Re-exports
+pub use engine::{MetricsSnapshot, PipelineMetrics};
 pub use error::{Error, Result};
-pub use message::{DeadLetter, Message, MessageMeta, SharedMessage};
+pub use message::{Message, MessageMeta, NodeType, SharedMessage};
 
 /// Prelude module for convenient imports
 pub mod prelude {
     pub use crate::config::Config;
-    pub use crate::engine::Engine;
+    pub use crate::engine::{Engine, MetricsSnapshot, PipelineMetrics};
     pub use crate::error::{Error, Result};
-    pub use crate::message::{DeadLetter, Message, MessageMeta, SharedMessage};
+    pub use crate::message::{Message, MessageMeta, NodeType, SharedMessage};
     pub use crate::sink::Sink;
     pub use crate::source::Source;
     pub use crate::transform::Transform;

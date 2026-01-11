@@ -230,24 +230,6 @@ fn cmd_graph(path: PathBuf) -> Result<()> {
         add_edge(from, to);
     }
 
-    // internal sink routing: internal sink => internal source (target)
-    let mut internal_targets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new(); // target_source_id -> sink_ids
-    let mut internal_routes: BTreeMap<String, String> = BTreeMap::new(); // sink_id -> target_source_id
-    for sink in &config.pipeline.sinks {
-        if sink.sink_type != "internal" {
-            continue;
-        }
-
-        let target = sink.internal_target()?.ok_or_else(|| {
-            Error::config(format!("Internal sink '{}' is missing target", sink.id))
-        })?;
-        internal_targets
-            .entry(target.clone())
-            .or_default()
-            .insert(sink.id.clone());
-        internal_routes.insert(sink.id.clone(), target);
-    }
-
     let fmt_node = |id: &str, meta: &BTreeMap<String, NodeMeta>| -> String {
         let Some(m) = meta.get(id) else {
             return id.to_string();
@@ -263,18 +245,12 @@ fn cmd_graph(path: PathBuf) -> Result<()> {
     };
 
     println!("Pipeline Graph (normalized)");
-    println!("Legend: '->' inputs edge, '=>' internal sink target, '<=' internal source feed");
+    println!("Legend: '->' pipeline edge");
 
     println!();
     println!("Sources ({})", config.pipeline.sources.len());
     for source in &config.pipeline.sources {
         println!("  - {}", fmt_node(&source.id, &meta));
-
-        if let Some(sinks) = internal_targets.get(&source.id) {
-            for sink_id in sinks {
-                println!("      <= {} [sink:internal]", sink_id);
-            }
-        }
 
         if let Some(targets) = outgoing.get(&source.id) {
             for target in targets {
@@ -310,10 +286,6 @@ fn cmd_graph(path: PathBuf) -> Result<()> {
             for input in inputs {
                 println!("      <- {}", input);
             }
-        }
-
-        if let Some(target) = internal_routes.get(&sink.id) {
-            println!("      => {}", target);
         }
     }
 

@@ -12,11 +12,11 @@
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# Global Configuration (Optional)
+# System Configuration (Optional)
 # -----------------------------------------------------------------------------
 # Applies default settings to all pipeline components.
 # Individual sources can override output_buffer_size.
-global:
+system:
   # output_buffer_size: Broadcast channel capacity for sources/transforms (default: 1024)
   # Higher values reduce the chance of slow consumers lagging/dropping messages, but increase memory usage.
   output_buffer_size: 1024
@@ -75,35 +75,22 @@ pipeline:
         #   X-Request-ID: "pipeflow-poll"
 
   # ---------------------------------------------------------------------------
-  # Transforms (Optional, not used in this example)
+  # Transforms
   # ---------------------------------------------------------------------------
-  # Transforms process messages between sources and sinks.
-  # transforms:
-  #   - id: process_json
-  #     inputs: [api_poller]
-  #     steps:
-  #       - type: filter
-  #         config:
-  #           field: "$.slideshow.title"
-  #           operator: contains
-  #           value: "Sample"
-  #       - type: remap
-  #         config:
-  #           mappings:
-  #             - from: "$.slideshow.title"
-  #               to: "$.title"
+  # Transforms connect sources to sinks. A transform can have zero steps
+  # to act as a simple pass-through.
+  transforms:
+    - id: pass_through
+      inputs: [api_poller]
+      outputs: [console_out]
 
   # ---------------------------------------------------------------------------
   # Sinks
   # ---------------------------------------------------------------------------
-  # Each sink consumes messages from sources or transforms.
+  # Each sink receives messages from transforms.
   sinks:
     - id: console_out
       type: console
-
-      # Specify which upstream nodes feed into this sink
-      # Can be source IDs or transform IDs
-      inputs: [api_poller]
 
       config:
         # =====================================================================

@@ -14,13 +14,13 @@ mod common;
 async fn test_sql_sink_sqlite_memory() {
     let yaml = r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
+  transforms:
+    - id: pass_through
+      inputs: [source::system::event]
+      outputs: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
-      inputs: [internal::event]
       config:
         driver: sqlite
         connection: ":memory:"
@@ -47,13 +47,13 @@ pipeline:
 async fn test_sql_sink_config_validation_no_columns() {
     let yaml = r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
+  transforms:
+    - id: pass_through
+      inputs: [source::system::event]
+      outputs: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
-      inputs: [internal::event]
       config:
         driver: sqlite
         connection: "test.db"
@@ -80,13 +80,13 @@ pipeline:
 async fn test_sql_sink_config_validation_invalid_column() {
     let yaml = r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
+  transforms:
+    - id: pass_through
+      inputs: [source::system::event]
+      outputs: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
-      inputs: [internal::event]
       config:
         driver: sqlite
         connection: "test.db"
@@ -141,13 +141,13 @@ async fn test_sql_sink_sqlite_file() {
     let yaml = format!(
         r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
+  transforms:
+    - id: pass_through
+      inputs: [source::system::event]
+      outputs: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
-      inputs: [internal::event]
       config:
         driver: sqlite
         connection: "{}"
@@ -199,13 +199,10 @@ async fn test_sql_sink_upsert_insert_only_with_hash_transform() {
     let yaml = format!(
         r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
-
   transforms:
     - id: add_id
-      inputs: [internal::event]
+      inputs: [source::system::event]
+      outputs: [sql_sink]
       steps:
         - type: hash
           config:
@@ -217,7 +214,6 @@ pipeline:
   sinks:
     - id: sql_sink
       type: sql
-      inputs: [add_id]
       config:
         driver: sqlite
         connection: "{}"
@@ -244,8 +240,8 @@ pipeline:
         engine.build().await.expect("Engine build should succeed");
 
         let channels = engine
-            .internal_channels()
-            .expect("Internal channels should exist")
+            .system_channels()
+            .expect("System channels should exist")
             .clone();
 
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

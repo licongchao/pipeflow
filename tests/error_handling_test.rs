@@ -39,10 +39,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [sink]
   sinks:
     - id: sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
 "#,
@@ -102,10 +105,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [console]
   sinks:
     - id: console
       type: console
-      inputs: [source]
 "#,
         mock_server.uri()
     );

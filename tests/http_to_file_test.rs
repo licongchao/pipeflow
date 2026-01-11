@@ -44,10 +44,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [file_sink]
   sinks:
     - id: file_sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
         append: true
@@ -107,10 +110,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [poller]
+      outputs: [file_out]
   sinks:
     - id: file_out
       type: file
-      inputs: [poller]
       config:
         path: "{}"
 "#,
@@ -170,10 +176,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [file_out]
   sinks:
     - id: file_out
       type: file
-      inputs: [source]
       config:
         path: "{}"
         append: false
@@ -241,10 +250,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [file_sink]
   sinks:
     - id: file_sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
         format: tsv
@@ -302,10 +314,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [file_sink]
   sinks:
     - id: file_sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
         format: csv
@@ -363,10 +378,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [file_sink]
   sinks:
     - id: file_sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
         format: csv
@@ -437,10 +455,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source]
+      outputs: [file_sink]
   sinks:
     - id: file_sink
       type: file
-      inputs: [source]
       config:
         path: "{}"
         format: tsv

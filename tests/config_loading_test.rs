@@ -4,7 +4,7 @@
 //!
 //! These tests cover:
 //! - Loading from a directory (YAML merge order + normalization + validation)
-//! - Using `outputs` to define topology (`outputs` -> downstream `inputs` resolution)
+//! - End-to-end pipeline execution after loading configs
 
 mod common;
 
@@ -31,25 +31,22 @@ async fn test_config_from_directory_merge_and_run() {
 
     let output_path = temp_dir.path().join("out.jsonl");
 
-    // 00_global.yaml
+    // 00_system.yaml
     fs::write(
-        cfg_dir.join("00_global.yaml"),
+        cfg_dir.join("00_system.yaml"),
         r#"
-global:
+system:
   output_buffer_size: 128
 "#,
     )
-    .expect("Write global config");
+    .expect("Write system config");
 
     // 01_sources.yaml
     fs::write(
         cfg_dir.join("01_sources.yaml"),
         r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
-      outputs: [t1]
+  transforms: []
 "#,
     )
     .expect("Write sources config");
@@ -62,6 +59,7 @@ pipeline:
 pipeline:
   transforms:
     - id: t1
+      inputs: [source::system::event]
       outputs: [sink1]
       steps:
         - type: remap
@@ -83,23 +81,17 @@ pipeline:
 
     // Directory load runs normalize + validate internally.
     let config = Config::from_file(&cfg_dir).expect("Config should load from directory");
-    assert_eq!(config.global.output_buffer_size(), 128);
+    assert_eq!(config.system.output_buffer_size(), 128);
 
-    // Verify outputs -> inputs normalization happened.
     assert_eq!(config.pipeline.transforms.len(), 1);
-    assert_eq!(
-        config.pipeline.transforms[0].inputs,
-        vec!["internal::event"]
-    );
     assert_eq!(config.pipeline.sinks.len(), 1);
-    assert_eq!(config.pipeline.sinks[0].inputs, vec!["t1"]);
 
     let mut engine = Engine::from_config(config).expect("Engine creation");
     engine.build().await.expect("Engine build");
 
     let channels = engine
-        .internal_channels()
-        .expect("Internal channels should exist")
+        .system_channels()
+        .expect("System channels should exist")
         .clone();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
@@ -130,24 +122,20 @@ pipeline:
 
 #[tokio::test]
 #[cfg(feature = "file")]
-async fn test_outputs_topology_is_normalized_end_to_end() {
+async fn test_pipeline_config_loads_and_runs_end_to_end() {
     let temp_dir = create_temp_dir();
     let output_path = temp_dir.path().join("out.jsonl");
     let config_path = temp_dir.path().join("pipeline.yaml");
 
-    // Define a pipeline using only `outputs` (no `inputs` in transforms/sinks).
+    // Define a pipeline with explicit transform inputs and outputs.
     fs::write(
         &config_path,
         format!(
             r#"
 pipeline:
-  sources:
-    - id: internal::event
-      type: internal
-      outputs: [t1]
-
   transforms:
     - id: t1
+      inputs: [source::system::event]
       outputs: [out]
       steps:
         - type: remap
@@ -169,21 +157,15 @@ pipeline:
 
     let config = Config::from_file(&config_path).expect("Config should load from file");
 
-    // Verify normalization happened.
     assert_eq!(config.pipeline.transforms.len(), 1);
-    assert_eq!(
-        config.pipeline.transforms[0].inputs,
-        vec!["internal::event"]
-    );
     assert_eq!(config.pipeline.sinks.len(), 1);
-    assert_eq!(config.pipeline.sinks[0].inputs, vec!["t1"]);
 
     let mut engine = Engine::from_config(config).expect("Engine creation");
     engine.build().await.expect("Engine build");
 
     let channels = engine
-        .internal_channels()
-        .expect("Internal channels should exist")
+        .system_channels()
+        .expect("System channels should exist")
         .clone();
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();

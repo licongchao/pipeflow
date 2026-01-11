@@ -50,10 +50,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [fast_poller]
+      outputs: [blackhole]
   sinks:
     - id: blackhole
       type: blackhole
-      inputs: [fast_poller]
 "#,
         mock_server.uri()
     );
@@ -122,10 +125,13 @@ pipeline:
       config:
         url: "{}"
         interval: "100ms"
+  transforms:
+    - id: pass_through
+      inputs: [source_a, source_b]
+      outputs: [discard_all]
   sinks:
     - id: discard_all
       type: blackhole
-      inputs: [source_a, source_b]
 "#,
         mock_server_a.uri(),
         mock_server_b.uri()
@@ -185,10 +191,13 @@ pipeline:
       config:
         url: "{}"
         interval: "50ms"
+  transforms:
+    - id: pass_through
+      inputs: [continuous_source]
+      outputs: [blackhole]
   sinks:
     - id: blackhole
       type: blackhole
-      inputs: [continuous_source]
 "#,
         mock_server.uri()
     );

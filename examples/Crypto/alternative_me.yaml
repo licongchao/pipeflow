@@ -16,9 +16,13 @@
 # Pipeline Flow:
 #
 #   bitcoin_api ─┬─> remap_crypto_currency ─┬─> console_output
-#   ethereum_api ┘                          ├─> crypto_currency_file_output
-#                                           └─> filter_significant_change ─> internal::event -> event_file_output
-#                                                                         ─> internal::alert -> alert_file_output
+#   ethereum_api ┘                          └─> crypto_currency_file_output
+#
+#   bitcoin_api ─┬─> to_event ─> event_file_output
+#   ethereum_api ┘
+#
+#   bitcoin_api ─┬─> to_alert ─> notify_file_output
+#   ethereum_api ┘
 #
 #   fng_api ─> remap_fng ─┬─> console_output
 #                         └─> fng_file_output
@@ -27,7 +31,7 @@
 #   pipeflow run examples/Crypto/alternative_me.yaml
 #
 # =============================================================================
-global:
+system:
   output_buffer_size: 128
 pipeline:
   # ---------------------------------------------------------------------------
@@ -55,14 +59,6 @@ pipeline:
         url: "https://api.alternative.me/fng/"
         interval: "60s"
 
-    # Internal: Event channel
-    - id: internal::event
-      type: internal
-
-    # Internal: Alert channel
-    - id: internal::alert
-      type: internal
-
   # ---------------------------------------------------------------------------
   # Transforms - Remap and Filter
   # ---------------------------------------------------------------------------
@@ -74,6 +70,7 @@ pipeline:
     # Output: { "name": "Bitcoin", "symbol": "BTC", "price": 91322, ... }
     - id: remap_crypto_currency
       inputs: [bitcoin_api, ethereum_api]
+      outputs: [console_output, crypto_currency_file_output]
       steps:
         - type: remap
           config:
@@ -107,6 +104,7 @@ pipeline:
     # Output: { "value": "25", "value_classification": "Extreme Fear", ... }
     - id: remap_fng
       inputs: [fng_api]
+      outputs: [console_output, fng_file_output]
       steps:
         - type: remap
           config:
@@ -122,15 +120,38 @@ pipeline:
             keep_unmapped: false
 
     # -------------------------------------------------------------------------
-    # Filter: Significant price changes
+    # Schema Map: crypto data -> Event schema
     # -------------------------------------------------------------------------
-    # Criteria (any match):
-    #   - 7d change: > 2% or < -2%
-    #   - 24h change: > 3% or < -3%
-    #   - 1h change: > 4% or < -4%
-    - id: filter_significant_change
-      inputs: [remap_crypto_currency]
+    # Input:  { "name": "Bitcoin", "price": 91322, "last_updated": 170... }
+    # Output: { "name": "Bitcoin", "payload": { "price": ... }, "timestamp": ... }
+    - id: to_event
+      inputs: [bitcoin_api, ethereum_api]
+      outputs: [event_file_output]
       steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].rank"
+                to: "$.rank"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+              - from: "alternative.me"
+                to: "$.source"
+            keep_unmapped: false
         - type: filter
           config:
             mode: or
@@ -144,22 +165,13 @@ pipeline:
               - field: "$.percent_change_1h"
                 operator: abs_gt
                 value: 4
-
-    # -------------------------------------------------------------------------
-    # Schema Map: crypto data -> Event schema
-    # -------------------------------------------------------------------------
-    # Input:  { "name": "Bitcoin", "price": 91322, "last_updated": 170... }
-    # Output: { "name": "Bitcoin", "payload": { "price": ... }, "timestamp": ... }
-    - id: to_event
-      inputs: [filter_significant_change]
-      steps:
         - type: remap
           config:
             mappings:
               - from: "$.name"
                 to: "$.name"
               # NOTE: alternative.me `last_updated` is a Unix timestamp in seconds.
-              # The internal Event schema expects milliseconds. If you need strict
+              # The Event schema expects milliseconds. If you need strict
               # millisecond timestamps, you must adjust upstream or add a future
               # transform that can apply numeric expressions.
               - from: "$.last_updated"
@@ -176,20 +188,58 @@ pipeline:
             keep_unmapped: false
 
     # -------------------------------------------------------------------------
-    # Schema Map: crypto data -> Alert schema
+    # Schema Map: crypto data -> Notify schema
     # -------------------------------------------------------------------------
     # Input:  { "name": "Bitcoin", "price": 91322, ... }
     # Output: { "name": "Bitcoin", "severity": "warning", "message": "...", "timestamp": ... }
     - id: to_alert
-      inputs: [filter_significant_change]
+      inputs: [bitcoin_api, ethereum_api]
+      outputs: [notify_file_output]
       steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].rank"
+                to: "$.rank"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+              - from: "alternative.me"
+                to: "$.source"
+            keep_unmapped: false
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.percent_change_7d"
+                operator: abs_gt
+                value: 2
+              - field: "$.percent_change_24h"
+                operator: abs_gt
+                value: 3
+              - field: "$.percent_change_1h"
+                operator: abs_gt
+                value: 4
         - type: remap
           config:
             mappings:
               - from: "$.name"
                 to: "$.name"
               # NOTE: alternative.me `last_updated` is a Unix timestamp in seconds.
-              # The internal Alert schema expects milliseconds. If you need strict
+              # The Notify schema expects milliseconds. If you need strict
               # millisecond timestamps, you must adjust upstream or add a future
               # transform that can apply numeric expressions.
               - from: "$.last_updated"
@@ -209,14 +259,12 @@ pipeline:
     # All remapped data -> Console (for monitoring)
     - id: console_output
       type: console
-      inputs: [remap_crypto_currency, remap_fng]
       config:
         format: text
 
     # Crypto currency data -> TSV file (append mode for time series)
     - id: crypto_currency_file_output
       type: file
-      inputs: [remap_crypto_currency]
       config:
         path: "./data/crypto_prices.tsv"
         format: tsv
@@ -226,7 +274,6 @@ pipeline:
     # Fear and Greed Index data -> TSV file
     - id: fng_file_output
       type: file
-      inputs: [remap_fng]
       config:
         path: "./data/fng.tsv"
         format: tsv
@@ -236,57 +283,15 @@ pipeline:
     # Event data -> JSONL file
     - id: event_file_output
       type: file
-      inputs: [internal::event]
       config:
         path: "./data/events.jsonl"
         format: jsonl
         append: true
 
-    # Alert data -> JSONL file
-    - id: alert_file_output
+    # Notify data -> JSONL file
+    - id: notify_file_output
       type: file
-      inputs: [internal::alert]
       config:
-        path: "./data/alerts.jsonl"
+        path: "./data/notifies.jsonl"
         format: jsonl
         append: true
-
-    # -------------------------------------------------------------------------
-    # Internal Sinks - Route to internal channels
-    # -------------------------------------------------------------------------
-    - id: send_to_event
-      type: internal
-      inputs: [to_event]
-      config:
-        target: "internal::event"
-
-    - id: send_to_alert
-      type: internal
-      inputs: [to_alert]
-      config:
-        target: "internal::alert"
-# =============================================================================
-# INTERNAL CHANNEL ROUTING
-# =============================================================================
-#
-# To route data to internal::event or internal::alert channels, the message
-# payload must match the target schema exactly:
-#
-# Event schema:
-#   {
-#     "name": "string",           // required
-#     "payload": {},              // required (any JSON)
-#     "labels": {},               // optional (default: {})
-#     "timestamp": 1234567890     // required (milliseconds)
-#   }
-#
-# Alert schema:
-#   {
-#     "name": "string",           // required
-#     "severity": "warning",      // required: "info", "warning", "error", "critical"
-#     "message": "string",        // required
-#     "labels": {},               // optional (default: {})
-#     "timestamp": 1234567890     // required (milliseconds)
-#   }
-#
-# =============================================================================

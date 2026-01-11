@@ -9,10 +9,15 @@
 //! # Example Configuration
 //!
 //! ```yaml
+//! transforms:
+//!   - id: to_sql
+//!     inputs: [source]
+//!     outputs: [persist_events]
+//!     steps: []
+//!
 //! sinks:
 //!   - id: persist_events
 //!     type: sql
-//!     inputs: [transform]
 //!     config:
 //!       driver: sqlite
 //!       connection: "events.db"

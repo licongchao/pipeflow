@@ -2,37 +2,110 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures::stream::{self, StreamExt};
+use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::BroadcastStream;
 
-use crate::config::{Config, SinkConfig};
+use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::message::{DeadLetter, NodeType, SharedMessage};
+use crate::message::{Message, SharedMessage};
 use crate::sink::Sink;
-use crate::source::Source;
-use crate::source::internal::{ALERT_SOURCE_ID, Alert, DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event};
+use crate::source::system::{DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE_ID, Notify};
+use crate::source::{MessageSender, SendHook, Source};
 use crate::transform::Transform;
 
-/// Default buffer size for internal channels (DLQ, Event, Alert)
-const DEFAULT_INTERNAL_CHANNEL_SIZE: usize = 256;
+/// Default buffer size for system channels (DLQ, Event, Notify)
+const DEFAULT_SYSTEM_CHANNEL_SIZE: usize = 256;
 
-/// Handles to send messages to internal sources
+/// Pipeline metrics for observability
 ///
-/// Use these senders to inject messages into internal source pipelines:
-/// - `dlq`: Send failed messages (DeadLetter) that will be processed by `internal::dlq` source
-/// - `event`: Send internal events that will be processed by `internal::event` source
-/// - `alert`: Send alerts that will be processed by `internal::alert` source
+/// Thread-safe counters tracking message flow through the pipeline.
+/// All counters use relaxed ordering for minimal overhead.
+#[derive(Debug, Default)]
+pub struct PipelineMetrics {
+    /// Total messages sent by sources
+    pub messages_sent: AtomicU64,
+    /// Total messages received by sinks
+    pub messages_received: AtomicU64,
+    /// Total messages dropped due to buffer overflow
+    pub messages_dropped: AtomicU64,
+    /// Total processing errors (transform + sink)
+    pub errors: AtomicU64,
+    /// Total messages sent to DLQ
+    pub dlq_sent: AtomicU64,
+}
+
+impl PipelineMetrics {
+    /// Record a message sent by a source
+    pub fn record_sent(&self) {
+        self.messages_sent.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record a message received by a sink
+    pub fn record_received(&self) {
+        self.messages_received.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record messages dropped due to buffer overflow
+    pub fn record_dropped(&self, count: u64) {
+        self.messages_dropped.fetch_add(count, Ordering::Relaxed);
+    }
+
+    /// Record a processing error
+    pub fn record_error(&self) {
+        self.errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record a message sent to DLQ
+    pub fn record_dlq(&self) {
+        self.dlq_sent.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Get a snapshot of current metrics
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        MetricsSnapshot {
+            messages_sent: self.messages_sent.load(Ordering::Relaxed),
+            messages_received: self.messages_received.load(Ordering::Relaxed),
+            messages_dropped: self.messages_dropped.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
+            dlq_sent: self.dlq_sent.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Immutable snapshot of pipeline metrics
+#[derive(Debug, Clone, Serialize)]
+pub struct MetricsSnapshot {
+    /// Total messages sent by sources
+    pub messages_sent: u64,
+    /// Total messages received by sinks
+    pub messages_received: u64,
+    /// Total messages dropped due to buffer overflow
+    pub messages_dropped: u64,
+    /// Total processing errors
+    pub errors: u64,
+    /// Total messages sent to DLQ
+    pub dlq_sent: u64,
+}
+
+/// Handles to send messages to system sources
+///
+/// Use these senders to inject messages into system source pipelines:
+/// - `dlq`: Send original messages that failed processing (for retry/analysis)
+/// - `event`: Send structured error/event information
+/// - `notify`: Send user-facing notifications/alerts
 #[derive(Clone, Debug)]
-pub struct InternalChannels {
-    /// Sender for Dead Letter Queue messages
-    pub dlq: mpsc::Sender<DeadLetter>,
-    /// Sender for internal events
+pub struct SystemChannels {
+    /// Sender for Dead Letter Queue - receives original failed messages
+    pub dlq: mpsc::Sender<Message>,
+    /// Sender for system events - receives structured error/event data
     pub event: mpsc::Sender<Event>,
-    /// Sender for alerts
-    pub alert: mpsc::Sender<Alert>,
+    /// Sender for notifications - receives user-facing alerts
+    pub notify: mpsc::Sender<Notify>,
 }
 
 /// Engine represents an executable data pipeline
@@ -42,11 +115,13 @@ pub struct Engine {
     transforms: HashMap<String, Arc<dyn Transform>>,
     sinks: HashMap<String, Arc<dyn Sink>>,
     shutdown_tx: broadcast::Sender<()>,
-    /// Internal channels for DLQ/Event/Alert sources (created during build if configured)
-    internal_channels: Option<InternalChannels>,
-    /// Pending internal receivers to be consumed during build_source
-    /// Key: source ID (e.g., "internal::dlq"), Value: boxed receiver
-    pending_internal_receivers: HashMap<String, Box<dyn std::any::Any + Send>>,
+    /// System channels for DLQ/Event/Notify sources
+    system_channels: Option<SystemChannels>,
+    /// Pending system receivers to be consumed during build
+    /// Key: source ID (e.g., "source::system::dlq"), Value: boxed receiver
+    pending_system_receivers: HashMap<String, Box<dyn std::any::Any + Send>>,
+    /// Pipeline metrics for observability
+    metrics: Arc<PipelineMetrics>,
 }
 
 impl Engine {
@@ -65,8 +140,9 @@ impl Engine {
             transforms: HashMap::new(),
             sinks: HashMap::new(),
             shutdown_tx,
-            internal_channels: None,
-            pending_internal_receivers: HashMap::new(),
+            system_channels: None,
+            pending_system_receivers: HashMap::new(),
+            metrics: Arc::new(PipelineMetrics::default()),
         })
     }
 
@@ -80,8 +156,8 @@ impl Engine {
     ///
     /// Note: `Engine::from_config()` normalizes and validates the config.
     pub async fn build(&mut self) -> Result<()> {
-        // Create internal channels for any configured internal sources
-        self.setup_internal_channels();
+        // Create system channels for built-in system sources
+        self.setup_system_channels();
 
         // Use index-based iteration to avoid cloning entire config vectors.
         // This works around borrow checker limitations while keeping zero-copy access.
@@ -100,6 +176,12 @@ impl Engine {
             self.sources.insert(id, source);
         }
 
+        // Build system sources
+        for system_id in crate::source::system::VALID_SYSTEM_SOURCE_IDS {
+            let source = self.build_system_source(system_id)?;
+            self.sources.insert(system_id.to_string(), source);
+        }
+
         // Build transforms
         for i in 0..self.config.pipeline.transforms.len() {
             let transform_config = &self.config.pipeline.transforms[i];
@@ -116,63 +198,33 @@ impl Engine {
             self.sinks.insert(id, sink);
         }
 
+        // Build system sinks
+        for system_sink_id in crate::sink::system::VALID_SYSTEM_SINK_IDS {
+            let sink = self.build_system_sink(system_sink_id).await?;
+            self.sinks.insert(system_sink_id.to_string(), sink);
+        }
+
         Ok(())
     }
 
-    /// Setup internal channels for configured internal sources
-    fn setup_internal_channels(&mut self) {
-        use crate::source::internal::is_valid_internal_id;
+    /// Setup system channels for built-in sources
+    fn setup_system_channels(&mut self) {
+        let (dlq_tx, dlq_rx) = mpsc::channel::<Message>(DEFAULT_SYSTEM_CHANNEL_SIZE);
+        let (event_tx, event_rx) = mpsc::channel::<Event>(DEFAULT_SYSTEM_CHANNEL_SIZE);
+        let (notify_tx, notify_rx) = mpsc::channel::<Notify>(DEFAULT_SYSTEM_CHANNEL_SIZE);
 
-        // Check which internal sources are configured
-        let mut has_dlq = false;
-        let mut has_event = false;
-        let mut has_alert = false;
-
-        for source_config in &self.config.pipeline.sources {
-            if source_config.source_type == "internal" {
-                if !is_valid_internal_id(&source_config.id) {
-                    // Will be caught in build_source
-                    continue;
-                }
-                match source_config.id.as_str() {
-                    DLQ_SOURCE_ID => has_dlq = true,
-                    EVENT_SOURCE_ID => has_event = true,
-                    ALERT_SOURCE_ID => has_alert = true,
-                    _ => {}
-                }
-            }
-        }
-
-        // Only create channels if at least one internal source is configured
-        if !has_dlq && !has_event && !has_alert {
-            return;
-        }
-
-        // Create channels and store senders/receivers
-        let (dlq_tx, dlq_rx) = mpsc::channel::<DeadLetter>(DEFAULT_INTERNAL_CHANNEL_SIZE);
-        let (event_tx, event_rx) = mpsc::channel::<Event>(DEFAULT_INTERNAL_CHANNEL_SIZE);
-        let (alert_tx, alert_rx) = mpsc::channel::<Alert>(DEFAULT_INTERNAL_CHANNEL_SIZE);
-
-        // Store senders in InternalChannels
-        self.internal_channels = Some(InternalChannels {
+        self.system_channels = Some(SystemChannels {
             dlq: dlq_tx,
             event: event_tx,
-            alert: alert_tx,
+            notify: notify_tx,
         });
 
-        // Store receivers for later consumption by build_source
-        if has_dlq {
-            self.pending_internal_receivers
-                .insert(DLQ_SOURCE_ID.to_string(), Box::new(dlq_rx));
-        }
-        if has_event {
-            self.pending_internal_receivers
-                .insert(EVENT_SOURCE_ID.to_string(), Box::new(event_rx));
-        }
-        if has_alert {
-            self.pending_internal_receivers
-                .insert(ALERT_SOURCE_ID.to_string(), Box::new(alert_rx));
-        }
+        self.pending_system_receivers
+            .insert(DLQ_SOURCE_ID.to_string(), Box::new(dlq_rx));
+        self.pending_system_receivers
+            .insert(EVENT_SOURCE_ID.to_string(), Box::new(event_rx));
+        self.pending_system_receivers
+            .insert(NOTIFY_SOURCE_ID.to_string(), Box::new(notify_rx));
     }
 
     fn build_source(
@@ -182,7 +234,6 @@ impl Engine {
         config: &serde_yaml::Value,
     ) -> Result<Arc<dyn Source>> {
         match source_type {
-            "internal" => self.build_internal_source(id),
             "http_client" => {
                 #[cfg(feature = "http-client")]
                 {
@@ -221,34 +272,33 @@ impl Engine {
         }
     }
 
-    /// Build an internal source from its ID
-    fn build_internal_source(&mut self, source_id: &str) -> Result<Arc<dyn Source>> {
-        use crate::source::internal::{AlertSource, DlqSource, EventSource, is_valid_internal_id};
+    /// Build a system source from its ID
+    fn build_system_source(&mut self, source_id: &str) -> Result<Arc<dyn Source>> {
+        use crate::source::system::{
+            DlqSource, EventSource, NotifySource, is_valid_system_source_id,
+        };
 
-        // Validate the internal source ID
-        if !is_valid_internal_id(source_id) {
+        if !is_valid_system_source_id(source_id) {
             return Err(Error::config(format!(
-                "Invalid internal source ID '{}'. Valid IDs are: internal::dlq, internal::event, internal::alert",
+                "Invalid system source ID '{}'",
                 source_id
             )));
         }
 
-        // Take the receiver from pending_internal_receivers (consumes it)
         let receiver = self
-            .pending_internal_receivers
+            .pending_system_receivers
             .remove(source_id)
             .ok_or_else(|| {
                 Error::config(format!(
-                    "Internal receiver for '{}' not found. This may indicate a duplicate source ID.",
+                    "System receiver for '{}' not found. This may indicate a duplicate source ID.",
                     source_id
                 ))
             })?;
 
-        // Downcast the receiver to the correct type and create the source
         match source_id {
             DLQ_SOURCE_ID => {
                 let rx = receiver
-                    .downcast::<mpsc::Receiver<DeadLetter>>()
+                    .downcast::<mpsc::Receiver<Message>>()
                     .map_err(|_| Error::config("Failed to downcast DLQ receiver"))?;
                 Ok(Arc::new(DlqSource::new(*rx)) as Arc<dyn Source>)
             }
@@ -258,14 +308,14 @@ impl Engine {
                     .map_err(|_| Error::config("Failed to downcast Event receiver"))?;
                 Ok(Arc::new(EventSource::new(*rx)) as Arc<dyn Source>)
             }
-            ALERT_SOURCE_ID => {
+            NOTIFY_SOURCE_ID => {
                 let rx = receiver
-                    .downcast::<mpsc::Receiver<Alert>>()
-                    .map_err(|_| Error::config("Failed to downcast Alert receiver"))?;
-                Ok(Arc::new(AlertSource::new(*rx)) as Arc<dyn Source>)
+                    .downcast::<mpsc::Receiver<Notify>>()
+                    .map_err(|_| Error::config("Failed to downcast Notify receiver"))?;
+                Ok(Arc::new(NotifySource::new(*rx)) as Arc<dyn Source>)
             }
             _ => Err(Error::config(format!(
-                "Unknown internal source ID: {}",
+                "Unknown system source ID: {}",
                 source_id
             ))),
         }
@@ -276,13 +326,6 @@ impl Engine {
         config: &crate::config::TransformConfig,
     ) -> Result<Arc<dyn Transform>> {
         use crate::transform::pipeline::TransformPipeline;
-
-        if config.steps.is_empty() {
-            return Err(Error::config(format!(
-                "Transform '{}' has no steps defined",
-                config.id
-            )));
-        }
 
         let mut steps: Vec<Box<dyn crate::transform::step::Step>> =
             Vec::with_capacity(config.steps.len());
@@ -326,24 +369,6 @@ impl Engine {
         use crate::sink::blackhole::BlackholeSink;
 
         match config.sink_type.as_str() {
-            "internal" => {
-                use crate::sink::internal::{InternalSink, InternalSinkConfig};
-                let internal_config: InternalSinkConfig =
-                    serde_yaml::from_value(config.config.clone()).map_err(|e| {
-                        Error::config(format!("Invalid internal sink config: {}", e))
-                    })?;
-
-                // Get internal channels (must be set up during build)
-                let channels = self.internal_channels.as_ref().ok_or_else(|| {
-                    Error::config(
-                        "Internal sink requires at least one internal source to be configured. \
-                         Add an internal source (e.g., internal::event) to your pipeline.",
-                    )
-                })?;
-
-                let sink = InternalSink::new(&config.id, internal_config, channels.clone())?;
-                Ok(Arc::new(sink) as Arc<dyn Sink>)
-            }
             "console" => {
                 use crate::sink::console::{ConsoleSink, ConsoleSinkConfig};
                 let console_config: ConsoleSinkConfig =
@@ -386,6 +411,20 @@ impl Engine {
         }
     }
 
+    async fn build_system_sink(&self, sink_id: &str) -> Result<Arc<dyn Sink>> {
+        use crate::sink::system::{SystemSink, is_valid_system_sink_id};
+
+        if !is_valid_system_sink_id(sink_id) {
+            return Err(Error::config(format!(
+                "Invalid system sink ID '{}'",
+                sink_id
+            )));
+        }
+
+        let sink = SystemSink::new(sink_id, Some(&self.config.system.sinks)).await?;
+        Ok(Arc::new(sink) as Arc<dyn Sink>)
+    }
+
     /// Build a lookup map from source ID to source config for O(1) access.
     fn build_source_config_map(&self) -> HashMap<&str, &crate::config::SourceConfig> {
         self.config
@@ -410,9 +449,9 @@ impl Engine {
     /// Uses broadcast channels for fan-out to multiple downstream nodes.
     /// SharedMessage (Arc<Message>) ensures efficient cloning during broadcast.
     ///
-    /// Each source/transform can override the global output_buffer_size in its config.
+    /// Each source/transform can override the system output_buffer_size in its config.
     fn create_node_channels(&self) -> HashMap<String, broadcast::Sender<SharedMessage>> {
-        let default_capacity = self.config.global.output_buffer_size();
+        let default_capacity = self.config.system.output_buffer_size();
         let source_config_map = self.build_source_config_map();
         let transform_config_map = self.build_transform_config_map();
 
@@ -453,10 +492,14 @@ impl Engine {
         let mut handles = Vec::new();
 
         for (source_id, source) in &self.sources {
+            // INVARIANT: create_node_channels() creates a channel for every source in self.sources
             let sender = node_channels
                 .get(source_id)
-                .expect("source channel must exist")
+                .expect("source channel must exist: create_node_channels guarantees this")
                 .clone();
+            let metrics = Arc::clone(&self.metrics);
+            let send_hook: SendHook = Arc::new(move || metrics.record_sent());
+            let sender = MessageSender::new(sender, Some(send_hook));
             let shutdown_rx = self.shutdown_tx.subscribe();
             let source = Arc::clone(source);
             let source_id_clone = source_id.clone();
@@ -466,7 +509,7 @@ impl Engine {
                 let result = source.run(sender, shutdown_rx).await;
 
                 // Map Error to String to make it simpler to send over channel
-                // We do this to avoid introducing a complex Error type into the internal channel
+                // We do this to avoid introducing a complex Error type into the system channel
                 let status = match result {
                     Ok(_) => Ok(()),
                     Err(e) => Err(e.to_string()),
@@ -496,14 +539,18 @@ impl Engine {
     fn spawn_transform_tasks(
         &self,
         node_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        system_channels: Option<SystemChannels>,
+        metrics: Arc<PipelineMetrics>,
     ) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::with_capacity(self.transforms.len());
         let transform_config_map = self.build_transform_config_map();
 
         for (transform_id, transform) in &self.transforms {
+            // INVARIANT: build_transform_config_map() maps all transforms from config,
+            // and self.transforms is built from the same config in build()
             let transform_config = transform_config_map
                 .get(transform_id.as_str())
-                .expect("transform config must exist");
+                .expect("transform config must exist: built from same config source");
 
             if transform_config.inputs.is_empty() {
                 tracing::warn!(transform_id = %transform_id, "Transform has no inputs configured");
@@ -530,14 +577,16 @@ impl Engine {
                 continue;
             }
 
-            // Get output channel for this transform
+            // INVARIANT: create_node_channels() creates a channel for every transform in self.transforms
             let output_tx = node_channels
                 .get(transform_id)
-                .expect("transform output channel must exist")
+                .expect("transform output channel must exist: create_node_channels guarantees this")
                 .clone();
 
             let transform = Arc::clone(transform);
             let transform_id_clone = transform_id.clone();
+            let channels = system_channels.clone();
+            let metrics = Arc::clone(&metrics);
 
             let handle = tokio::spawn(async move {
                 tracing::info!(transform_id = %transform_id_clone, "Transform task started");
@@ -569,7 +618,28 @@ impl Engine {
                                         error = %e,
                                         "Transform failed to process message"
                                     );
-                                    // TODO(fix): Implement DLQ routing for transform errors
+                                    metrics.record_error();
+
+                                    // Route failed message to system channels
+                                    if let Some(ref ch) = channels {
+                                        // Send error details to Event channel
+                                        let event = Event::new(
+                                            "transform_error",
+                                            serde_json::json!({
+                                                "node_id": transform_id_clone,
+                                                "node_type": "transform",
+                                                "error": e.to_string(),
+                                                "message_id": msg.meta.id.to_string(),
+                                            }),
+                                        );
+                                        let _ = ch.event.send(event).await;
+
+                                        // Send original message to DLQ (skip if from DLQ)
+                                        if msg.meta.source_node != DLQ_SOURCE_ID {
+                                            let _ = ch.dlq.send((*msg).clone()).await;
+                                            metrics.record_dlq();
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -582,6 +652,30 @@ impl Engine {
                                 "Transform input lagged, {} messages skipped",
                                 n
                             );
+                            metrics.record_dropped(n);
+
+                            // Route buffer overflow to Event + Notify
+                            if let Some(ref ch) = channels {
+                                let event = Event::new(
+                                    "buffer_overflow",
+                                    serde_json::json!({
+                                        "node_id": transform_id_clone,
+                                        "node_type": "transform",
+                                        "dropped_count": n,
+                                    }),
+                                );
+                                let _ = ch.event.send(event).await;
+
+                                let notify = Notify::new(
+                                    "buffer_overflow",
+                                    crate::source::system::NotifySeverity::Warning,
+                                    format!(
+                                        "{} messages dropped at transform {}",
+                                        n, transform_id_clone
+                                    ),
+                                );
+                                let _ = ch.notify.send(notify).await;
+                            }
                         }
                         Err(e) => {
                             tracing::debug!(
@@ -601,14 +695,39 @@ impl Engine {
         handles
     }
 
-    /// Build a lookup map from sink ID to sink config for O(1) access.
-    fn build_sink_config_map(&self) -> HashMap<&str, &SinkConfig> {
-        self.config
-            .pipeline
-            .sinks
-            .iter()
-            .map(|cfg| (cfg.id.as_str(), cfg))
-            .collect()
+    /// Build a lookup map from sink ID to transform IDs that output into it.
+    fn build_sink_input_map(&self) -> HashMap<&str, Vec<&str>> {
+        let mut inputs: HashMap<&str, Vec<&str>> = HashMap::new();
+
+        for transform in &self.config.pipeline.transforms {
+            for output in &transform.outputs {
+                inputs
+                    .entry(output.as_str())
+                    .or_default()
+                    .push(transform.id.as_str());
+            }
+        }
+
+        // Default system wiring: system sources -> system sinks
+        inputs
+            .entry(crate::sink::system::DLQ_SINK_ID)
+            .or_default()
+            .push(crate::source::system::DLQ_SOURCE_ID);
+        inputs
+            .entry(crate::sink::system::EVENT_SINK_ID)
+            .or_default()
+            .push(crate::source::system::EVENT_SOURCE_ID);
+        inputs
+            .entry(crate::sink::system::NOTIFY_SINK_ID)
+            .or_default()
+            .push(crate::source::system::NOTIFY_SOURCE_ID);
+
+        for values in inputs.values_mut() {
+            values.sort_unstable();
+            values.dedup();
+        }
+
+        inputs
     }
 
     /// Spawn sink tasks using stream merging (no forwarder tasks).
@@ -619,28 +738,24 @@ impl Engine {
     fn spawn_sink_tasks(
         &self,
         broadcast_senders: &HashMap<String, broadcast::Sender<SharedMessage>>,
-        internal_channels: Option<InternalChannels>,
+        system_channels: Option<SystemChannels>,
+        metrics: Arc<PipelineMetrics>,
     ) -> Vec<JoinHandle<()>> {
         let mut sink_handles = Vec::with_capacity(self.sinks.len());
 
-        // Pre-build config lookup map to avoid O(n) search per sink
-        let sink_config_map = self.build_sink_config_map();
+        let sink_input_map = self.build_sink_input_map();
 
         for (sink_id, sink) in &self.sinks {
-            let sink_config = sink_config_map
-                .get(sink_id.as_str())
-                .expect("sink config must exist");
-
-            if sink_config.inputs.is_empty() {
-                tracing::warn!(sink_id = %sink_id, "Sink has no inputs configured");
+            let Some(input_ids) = sink_input_map.get(sink_id.as_str()) else {
+                tracing::warn!(sink_id = %sink_id, "Sink has no upstream transforms configured");
                 continue;
-            }
+            };
 
-            // Collect broadcast receivers and wrap them as streams
-            let mut streams = Vec::with_capacity(sink_config.inputs.len());
+            let mut streams = Vec::with_capacity(input_ids.len());
             let mut connected_inputs = 0;
 
-            for input_id in &sink_config.inputs {
+            for input_id in input_ids {
+                let input_id = *input_id;
                 if let Some(broadcast_tx) = broadcast_senders.get(input_id) {
                     let rx = broadcast_tx.subscribe();
                     // Wrap broadcast::Receiver as an async Stream
@@ -663,7 +778,8 @@ impl Engine {
 
             let sink = Arc::clone(sink);
             let sink_id_clone = sink_id.clone();
-            let dlq_sender = internal_channels.clone();
+            let dlq_sender = system_channels.clone();
+            let metrics = Arc::clone(&metrics);
 
             // Spawn sink task with merged streams - no forwarder overhead
             let handle = tokio::spawn(async move {
@@ -686,30 +802,38 @@ impl Engine {
                                     error = %e,
                                     "Sink failed to process message"
                                 );
-                                // Route failed message to DLQ if configured
+                                metrics.record_error();
+
+                                // Route failed message to system channels
                                 if let Some(ref channels) = dlq_sender {
-                                    if msg.meta.source_node == DLQ_SOURCE_ID {
-                                        tracing::debug!(
-                                            sink_id = %sink_id_clone,
-                                            "Skipping DLQ routing for DLQ-originated message"
-                                        );
-                                    } else {
-                                        let dead_letter = DeadLetter::new(
-                                            (*msg).clone(),
-                                            e.to_string(),
-                                            sink_id_clone.clone(),
-                                            NodeType::Sink,
-                                        );
-                                        if let Err(send_err) = channels.dlq.send(dead_letter).await
+                                    // Send error details to Event channel
+                                    let event = Event::new(
+                                        "sink_error",
+                                        serde_json::json!({
+                                            "node_id": sink_id_clone,
+                                            "node_type": "sink",
+                                            "error": e.to_string(),
+                                            "message_id": msg.meta.id.to_string(),
+                                        }),
+                                    );
+                                    let _ = channels.event.send(event).await;
+
+                                    // Send original message to DLQ (skip if from DLQ to prevent loop)
+                                    if msg.meta.source_node != DLQ_SOURCE_ID {
+                                        if let Err(send_err) =
+                                            channels.dlq.send((*msg).clone()).await
                                         {
                                             tracing::warn!(
                                                 sink_id = %sink_id_clone,
                                                 error = %send_err,
-                                                "Failed to send to DLQ (no receiver configured)"
+                                                "Failed to send to DLQ"
                                             );
                                         }
+                                        metrics.record_dlq();
                                     }
                                 }
+                            } else {
+                                metrics.record_received();
                             }
                         }
                         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(
@@ -721,6 +845,27 @@ impl Engine {
                                 "Sink input lagged, {} messages skipped",
                                 n
                             );
+                            metrics.record_dropped(n);
+
+                            // Route buffer overflow to Event + Notify
+                            if let Some(ref channels) = dlq_sender {
+                                let event = Event::new(
+                                    "buffer_overflow",
+                                    serde_json::json!({
+                                        "node_id": sink_id_clone,
+                                        "node_type": "sink",
+                                        "dropped_count": n,
+                                    }),
+                                );
+                                let _ = channels.event.send(event).await;
+
+                                let notify = Notify::new(
+                                    "buffer_overflow",
+                                    crate::source::system::NotifySeverity::Warning,
+                                    format!("{} messages dropped at sink {}", n, sink_id_clone),
+                                );
+                                let _ = channels.notify.send(notify).await;
+                            }
                         }
                         Err(e) => {
                             // Future-proof: handle additional broadcast stream error variants.
@@ -805,8 +950,16 @@ impl Engine {
 
         // Subscribe downstream nodes before starting sources to avoid a startup race.
         // Order: sinks first, then transforms, then sources
-        let sink_handles = self.spawn_sink_tasks(&node_channels, self.internal_channels.clone());
-        let transform_handles = self.spawn_transform_tasks(&node_channels);
+        let sink_handles = self.spawn_sink_tasks(
+            &node_channels,
+            self.system_channels.clone(),
+            Arc::clone(&self.metrics),
+        );
+        let transform_handles = self.spawn_transform_tasks(
+            &node_channels,
+            self.system_channels.clone(),
+            Arc::clone(&self.metrics),
+        );
         let source_handles = self.spawn_source_tasks(&node_channels, status_tx);
 
         tracing::info!(
@@ -816,7 +969,14 @@ impl Engine {
             "Pipeline running"
         );
 
-        let mut active_sources = self.sources.len();
+        let is_system_source = |id: &str| crate::source::system::is_valid_system_source_id(id);
+        let mut active_sources = self
+            .sources
+            .keys()
+            .filter(|id| !is_system_source(id))
+            .count();
+        let system_channels = self.system_channels.clone();
+        let metrics = Arc::clone(&self.metrics);
 
         // Main event loop
         tokio::pin!(shutdown_signal);
@@ -830,7 +990,9 @@ impl Engine {
                     match result {
                         Ok(_) => {
                             tracing::info!(source_id = %source_id, "Source finished successfully");
-                            active_sources = active_sources.saturating_sub(1);
+                            if !is_system_source(&source_id) {
+                                active_sources = active_sources.saturating_sub(1);
+                            }
 
                             if active_sources == 0 {
                                 tracing::info!("All sources finished, shutting down pipeline...");
@@ -843,6 +1005,18 @@ impl Engine {
                                 error = %e,
                                 "Source failed, triggering fail-fast shutdown"
                             );
+                            metrics.record_error();
+                            if let Some(ref channels) = system_channels {
+                                let event = Event::new(
+                                    "source_error",
+                                    serde_json::json!({
+                                        "node_id": source_id,
+                                        "node_type": "source",
+                                        "error": e,
+                                    }),
+                                );
+                                let _ = channels.event.send(event).await;
+                            }
                             break;
                         }
                     }
@@ -881,12 +1055,14 @@ impl Engine {
         self.run_with_signal(signal).await
     }
 
-    /// Get internal channels for sending messages to internal sources
-    ///
-    /// Returns `None` if no internal sources are configured.
-    /// Use these senders to inject DLQ, Event, or Alert messages into the pipeline.
-    pub fn internal_channels(&self) -> Option<&InternalChannels> {
-        self.internal_channels.as_ref()
+    /// Get system channels for sending messages to system sources.
+    pub fn system_channels(&self) -> Option<&SystemChannels> {
+        self.system_channels.as_ref()
+    }
+
+    /// Get pipeline metrics for observability.
+    pub fn metrics(&self) -> &PipelineMetrics {
+        &self.metrics
     }
 
     /// Shutdown the pipeline gracefully

@@ -30,7 +30,7 @@ pub struct MessageMeta {
     pub source_node: String,
     /// Optional correlation ID for tracing message chains
     pub correlation_id: Option<Uuid>,
-    /// Chain depth to prevent infinite loops in internal routing
+    /// Chain depth to prevent infinite loops in system routing
     pub chain_depth: u8,
     /// Custom key-value tags
     #[serde(default)]
@@ -94,57 +94,6 @@ pub enum NodeType {
     Sink,
 }
 
-/// Error message written to the Dead Letter Queue
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DeadLetter {
-    /// Original message that failed
-    pub original: Message,
-    /// Error description
-    pub error: String,
-    /// Node ID where the error occurred
-    pub node_id: String,
-    /// Type of node where the error occurred
-    pub node_type: NodeType,
-    /// Timestamp when the error occurred
-    pub timestamp: i64,
-    /// Number of retry attempts
-    pub retry_count: u32,
-}
-
-impl DeadLetter {
-    /// Create a new dead letter from a failed message
-    pub fn new(
-        original: Message,
-        error: impl Into<String>,
-        node_id: impl Into<String>,
-        node_type: NodeType,
-    ) -> Self {
-        Self {
-            original,
-            error: error.into(),
-            node_id: node_id.into(),
-            node_type,
-            timestamp: chrono::Utc::now().timestamp_millis(),
-            retry_count: 0,
-        }
-    }
-
-    /// Create a dead letter for chain depth exceeded
-    pub fn chain_depth_exceeded(
-        original: Message,
-        node_id: impl Into<String>,
-        node_type: NodeType,
-    ) -> Self {
-        let depth = original.meta.chain_depth;
-        Self::new(
-            original,
-            format!("Maximum chain depth exceeded (depth: {})", depth),
-            node_id,
-            node_type,
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,29 +141,6 @@ mod tests {
 
         assert_eq!(meta.tags.get("env"), Some(&"prod".to_string()));
         assert_eq!(meta.tags.get("region"), Some(&"us-east".to_string()));
-    }
-
-    #[test]
-    fn test_dead_letter_new() {
-        let msg = Message::new("src", serde_json::json!({}));
-        let dl = DeadLetter::new(msg, "test error", "node1", NodeType::Transform);
-
-        assert_eq!(dl.error, "test error");
-        assert_eq!(dl.node_id, "node1");
-        assert_eq!(dl.node_type, NodeType::Transform);
-        assert_eq!(dl.retry_count, 0);
-    }
-
-    #[test]
-    fn test_dead_letter_chain_depth_exceeded() {
-        let mut msg = Message::new("src", serde_json::json!({}));
-        msg.meta.chain_depth = 10;
-
-        let dl = DeadLetter::chain_depth_exceeded(msg, "sink1", NodeType::Sink);
-
-        assert!(dl.error.contains("Maximum chain depth exceeded"));
-        assert!(dl.error.contains("depth: 10"));
-        assert_eq!(dl.node_type, NodeType::Sink);
     }
 
     #[test]

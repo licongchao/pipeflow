@@ -1,10 +1,10 @@
 use super::*;
-use crate::config::{Config, GlobalConfig, PipelineConfig, SinkConfig};
+use crate::config::{Config, PipelineConfig, SinkConfig, SystemConfig};
 
 /// Helper to create a minimal valid config for testing
 fn minimal_config() -> Config {
     Config {
-        global: GlobalConfig::default(),
+        system: SystemConfig::default(),
         pipeline: PipelineConfig::default(),
     }
 }
@@ -22,12 +22,12 @@ fn test_from_config_creates_empty_pipeline() {
 }
 
 #[test]
-fn test_from_config_preserves_global_config() {
+fn test_from_config_preserves_system_config() {
     let mut config = minimal_config();
-    config.global.output_buffer_size = Some(2048);
+    config.system.output_buffer_size = Some(2048);
 
     let engine = Engine::from_config(config).expect("should create engine");
-    assert_eq!(engine.config.global.output_buffer_size(), 2048);
+    assert_eq!(engine.config.system.output_buffer_size(), 2048);
 }
 
 // ========== build error handling tests ==========
@@ -40,10 +40,13 @@ pipeline:
   sources:
     - id: test_src
       type: unknown_source_type
+  transforms:
+    - id: t1
+      inputs: [test_src]
+      outputs: [sink1]
   sinks:
     - id: sink1
       type: blackhole
-      inputs: [test_src]
 "#,
     )
     .unwrap();
@@ -67,10 +70,13 @@ pipeline:
       config:
         url: "http://example.com"
         poll_interval_seconds: 60
+  transforms:
+    - id: t1
+      inputs: [test_src]
+      outputs: [test_sink]
   sinks:
     - id: test_sink
       type: unknown_sink_type
-      inputs: [test_src]
 "#,
     )
     .unwrap();
@@ -90,7 +96,6 @@ async fn test_build_blackhole_sink_succeeds() {
     let sink_config = SinkConfig {
         id: "blackhole_test".to_string(),
         sink_type: "blackhole".to_string(),
-        inputs: vec![],
         config: serde_yaml::Value::Null,
     };
 
@@ -107,7 +112,6 @@ async fn test_build_console_sink_with_default_config() {
     let sink_config = SinkConfig {
         id: "console_test".to_string(),
         sink_type: "console".to_string(),
-        inputs: vec![],
         config: serde_yaml::Value::Null,
     };
 
@@ -125,7 +129,6 @@ async fn test_build_file_sink_requires_path() {
     let sink_config = SinkConfig {
         id: "file_test".to_string(),
         sink_type: "file".to_string(),
-        inputs: vec![],
         config: serde_yaml::Value::Null,
     };
 
@@ -140,10 +143,10 @@ async fn test_build_file_sink_requires_path() {
 // ========== create_source_channels tests ==========
 
 #[tokio::test]
-async fn test_create_source_channels_respects_global_capacity() {
+async fn test_create_source_channels_respects_system_capacity() {
     let config = Config::from_yaml(
         r#"
-global:
+system:
   output_buffer_size: 512
 pipeline:
   sources:
@@ -155,10 +158,13 @@ pipeline:
       type: http_client
       config:
         url: "http://example.com"
+  transforms:
+    - id: t1
+      inputs: [src1, src2]
+      outputs: [sink1]
   sinks:
     - id: sink1
       type: blackhole
-      inputs: [src1, src2]
 "#,
     )
     .unwrap();
@@ -168,10 +174,14 @@ pipeline:
 
     let node_channels = engine.create_node_channels();
 
-    // Verify channels created for each source (no transforms in this config)
-    assert_eq!(node_channels.len(), 2);
+    // Verify channels created for each source (including system sources) and transforms.
+    assert_eq!(node_channels.len(), 6);
     assert!(node_channels.contains_key("src1"));
     assert!(node_channels.contains_key("src2"));
+    assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::NOTIFY_SOURCE_ID));
+    assert!(node_channels.contains_key("t1"));
 }
 
 #[tokio::test]
@@ -184,10 +194,13 @@ pipeline:
       type: http_client
       config:
         url: "http://example.com"
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
   sinks:
     - id: sink1
       type: blackhole
-      inputs: [src1]
 "#,
     )
     .unwrap();
@@ -197,14 +210,19 @@ pipeline:
 
     let node_channels = engine.create_node_channels();
 
-    assert_eq!(node_channels.len(), 1);
+    assert_eq!(node_channels.len(), 5);
+    assert!(node_channels.contains_key("src1"));
+    assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::NOTIFY_SOURCE_ID));
+    assert!(node_channels.contains_key("t1"));
 }
 
 #[tokio::test]
 async fn test_create_node_channels_respects_source_override() {
     let config = Config::from_yaml(
         r#"
-global:
+system:
   output_buffer_size: 1024
 pipeline:
   sources:
@@ -217,10 +235,13 @@ pipeline:
       type: http_client
       config:
         url: "http://example.com"
+  transforms:
+    - id: t1
+      inputs: [src1, src2]
+      outputs: [sink1]
   sinks:
     - id: sink1
       type: blackhole
-      inputs: [src1, src2]
 "#,
     )
     .unwrap();
@@ -230,10 +251,14 @@ pipeline:
 
     let node_channels = engine.create_node_channels();
 
-    // Both sources should have channels created (no transforms in this config)
-    assert_eq!(node_channels.len(), 2);
+    // Both sources should have channels created (including system sources) and transforms.
+    assert_eq!(node_channels.len(), 6);
     assert!(node_channels.contains_key("src1"));
     assert!(node_channels.contains_key("src2"));
+    assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::NOTIFY_SOURCE_ID));
+    assert!(node_channels.contains_key("t1"));
 }
 
 // ========== build_source tests ==========
@@ -246,10 +271,13 @@ pipeline:
   sources:
     - id: server
       type: http_server
+  transforms:
+    - id: t1
+      inputs: [server]
+      outputs: [sink1]
   sinks:
     - id: sink1
       type: blackhole
-      inputs: [server]
 "#,
     )
     .unwrap();
@@ -267,17 +295,17 @@ pipeline:
 }
 
 #[tokio::test]
-async fn test_build_internal_source_dlq() {
+async fn test_build_system_source_dlq() {
     let config = Config::from_yaml(
         r#"
 pipeline:
-  sources:
-    - id: internal::dlq
-      type: internal
+  transforms:
+    - id: t1
+      inputs: [source::system::dlq]
+      outputs: [console]
   sinks:
     - id: console
       type: console
-      inputs: [internal::dlq]
 "#,
     )
     .unwrap();
@@ -285,26 +313,26 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     let result = engine.build().await;
 
-    assert!(result.is_ok(), "Should build internal::dlq source");
-    assert!(engine.sources.contains_key("internal::dlq"));
+    assert!(result.is_ok(), "Should build system DLQ source");
+    assert!(engine.sources.contains_key("source::system::dlq"));
     assert!(
-        engine.internal_channels().is_some(),
-        "Internal channels should be created"
+        engine.system_channels().is_some(),
+        "System channels should be created"
     );
 }
 
 #[tokio::test]
-async fn test_build_internal_source_invalid_id() {
+async fn test_build_system_source_invalid_id() {
     let config = Config::from_yaml(
         r#"
 pipeline:
-  sources:
-    - id: internal::unknown
-      type: internal
+  transforms:
+    - id: t1
+      inputs: [source::system::unknown]
+      outputs: [console]
   sinks:
     - id: console
       type: console
-      inputs: [internal::unknown]
 "#,
     )
     .unwrap();
@@ -312,12 +340,12 @@ pipeline:
     let result = Engine::from_config(config);
     assert!(result.is_err());
     let err = result.err().unwrap().to_string();
+    assert!(err.contains("unknown input"), "Error was: {}", err);
     assert!(
-        err.contains("Internal source must have a built-in id"),
+        err.contains("source::system::unknown"),
         "Error was: {}",
         err
     );
-    assert!(err.contains("internal::unknown"), "Error was: {}", err);
 }
 
 // ========== Lifecycle verification tests ==========
@@ -336,7 +364,7 @@ impl crate::source::Source for MockSource {
 
     async fn run(
         &self,
-        _sender: broadcast::Sender<SharedMessage>,
+        _sender: crate::source::MessageSender,
         mut shutdown: broadcast::Receiver<()>,
     ) -> crate::error::Result<()> {
         if let Some(d) = self.finish_after {

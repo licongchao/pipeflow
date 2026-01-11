@@ -20,7 +20,7 @@ is not implemented yet. For the current behavior and supported node types, see
 | Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload                 |
 | Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`      |
 | Window State   | Non-persistent              | Restart clears windows, acceptable trade-off    |
-| Error Handling | Dead Letter Queue (planned) | Errors are intended to route to `internal::dlq` |
+| Error Handling | DLQ + Event + Notify        | Failed messages → DLQ, errors → Event, alerts → Notify |
 | Config         | YAML + DAG validation       | Declarative, cycle detection at load time       |
 
 ## Configuration Loading and Normalization (Implemented)
@@ -32,17 +32,34 @@ Pipeflow loads configuration via `Config::from_file(path)`:
 
 After loading, the configuration is **normalized** and then **validated**:
 
-- **Topology normalization**:
-  - Resolve `outputs` (push-style wiring) into downstream `inputs` (pull-style wiring).
-  - Merge `outputs`-derived inputs with explicit `inputs` (sorted + deduped).
-- **Implicit internal sources**:
-  - If `inputs` reference a built-in `internal::...` source that is not declared, it is auto-created.
-- **Internal sink convenience default**:
-  - A sink with `type: internal` but no `config.target` is normalized to `type: console` with `format: jsonl`.
+- **System sources/sinks**:
+  - Built-in system nodes are implicit and always available.
+  - System sink output paths can be configured via `system.sinks`.
 
-Validation focuses on **pipeline wiring semantics** (unique IDs, references, emitter-only inputs,
-unused nodes, cycle detection, and internal routing constraints). Node-specific `config` schemas
+Validation focuses on **pipeline wiring semantics** (unique IDs, references, source-only inputs,
+unused nodes, cycle detection, and system routing constraints). Node-specific `config` schemas
 (e.g. required fields for `http_client`) are validated during `Engine::build()`.
+
+## Pipeline Wiring Model
+
+Pipeflow supports flexible DAG wiring:
+
+- **Sources** have no inputs and no outputs declared in config.
+- **Transforms** declare one or more `inputs` (sources or other transforms) and one or more `outputs` (sinks or other transforms).
+- **Transform chaining** is supported: transforms can connect to other transforms for multi-stage processing.
+- **Transforms** may omit `steps` to act as pass-through routers.
+- **Sinks** have no inputs; their target is defined by sink type/config.
+
+Example transform chain:
+```yaml
+transforms:
+  - id: stage1
+    inputs: [source]
+    outputs: [stage2]  # Output to another transform
+  - id: stage2
+    inputs: [stage1]   # Input from another transform
+    outputs: [sink]
+```
 
 ## Core Data Model
 
@@ -64,18 +81,34 @@ pub struct MessageMeta {
 }
 ```
 
-### DeadLetter
+### System Channels (Implemented)
+
+System channels handle error routing and observability:
+
+| Channel | Purpose | Data Type | Description |
+|---------|---------|-----------|-------------|
+| DLQ | Failed messages | `Message` | Original message that failed processing |
+| Event | Error details | `Event` | Structured error information |
+| Notify | User alerts | `Notify` | Notifications requiring user attention |
+
+**Routing behavior**:
+- Transform/Sink errors → DLQ (original message) + Event (error details)
+- Buffer overflow → Event (error details) + Notify (user alert)
+- Source errors → Event (error details) only
+
+### PipelineMetrics (Implemented)
 
 ```rust
-pub struct DeadLetter {
-    pub original: Message,
-    pub error: String,
-    pub node_id: String,
-    pub node_type: NodeType,               // Source/Transform/Sink
-    pub timestamp: i64,
-    pub retry_count: u32,
+pub struct PipelineMetrics {
+    pub messages_sent: AtomicU64,      // Total messages sent by sources
+    pub messages_received: AtomicU64,  // Total messages received by sinks
+    pub messages_dropped: AtomicU64,   // Total messages dropped (buffer overflow)
+    pub errors: AtomicU64,             // Total processing errors
+    pub dlq_sent: AtomicU64,           // Total messages sent to DLQ
 }
 ```
+
+Access via `Engine::metrics()` to get a snapshot of current values.
 
 ## Node Types
 
@@ -83,22 +116,30 @@ pub struct DeadLetter {
 
 | Type          | Description               | Key Config             | Status      |
 | ------------- | ------------------------- | ---------------------- | ----------- |
-| `internal`    | Built-in internal sources | (see below)            | Implemented |
 | `http_client` | HTTP polling              | url, interval, headers | Implemented |
 | `http_server` | HTTP push/webhook         | bind, path, auth       | Planned     |
 | `sql`         | SQL polling               | connection, query      | Implemented |
 | `file`        | File watching             | path, mode             | Planned     |
 | `websocket`   | WebSocket streaming       | url, subscribe_msg     | Planned     |
 
-#### Internal Sources
+#### System Sources
 
-Internal sources have fixed IDs that map to specific system channels:
+System sources have fixed IDs that map to specific system channels:
 
-| Source ID         | Data Structure | Description                       |
-| ----------------- | -------------- | --------------------------------- |
-| `internal::dlq`   | `DeadLetter`   | Receives failed messages from DLQ |
-| `internal::event` | `Event`        | Receives internal system events   |
-| `internal::alert` | `Alert`        | Receives alert notifications      |
+| Source ID                | Data Structure | Description                                |
+| ------------------------ | -------------- | ------------------------------------------ |
+| `source::system::dlq`    | `Message`      | Receives original messages that failed     |
+| `source::system::event`  | `Event`        | Receives structured error/event info       |
+| `source::system::notify` | `Notify`       | Receives user-facing notifications/alerts  |
+
+System sinks are implicit and write JSONL outputs by default:
+
+- `sink::system::dlq` -> `data/system_dlq.jsonl`
+- `sink::system::event` -> `data/system_event.jsonl`
+- `sink::system::notify` -> `data/system_notify.jsonl`
+
+By default, each system source emits to its corresponding system sink. You can route a system
+source to user-defined sinks by wiring it into a transform.
 
 **Event Structure**:
 
@@ -111,18 +152,18 @@ pub struct Event {
 }
 ```
 
-**Alert Structure**:
+**Notify Structure**:
 
 ```rust
-pub struct Alert {
+pub struct Notify {
     pub name: String,
-    pub severity: AlertSeverity,             // Info | Warning | Error | Critical
+    pub severity: NotifySeverity,             // Info | Warning | Error | Critical
     pub message: String,
     pub labels: HashMap<String, String>,
     pub timestamp: i64,
 }
 
-pub enum AlertSeverity {
+pub enum NotifySeverity {
     Info,
     Warning,
     Error,
@@ -130,24 +171,11 @@ pub enum AlertSeverity {
 }
 ```
 
-**Configuration Example**:
-
-```yaml
-pipeline:
-  sources:
-    - id: internal::dlq # Must use built-in ID
-      type: internal
-
-    - id: internal::event
-      type: internal
-
-    - id: internal::alert
-      type: internal
-```
+System sources are implicit and do not need to be declared in configuration.
 
 ### Transforms
 
-Transforms use a multi-step pipeline architecture. Each transform contains one or more
+Transforms use a multi-step pipeline architecture. Each transform contains zero or more
 steps that execute sequentially.
 
 | Step Type | Description              | I/O Ratio | Status      |
@@ -162,6 +190,7 @@ steps that execute sequentially.
 transforms:
   - id: process_data
     inputs: [source]
+    outputs: [sink]
     steps:
       # Step 1: Remap fields
       - type: remap
@@ -232,7 +261,6 @@ transforms:
 | ----------- | ----------------------- | ----------- |
 | `blackhole` | Discard (default DLQ)   | Implemented |
 | `console`   | Print to stdout         | Implemented |
-| `internal`  | Send to internal source | Implemented |
 | `file`      | Write to file           | Implemented |
 | `sql`       | SQL Database insert     | Implemented |
 | `redis`     | Redis operations        | Planned     |
@@ -242,8 +270,8 @@ transforms:
 ## Buffer
 
 > Note: The current implementation connects sources/transforms via `tokio::sync::broadcast`
-> channels (`global.output_buffer_size` / per-node `output_buffer_size`). It does **not**
-> implement the `global.buffer` / per-node `buffer` configuration schema described below yet.
+> channels (`system.output_buffer_size` / per-node `output_buffer_size`). It does **not**
+> implement the `system.buffer` / per-node `buffer` configuration schema described below yet.
 
 Buffer is a unified mechanism that handles:
 
@@ -255,11 +283,11 @@ Buffer is a unified mechanism that handles:
 
 Buffers can be configured at two levels:
 
-1. **Global level** (`global.buffer`): Default for all nodes
+1. **System level** (`system.buffer`): Default for all nodes
 2. **Node level** (`buffer`): Override per source/transform/sink
 
 ```yaml
-global:
+system:
   buffer:
     size: 1024 # Channel capacity (default: 1024)
     strategy: block # block | drop | disk
@@ -268,7 +296,7 @@ pipeline:
   sources:
     - id: high_volume_source
       type: http_server
-      buffer: # Override global settings
+      buffer: # Override system settings
         size: 4096
         strategy: drop # Drop oldest when full
 
@@ -276,13 +304,13 @@ pipeline:
     - id: slow_processor
       type: aggregate
       inputs: [high_volume_source]
+      outputs: [critical_db]
       buffer:
         size: 2048
 
   sinks:
     - id: critical_db
       type: database
-      inputs: [slow_processor]
       buffer:
         strategy: disk # Enable disk buffer for reliability
 ```
@@ -314,58 +342,51 @@ buffer:
 - Write-ahead: Persist before sending
 - Recovery: Sequential scan on restart
 
-## Dead Letter Queue (DLQ)
+## Dead Letter Queue (DLQ) (Implemented)
 
-Planned. All processing errors are automatically routed to the DLQ:
+Processing errors are automatically routed to system channels:
 
 ```text
 ┌─────────┐     ┌───────────┐     ┌──────┐
 │ Source  │────▶│ Transform │────▶│ Sink │
 └────┬────┘     └─────┬─────┘     └───┬──┘
-     │ error          │ error         │ error
-     └────────────────┴───────────────┘
-                      │
-                      ▼
-            ┌─────────────────┐
-            │ internal::dlq   │
-            └────────┬────────┘
-                     │
-                     ▼
-            ┌─────────────────┐
-            │  blackhole/file │  (configurable)
-            └─────────────────┘
+     │                │ error         │ error
+     │                ├───────────────┤
+     │                │               │
+     │                ▼               ▼
+     │      ┌─────────────────┐ ┌─────────────────┐
+     │      │ source::system::dlq │ │ source::system::event │
+     │      │  (original msg) │ │  (error details)│
+     │      └─────────────────┘ └─────────────────┘
+     │
+     └─────▶ source::system::event (error details only)
 ```
 
-The `internal::dlq` source can be connected to any sink for custom handling:
+**Routing behavior**:
+- Transform/Sink errors → DLQ (original message) + Event (error details)
+- Buffer overflow (Lagged) → Event (error details) + Notify (user alert)
+
+The `source::system::dlq` source can be connected to any sink for custom handling:
 
 ```yaml
 pipeline:
-  sources:
-    - id: internal::dlq
-      type: internal
+  transforms:
+    - id: dlq_to_file
+      inputs: [source::system::dlq]
+      outputs: [dlq_file]
 
   sinks:
     - id: dlq_file
       type: file
-      inputs: [internal::dlq]
       config:
         path: "./dead_letters.jsonl"
-        rotate:
-          max_size_mb: 100
-          max_files: 5
 ```
 
 ### Cycle Prevention
 
-Internal routing tracks `chain_depth` to prevent infinite loops:
-
-```rust
-if message.meta.chain_depth >= config.max_chain_depth {
-    dlq.send(DeadLetter::chain_depth_exceeded(message));
-    continue;
-}
-message.meta.chain_depth += 1;
-```
+Messages originating from `source::system::dlq` are not re-routed to DLQ on failure
+to prevent infinite loops. The `chain_depth` field in message metadata provides
+additional protection (max depth: 8).
 
 ## Core Traits
 

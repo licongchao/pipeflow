@@ -20,6 +20,7 @@ pipeline:
     # -------------------------------------------------------------------------
     - id: remap_crypto_currency
       inputs: [bitcoin_api, ethereum_api]
+      outputs: [console_output, crypto_currency_file_output]
       steps:
         - type: remap
           config:
@@ -47,11 +48,36 @@ pipeline:
             keep_unmapped: false
 
     # -------------------------------------------------------------------------
-    # Filter: Significant price changes
+    # Schema Map: crypto data -> Event schema
     # -------------------------------------------------------------------------
-    - id: filter_significant_change
-      inputs: [remap_crypto_currency]
+    - id: to_event
+      inputs: [bitcoin_api, ethereum_api]
+      outputs: [event_file_output]
       steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].rank"
+                to: "$.rank"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+              - from: "alternative.me"
+                to: "$.source"
+            keep_unmapped: false
         - type: filter
           config:
             mode: or
@@ -65,13 +91,6 @@ pipeline:
               - field: "$.percent_change_1h"
                 operator: abs_gt
                 value: 4
-
-    # -------------------------------------------------------------------------
-    # Schema Map: crypto data -> Event schema
-    # -------------------------------------------------------------------------
-    - id: to_event
-      inputs: [filter_significant_change]
-      steps:
         - type: remap
           config:
             mappings:
@@ -88,11 +107,49 @@ pipeline:
             keep_unmapped: false
 
     # -------------------------------------------------------------------------
-    # Schema Map: crypto data -> Alert schema
+    # Schema Map: crypto data -> Notify schema
     # -------------------------------------------------------------------------
     - id: to_alert
-      inputs: [filter_significant_change]
+      inputs: [bitcoin_api, ethereum_api]
+      outputs: [notify_file_output]
       steps:
+        - type: remap
+          config:
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].rank"
+                to: "$.rank"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+              - from: "alternative.me"
+                to: "$.source"
+            keep_unmapped: false
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.percent_change_7d"
+                operator: abs_gt
+                value: 2
+              - field: "$.percent_change_24h"
+                operator: abs_gt
+                value: 3
+              - field: "$.percent_change_1h"
+                operator: abs_gt
+                value: 4
         - type: remap
           config:
             mappings:
@@ -110,31 +167,14 @@ pipeline:
     # All remapped data -> Console (for monitoring)
     - id: console_output
       type: console
-      inputs: [remap_crypto_currency]
       config:
         format: text
 
     # Crypto currency data -> TSV file (append mode for time series)
     - id: crypto_currency_file_output
       type: file
-      inputs: [remap_crypto_currency]
       config:
         path: "./data/crypto_prices.tsv"
         format: tsv
         append: true
         include_header: true
-
-    # -------------------------------------------------------------------------
-    # Internal Sinks - Route to internal channels
-    # -------------------------------------------------------------------------
-    - id: send_to_event
-      type: internal
-      inputs: [to_event]
-      config:
-        target: "internal::event"
-
-    - id: send_to_alert
-      type: internal
-      inputs: [to_alert]
-      config:
-        target: "internal::alert"

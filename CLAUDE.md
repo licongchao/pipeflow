@@ -49,7 +49,7 @@ cargo run -- -v run examples/http_to_console.yaml  # Verbose/debug output
 **Sources** (src/source/):
 
 - `http_client` - HTTP polling with configurable interval (feature-gated)
-- `internal` - Built-in internal sources (`internal::dlq`, `internal::event`, `internal::alert`)
+- System sources (implicit): `source::system::dlq`, `source::system::event`, `source::system::notify`
 
 **Transforms** (src/transform/):
 
@@ -63,7 +63,7 @@ cargo run -- -v run examples/http_to_console.yaml  # Verbose/debug output
 - `file` - JSONL/TSV/CSV file output
 - `sql` - SQLite/PostgreSQL database output (feature-gated: `database`)
 - `blackhole` - discard messages
-- `internal` - route to internal sources
+- System sinks (implicit): `sink::system::dlq`, `sink::system::event`, `sink::system::notify`
 
 ### Channel Architecture
 

@@ -1,21 +1,19 @@
-global:
+system:
   output_buffer_size: 128
 pipeline:
   sinks:
-     # Event data -> JSONL file (Shared output)
+    # Event data -> JSONL file (Shared output)
     - id: event_file_output
       type: file
-      inputs: [internal::event]
       config:
         path: "./data/events.jsonl"
         format: jsonl
         append: true
 
-    # Alert data -> JSONL file (Shared output)
-    - id: alert_file_output
+    # Notify data -> JSONL file (Shared output)
+    - id: notify_file_output
       type: file
-      inputs: [internal::alert]
       config:
-        path: "./data/alerts.jsonl"
+        path: "./data/notifies.jsonl"
         format: jsonl
         append: true

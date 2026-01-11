@@ -12,12 +12,12 @@ Source → Transform → Sink
 
 ## Features
 
-- **YAML Configuration**: Declarative pipeline definition with DAG validation (duplicate IDs, missing inputs, cycles)
+- **YAML Configuration**: Declarative pipeline definition with DAG validation (duplicate IDs, missing inputs/outputs, cycles)
 - **Fan-out**: One source can broadcast to multiple sinks
 - **Configurable Broadcast Capacity**: Tune `output_buffer_size` (source/transform broadcast)
 - **Built-in Nodes**:
-  - Sources: `http_client`, `internal`
-  - Sinks: `console`, `file`, `blackhole`, `internal`
+  - Sources: `http_client`
+  - Sinks: `console`, `file`, `blackhole`
 - **CLI**: `run`, `config validate`, `config show`
 
 ## Feature Flags
@@ -53,7 +53,7 @@ cargo add pipeflow
 Create a pipeline configuration file `pipeline.yaml`:
 
 ```yaml
-global:
+system:
   # output_buffer_size: broadcast channel capacity for sources/transforms (default: 1024)
   output_buffer_size: 1024
 
@@ -65,40 +65,28 @@ pipeline:
         url: "https://httpbin.org/json"
         interval: "10s"
 
-  sinks:
-    - id: console
-      type: console
+  transforms:
+    - id: pass_through
       inputs: [api_poller]
-      config:
-        format: pretty
-```
-
-#### Wiring Nodes: `inputs` vs `outputs`
-
-Pipeflow supports two equivalent ways to define edges:
-
-- **Pull-style (recommended)**: declare `inputs` on transforms/sinks.
-- **Push-style**: declare `outputs` on sources/transforms and omit `inputs` on consumers.
-  Pipeflow will normalize `outputs` into downstream `inputs` at load time.
-
-Example (push-style):
-
-```yaml
-pipeline:
-  sources:
-    - id: api_poller
-      type: http_client
       outputs: [console]
-      config:
-        url: "https://httpbin.org/json"
 
   sinks:
     - id: console
       type: console
-      # inputs omitted: will be filled from outputs during normalization
       config:
         format: pretty
 ```
+
+#### Wiring Nodes
+
+Pipeflow wiring is `source -> transform -> sink`:
+
+- Transforms declare `inputs` (one or more sources).
+- Transforms declare `outputs` (one or more sinks).
+- Transform `inputs` reference sources only (no transform-to-transform wiring).
+- Transforms may omit `steps` to act as pass-through nodes.
+- Sources do not declare `inputs` or `outputs`.
+- Sinks do not declare `inputs`; their target is defined by sink type/config (e.g. file path).
 
 #### Loading from a directory
 
@@ -133,26 +121,22 @@ async fn main() -> Result<()> {
 
 ### Sources
 
-| Type          | Description                                             | Status      |
-| ------------- | ------------------------------------------------------- | ----------- |
-| `internal`    | Built-in internal sources (`internal::dlq/event/alert`) | Implemented |
-| `http_client` | HTTP polling                                            | Implemented |
-| `http_server` | HTTP push/webhook                                       | Planned     |
-| `sql`         | SQL polling                                             | Implemented |
-| `file`        | File watching                                           | Planned     |
-| `websocket`   | WebSocket streaming                                     | Planned     |
+| Type          | Description         | Status      |
+| ------------- | ------------------- | ----------- |
+| `http_client` | HTTP polling        | Implemented |
+| `http_server` | HTTP push/webhook   | Planned     |
+| `sql`         | SQL polling         | Implemented |
+| `file`        | File watching       | Planned     |
+| `websocket`   | WebSocket streaming | Planned     |
 
-**Internal Sources** (fixed IDs):
+**System Sources** (implicit, fixed IDs):
 
-- `internal::dlq` - Dead Letter Queue
-- `internal::event` - System events
-- `internal::alert` - Alert notifications
+- `source::system::dlq` - Dead Letter Queue
+- `source::system::event` - System events
+- `source::system::notify` - Notifications
 
-To route pipeline data into an internal channel, use the `internal` sink with a `target`
-and make sure the corresponding internal source is configured (e.g., `internal::event`).
-
-Note: An `internal` sink **without** a `target` is treated as a convenience and is normalized
-to a `console` sink with `format: json`.
+System sources are always available and emit into their corresponding system sinks by default.
+You can consume a system source in your pipeline by referencing it in a transform `inputs`.
 
 ### Transforms
 
@@ -173,7 +157,23 @@ to a `console` sink with `format: json`.
 | `redis`     | Redis operations         | Planned     |
 | `notify`    | Email/Telegram/Webhook   | Planned     |
 | `http_api`  | HTTP API calls           | Planned     |
-| `internal`  | Route to internal source | Implemented |
+
+**System Sinks** (implicit, fixed IDs):
+
+- `sink::system::dlq` - Default DLQ output (`data/system_dlq.jsonl`)
+- `sink::system::event` - Default event output (`data/system_event.jsonl`)
+- `sink::system::notify` - Default notify output (`data/system_notify.jsonl`)
+
+You can override the base directory with `PIPEFLOW_SYSTEM_SINK_DIR` or configure paths in `system.sinks`.
+
+```yaml
+system:
+  sinks:
+    dir: ./data
+    dlq: ./data/custom_dlq.jsonl
+    event: ./data/custom_event.jsonl
+    notify: ./data/custom_notify.jsonl
+```
 
 #### Console Sink Configuration
 
@@ -196,7 +196,7 @@ Pipeflow uses `tokio::sync::broadcast` channels to connect nodes that can emit m
 (sources/transforms). You can tune the broadcast capacity via `output_buffer_size`.
 
 ```yaml
-global:
+system:
   output_buffer_size: 1024 # broadcast channel capacity for sources/transforms
 ```
 
@@ -207,12 +207,12 @@ Notes:
 
 ## Dead Letter Queue
 
-The `internal::dlq` source is implemented and can be wired to any sink. Chain-depth protection
-prevents infinite loops when messages are routed through internal sources (max depth: 8).
+The `source::system::dlq` source is implemented and can be wired to any sink. Chain-depth protection
+prevents infinite loops when messages are routed through system sources (max depth: 8).
 
 **Current status:**
 
-- `internal::dlq` source: Implemented
+- `source::system::dlq` source: Implemented
 - Chain-depth protection: Implemented
 - Automatic DLQ routing on transform errors: Planned (errors are currently logged)
 
@@ -237,7 +237,7 @@ pipeflow config show config.yaml --format yaml
 Notes:
 
 - `pipeflow config validate` checks YAML structure and pipeline wiring (IDs, references, cycles,
-  internal routing). It does **not** validate node-specific `config` contents (e.g. required
+  system routing). It does **not** validate node-specific `config` contents (e.g. required
   `http_client.url`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
 - If you use directory-based configs, `config show` displays the merged + normalized result.
 

@@ -49,6 +49,7 @@ pipeline:
   transforms:
     - id: filter
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -58,7 +59,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [filter]
       config:
         path: "{}"
 "#,
@@ -114,6 +114,7 @@ pipeline:
   transforms:
     - id: filter
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -123,7 +124,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [filter]
       config:
         path: "{}"
 "#,
@@ -184,6 +184,7 @@ pipeline:
   transforms:
     - id: remap
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: remap
           config:
@@ -197,7 +198,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [remap]
       config:
         path: "{}"
 "#,
@@ -262,6 +262,7 @@ pipeline:
   transforms:
     - id: pipeline
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -280,7 +281,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [pipeline]
       config:
         path: "{}"
 "#,
@@ -346,6 +346,7 @@ pipeline:
   transforms:
     - id: filter
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -360,7 +361,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [filter]
       config:
         path: "{}"
 "#,
@@ -420,6 +420,7 @@ pipeline:
   transforms:
     - id: filter
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -434,7 +435,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [filter]
       config:
         path: "{}"
 "#,
@@ -499,6 +499,7 @@ pipeline:
   transforms:
     - id: filter
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -508,7 +509,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [filter]
       config:
         path: "{}"
 "#,
@@ -568,6 +568,7 @@ pipeline:
   transforms:
     - id: filter
       inputs: [source]
+      outputs: [sink]
       steps:
         - type: filter
           config:
@@ -577,7 +578,6 @@ pipeline:
   sinks:
     - id: sink
       type: file
-      inputs: [filter]
       config:
         path: "{}"
 "#,
