@@ -1,0 +1,26 @@
+pipeline:
+  sources:
+    - id: redis_in
+      type: redis
+      config:
+        url: "redis://127.0.0.1:6379/0"
+        key: "pipeflow:input"
+        mode: poll
+        interval: "1s"
+        parse_json: false
+
+  transforms:
+    - id: pass_through
+      inputs: [redis_in]
+      outputs: [redis_out]
+
+  sinks:
+    - id: redis_out
+      type: redis
+      config:
+        url: "redis://127.0.0.1:6379/0"
+        key:
+          value: "pipeflow:output"
+        value:
+          from: "$.value"
+        ttl: "30s"

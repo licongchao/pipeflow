@@ -268,6 +268,23 @@ impl Engine {
                     ))
                 }
             }
+            "redis" => {
+                #[cfg(feature = "redis")]
+                {
+                    use crate::source::redis::{RedisSource, RedisSourceConfig};
+                    let redis_config: RedisSourceConfig = serde_yaml::from_value(config.clone())
+                        .map_err(|e| Error::config(format!("Invalid redis config: {}", e)))?;
+                    let source = RedisSource::new(id, redis_config)?;
+                    Ok(Arc::new(source))
+                }
+                #[cfg(not(feature = "redis"))]
+                {
+                    let _ = config;
+                    Err(Error::config(
+                        "Source type 'redis' requires feature 'redis'",
+                    ))
+                }
+            }
             "file" => {
                 #[cfg(feature = "file")]
                 {
@@ -444,6 +461,21 @@ impl Engine {
                     Err(Error::config(
                         "Sink type 'http_client' requires feature 'http-client'",
                     ))
+                }
+            }
+            "redis" => {
+                #[cfg(feature = "redis")]
+                {
+                    use crate::sink::redis::{RedisSink, RedisSinkConfig};
+                    let redis_config: RedisSinkConfig =
+                        serde_yaml::from_value(config.config.clone())
+                            .map_err(|e| Error::config(format!("Invalid redis config: {}", e)))?;
+                    let sink = RedisSink::new(&config.id, redis_config).await?;
+                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                }
+                #[cfg(not(feature = "redis"))]
+                {
+                    Err(Error::config("Sink type 'redis' requires feature 'redis'"))
                 }
             }
             other => Err(Error::config(format!("Unknown sink type: {}", other))),

@@ -16,8 +16,8 @@ Source → Transform → Sink
 - **Fan-out**: One source can broadcast to multiple sinks
 - **Configurable Broadcast Capacity**: Tune `output_buffer_size` (source/transform broadcast)
 - **Built-in Nodes**:
-  - Sources: `http_client`
-  - Sinks: `console`, `file`, `blackhole`
+  - Sources: `http_client`, `redis`, `sql`
+  - Sinks: `console`, `file`, `blackhole`, `redis`, `sql`
 - **CLI**: `run`, `config validate`, `config show`
 
 ## Feature Flags
@@ -26,6 +26,7 @@ Pipeflow uses Cargo features to keep optional dependencies behind flags.
 
 - `http-client` (default): Enables the `http_client` source.
 - `file` (default): Enables the `file` sink.
+- `redis`: Enables the `redis` source and sink.
 
 Core-only build (no optional sources/sinks):
 
@@ -125,6 +126,7 @@ async fn main() -> Result<()> {
 | ------------- | ------------------- | ----------- |
 | `http_client` | HTTP polling        | Implemented |
 | `http_server` | HTTP push/webhook   | Planned     |
+| `redis`       | Redis GET polling   | Implemented |
 | `sql`         | SQL polling         | Implemented |
 | `file`        | File watching       | Planned     |
 | `websocket`   | WebSocket streaming | Planned     |
@@ -154,7 +156,7 @@ You can consume a system source in your pipeline by referencing it in a transfor
 | `console`   | Print to stdout        | Implemented |
 | `file`      | Write to file          | Implemented |
 | `sql`       | SQL Database insert    | Implemented |
-| `redis`     | Redis operations       | Planned     |
+| `redis`     | Redis operations       | Implemented |
 | `notify`    | Email/Telegram/Webhook | Planned     |
 | `http_api`  | HTTP API calls         | Planned     |
 
@@ -189,6 +191,25 @@ system:
 | `format`         | `jsonl` | Output format: `jsonl`, `tsv`, `csv`          |
 | `append`         | `true`  | Append to existing file; `false` to overwrite |
 | `include_header` | `false` | Include header row for TSV/CSV formats        |
+
+#### Redis Source Configuration
+
+| Parameter     | Default | Description                                  |
+| ------------- | ------- | -------------------------------------------- |
+| `url`         | —       | Redis connection URL                         |
+| `key`         | —       | Key to fetch                                 |
+| `mode`        | `poll`  | `poll` or `oneshot`                          |
+| `interval`    | `5s`    | Poll interval (only for `poll` mode)         |
+| `parse_json`  | `true`  | Parse JSON values when possible              |
+
+#### Redis Sink Configuration
+
+| Parameter | Default | Description                                   |
+| --------- | ------- | --------------------------------------------- |
+| `url`     | —       | Redis connection URL                          |
+| `key`     | —       | Key mapping (`from` or `value`)               |
+| `value`   | —       | Value mapping (`from` or `value`)             |
+| `ttl`     | —       | Optional TTL for `SETEX` (e.g. `30s`, `5m`)    |
 
 ## Broadcast Buffer Configuration
 

@@ -10,6 +10,7 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | ---------------------- | ----------------------------------------------------------------------------------- |
 | `http_to_console.yaml` | Basic HTTP polling with console output. Comprehensive comments explain all options. |
 | `dlq_handling.yaml`    | Dead Letter Queue setup for error message handling.                                 |
+| `redis_get_set.yaml`   | Redis GET polling with SET + TTL output.                                            |
 
 ### Intermediate
 
