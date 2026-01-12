@@ -121,7 +121,7 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 | `http_client` | HTTP polling        | url, interval, headers | Implemented |
 | `http_server` | HTTP push/webhook   | bind, path, auth       | Planned     |
 | `sql`         | SQL polling         | connection, query      | Implemented |
-| `file`        | File watching       | path, mode             | Planned     |
+| `file`        | File watching       | path, mode             | Implemented |
 | `websocket`   | WebSocket streaming | url, subscribe_msg     | Planned     |
 
 #### System Sources

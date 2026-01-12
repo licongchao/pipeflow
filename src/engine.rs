@@ -268,6 +268,21 @@ impl Engine {
                     ))
                 }
             }
+            "file" => {
+                #[cfg(feature = "file")]
+                {
+                    use crate::source::file::{FileSource, FileSourceConfig};
+                    let file_config: FileSourceConfig = serde_yaml::from_value(config.clone())
+                        .map_err(|e| Error::config(format!("Invalid file config: {}", e)))?;
+                    let source = FileSource::new(id, file_config)?;
+                    Ok(Arc::new(source))
+                }
+                #[cfg(not(feature = "file"))]
+                {
+                    let _ = config;
+                    Err(Error::config("Source type 'file' requires feature 'file'"))
+                }
+            }
             other => Err(Error::config(format!("Unknown source type: {}", other))),
         }
     }

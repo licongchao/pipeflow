@@ -7,6 +7,8 @@ use tokio::sync::broadcast;
 use crate::error::Result;
 use crate::message::SharedMessage;
 
+#[cfg(feature = "file")]
+pub mod file;
 #[cfg(feature = "http-client")]
 pub mod http_client;
 #[cfg(feature = "database")]
