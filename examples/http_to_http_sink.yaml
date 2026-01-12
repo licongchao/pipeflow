@@ -98,6 +98,12 @@ pipeline:
           # Authorization: "Bearer ${WEBHOOK_TOKEN}"  # Use env var for secrets
           X-Source: "pipeflow"
 
+        # Authentication (optional)
+        # Supports: basic, bearer, api_key, header
+        # auth:
+        #   type: bearer
+        #   token: "my-secret-token"
+
         # Field mappings - build custom request body
         # If omitted, sends the entire payload as-is
         fields:

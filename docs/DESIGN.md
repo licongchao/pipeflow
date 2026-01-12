@@ -116,13 +116,13 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 
 ### Sources
 
-| Type          | Description         | Key Config             | Status      |
-| ------------- | ------------------- | ---------------------- | ----------- |
-| `http_client` | HTTP polling        | url, interval, headers | Implemented |
-| `http_server` | HTTP push/webhook   | bind, path, auth       | Planned     |
-| `sql`         | SQL polling         | connection, query      | Implemented |
-| `file`        | File watching       | path, mode             | Implemented |
-| `websocket`   | WebSocket streaming | url, subscribe_msg     | Planned     |
+| Type          | Description         | Key Config                   | Status      |
+| ------------- | ------------------- | ---------------------------- | ----------- |
+| `http_client` | HTTP polling        | url, interval, headers, auth | Implemented |
+| `http_server` | HTTP push/webhook   | bind, path, auth             | Planned     |
+| `sql`         | SQL polling         | connection, query            | Implemented |
+| `file`        | File watching       | path, mode                   | Implemented |
+| `websocket`   | WebSocket streaming | url, subscribe_msg           | Planned     |
 
 #### System Sources
 

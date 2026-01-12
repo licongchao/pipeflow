@@ -49,6 +49,8 @@
 pub mod config;
 pub mod engine;
 pub mod error;
+#[cfg(feature = "http-client")]
+pub mod http;
 pub mod message;
 pub mod sink;
 pub mod source;

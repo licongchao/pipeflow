@@ -13,6 +13,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
+use crate::http::auth::AuthConfig;
 use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 
@@ -30,6 +31,9 @@ pub struct HttpClientConfig {
     /// Optional request headers
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// Optional authentication configuration
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthConfig>,
 }
 
 fn default_interval() -> Duration {
@@ -47,6 +51,7 @@ impl Default for HttpClientConfig {
             interval: Duration::from_secs(60),
             method: "GET".to_string(),
             headers: HashMap::new(),
+            auth: None,
         }
     }
 }
@@ -99,6 +104,11 @@ impl HttpClientConfig {
                 ))
             })?;
             headers.insert(name, val);
+        }
+
+        // Apply authentication if configured
+        if let Some(ref auth) = self.auth {
+            auth.apply_to_headers(&mut headers)?;
         }
 
         Ok(headers)
@@ -796,5 +806,36 @@ mod tests {
             .await
             .expect("Source should shut down gracefully")
             .expect("Source task should succeed");
+    }
+
+    #[tokio::test]
+    async fn test_fetch_with_auth() {
+        use wiremock::matchers::header;
+
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/secure"))
+            .and(header("Authorization", "Basic dXNlcjpwYXNz")) // user:pass
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "secure_data": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            url: format!("{}/secure", mock_server.uri()),
+            auth: Some(AuthConfig::Basic {
+                username: "user".to_string(),
+                password: "pass".to_string(),
+            }),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await.unwrap();
+        assert_eq!(result["secure_data"], true);
     }
 }

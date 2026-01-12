@@ -37,6 +37,7 @@ use serde_json::Value;
 use tracing::info;
 
 use crate::error::{Error, Result};
+use crate::http::auth::AuthConfig;
 use crate::message::SharedMessage;
 use crate::sink::Sink;
 use crate::transform::value::ValueSource;
@@ -88,6 +89,9 @@ pub struct HttpClientSinkConfig {
     /// If omitted, sends msg.payload directly as JSON body
     #[serde(default)]
     pub fields: Option<Vec<FieldMapping>>,
+    /// Optional authentication configuration
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AuthConfig>,
 }
 
 impl Default for HttpClientSinkConfig {
@@ -98,6 +102,7 @@ impl Default for HttpClientSinkConfig {
             headers: HashMap::new(),
             timeout: Duration::from_secs(30),
             fields: None,
+            auth: None,
         }
     }
 }
@@ -145,6 +150,12 @@ impl HttpClientSinkConfig {
             })?;
             headers.insert(name, val);
         }
+
+        // Apply authentication if configured
+        if let Some(ref auth) = self.auth {
+            auth.apply_to_headers(&mut headers)?;
+        }
+
         Ok(headers)
     }
 }
@@ -693,6 +704,33 @@ fields:
 
         let sink = HttpClientSink::new("test", cfg).unwrap();
         let msg = Arc::new(Message::new("source", json!({"data": {"user_id": 123}})));
+        let result = sink.process(msg).await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_send_with_auth() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        Mock::given(method("POST"))
+            .and(path("/secure-sink"))
+            .and(header("Authorization", "Bearer secret-token"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&mock_server)
+            .await;
+
+        let cfg = HttpClientSinkConfig {
+            url: format!("{}/secure-sink", mock_server.uri()),
+            auth: Some(AuthConfig::Bearer {
+                token: "secret-token".to_string(),
+            }),
+            ..Default::default()
+        };
+
+        let sink = HttpClientSink::new("test", cfg).unwrap();
+        let msg = Arc::new(Message::new("source", json!({})));
         let result = sink.process(msg).await;
         assert!(result.is_ok());
     }
