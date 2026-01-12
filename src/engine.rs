@@ -428,6 +428,24 @@ impl Engine {
                     Err(Error::config("Sink type 'sql' requires feature 'database'"))
                 }
             }
+            "http_client" | "http" => {
+                #[cfg(feature = "http-client")]
+                {
+                    use crate::sink::http_client::{HttpClientSink, HttpClientSinkConfig};
+                    let http_config: HttpClientSinkConfig =
+                        serde_yaml::from_value(config.config.clone()).map_err(|e| {
+                            Error::config(format!("Invalid http_client config: {}", e))
+                        })?;
+                    let sink = HttpClientSink::new(&config.id, http_config)?;
+                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                }
+                #[cfg(not(feature = "http-client"))]
+                {
+                    Err(Error::config(
+                        "Sink type 'http_client' requires feature 'http-client'",
+                    ))
+                }
+            }
             other => Err(Error::config(format!("Unknown sink type: {}", other))),
         }
     }

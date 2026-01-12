@@ -261,15 +261,15 @@ transforms:
 
 ### Sinks
 
-| Type        | Description            | Status      |
-| ----------- | ---------------------- | ----------- |
-| `blackhole` | Discard (default DLQ)  | Implemented |
-| `console`   | Print to stdout        | Implemented |
-| `file`      | Write to file          | Implemented |
-| `sql`       | SQL Database insert    | Implemented |
-| `redis`     | Redis operations       | Planned     |
-| `notify`    | Email/Telegram/Webhook | Planned     |
-| `http_api`  | HTTP API calls         | Planned     |
+| Type          | Description            | Status      |
+| ------------- | ---------------------- | ----------- |
+| `blackhole`   | Discard (default DLQ)  | Implemented |
+| `console`     | Print to stdout        | Implemented |
+| `file`        | Write to file          | Implemented |
+| `sql`         | SQL Database insert    | Implemented |
+| `redis`       | Redis operations       | Planned     |
+| `notify`      | Email/Telegram/Webhook | Planned     |
+| `http_client` | HTTP API calls         | Implemented |
 
 ## Buffer
 

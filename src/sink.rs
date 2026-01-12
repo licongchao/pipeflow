@@ -9,6 +9,8 @@ pub mod blackhole;
 pub mod console;
 #[cfg(feature = "file")]
 pub mod file;
+#[cfg(feature = "http-client")]
+pub mod http_client;
 #[cfg(feature = "database")]
 pub mod sql;
 pub mod system;
