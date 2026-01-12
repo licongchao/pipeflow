@@ -78,4 +78,4 @@ pipeline:
     - id: console_out
       type: console
       config:
-        format: json_pretty
+        format: pretty

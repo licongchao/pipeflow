@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+use Chinese to response.
+
 ## Project Structure & Module Organization
 - `src/` contains the core pipeline engine, config parsing, and node implementations (sources, transforms, sinks).
 - `tests/` holds integration tests; unit tests live alongside code in `src/`.

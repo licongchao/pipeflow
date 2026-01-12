@@ -18,8 +18,17 @@ use crate::source::system::{DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE
 use crate::source::{MessageSender, SendHook, Source};
 use crate::transform::Transform;
 
-/// Default buffer size for system channels (DLQ, Event, Notify)
-const DEFAULT_SYSTEM_CHANNEL_SIZE: usize = 256;
+const MAX_CHAIN_DEPTH: u8 = 8;
+
+fn should_route_to_dlq(msg: &Message) -> bool {
+    msg.meta.source_node != DLQ_SOURCE_ID && msg.meta.chain_depth < MAX_CHAIN_DEPTH
+}
+
+fn bump_chain_depth(msg: &Message) -> Message {
+    let mut updated = msg.clone();
+    updated.meta.chain_depth = updated.meta.chain_depth.saturating_add(1);
+    updated
+}
 
 /// Pipeline metrics for observability
 ///
@@ -209,9 +218,10 @@ impl Engine {
 
     /// Setup system channels for built-in sources
     fn setup_system_channels(&mut self) {
-        let (dlq_tx, dlq_rx) = mpsc::channel::<Message>(DEFAULT_SYSTEM_CHANNEL_SIZE);
-        let (event_tx, event_rx) = mpsc::channel::<Event>(DEFAULT_SYSTEM_CHANNEL_SIZE);
-        let (notify_tx, notify_rx) = mpsc::channel::<Notify>(DEFAULT_SYSTEM_CHANNEL_SIZE);
+        let channel_size = self.config.system.channel_size();
+        let (dlq_tx, dlq_rx) = mpsc::channel::<Message>(channel_size);
+        let (event_tx, event_rx) = mpsc::channel::<Event>(channel_size);
+        let (notify_tx, notify_rx) = mpsc::channel::<Notify>(channel_size);
 
         self.system_channels = Some(SystemChannels {
             dlq: dlq_tx,
@@ -740,8 +750,8 @@ impl Engine {
                                         let _ = ch.event.send(event).await;
 
                                         // Send original message to DLQ (skip if from DLQ)
-                                        if msg.meta.source_node != DLQ_SOURCE_ID {
-                                            let _ = ch.dlq.send((*msg).clone()).await;
+                                        if should_route_to_dlq(&msg) {
+                                            let _ = ch.dlq.send(bump_chain_depth(&msg)).await;
                                             metrics.record_dlq();
                                         }
                                     }
@@ -924,9 +934,9 @@ impl Engine {
                                     let _ = channels.event.send(event).await;
 
                                     // Send original message to DLQ (skip if from DLQ to prevent loop)
-                                    if msg.meta.source_node != DLQ_SOURCE_ID {
+                                    if should_route_to_dlq(&msg) {
                                         if let Err(send_err) =
-                                            channels.dlq.send((*msg).clone()).await
+                                            channels.dlq.send(bump_chain_depth(&msg)).await
                                         {
                                             tracing::warn!(
                                                 sink_id = %sink_id_clone,
@@ -999,9 +1009,8 @@ impl Engine {
         source_handles: Vec<JoinHandle<()>>,
         transform_handles: Vec<JoinHandle<()>>,
         sink_handles: Vec<JoinHandle<()>>,
+        shutdown_timeout: tokio::time::Duration,
     ) {
-        let shutdown_timeout = tokio::time::Duration::from_secs(5);
-
         // Helper to shutdown a batch of handles
         async fn shutdown_batch(
             handles: Vec<JoinHandle<()>>,
@@ -1140,7 +1149,14 @@ impl Engine {
         drop(node_channels);
 
         // Graceful shutdown: sources -> transforms -> sinks
-        Self::graceful_shutdown_all(source_handles, transform_handles, sink_handles).await;
+        let shutdown_timeout = self.config.system.shutdown_timeout();
+        Self::graceful_shutdown_all(
+            source_handles,
+            transform_handles,
+            sink_handles,
+            shutdown_timeout,
+        )
+        .await;
 
         tracing::info!("Pipeline shutdown complete");
         Ok(())

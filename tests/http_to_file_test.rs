@@ -12,8 +12,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -22,6 +20,10 @@ use wiremock::{Mock, ResponseTemplate};
 /// Verifies that messages are written to the file in JSONL format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_basic_file_writing() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -62,7 +64,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content to appear instead of sleeping blindly
-    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+    let content = common::wait_for_file_content(&output_path, common::default_test_timeout()).await;
 
     // Shutdown gracefully
     let _ = shutdown_tx.send(());
@@ -89,6 +91,10 @@ pipeline:
 /// Verifies that multiple poll cycles result in multiple lines in the file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multiple_messages_accumulate() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -127,7 +133,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 3 lines
-    let lines = common::wait_for_lines(&output_path, 3, Duration::from_secs(5)).await;
+    let lines = common::wait_for_lines(&output_path, 3, common::default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -152,6 +158,10 @@ pipeline:
 /// Verifies that append=false overwrites the file on startup.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_overwrite_mode() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -199,22 +209,13 @@ pipeline:
     // on sink init.
 
     // We'll loop until we see "new": true
-    let start = std::time::Instant::now();
-    let mut success = false;
-    while start.elapsed() < Duration::from_secs(5) {
-        match std::fs::read_to_string(&output_path) {
-            Ok(content)
-                if content.contains(r#""new":true"#) && !content.contains("existing content") =>
-            {
-                success = true;
-                break;
-            }
-            _ => {}
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let content =
+        common::wait_for_file_condition(&output_path, common::default_test_timeout(), |content| {
+            content.contains(r#""new":true"#) && !content.contains("existing content")
+        })
+        .await;
     assert!(
-        success,
+        content.contains(r#""new":true"#) && !content.contains("existing content"),
         "File should contain new content and NO old content"
     );
 
@@ -228,6 +229,10 @@ pipeline:
 /// Verifies that messages are written in tab-separated values format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_tsv_format() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.tsv");
 
@@ -268,7 +273,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content to appear
-    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+    let content = common::wait_for_file_content(&output_path, common::default_test_timeout()).await;
 
     // Shutdown gracefully
     let _ = shutdown_tx.send(());
@@ -292,6 +297,10 @@ pipeline:
 /// Verifies that messages are written in comma-separated values format.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_csv_format() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.csv");
 
@@ -332,7 +341,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content to appear
-    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+    let content = common::wait_for_file_content(&output_path, common::default_test_timeout()).await;
 
     // Shutdown gracefully
     let _ = shutdown_tx.send(());
@@ -356,6 +365,10 @@ pipeline:
 /// Verifies that include_header: true writes column names as the first line.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_csv_with_header() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output_with_header.csv");
 
@@ -398,7 +411,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 2 lines (header + 1 data row)
-    let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;
+    let lines = common::wait_for_lines(&output_path, 2, common::default_test_timeout()).await;
 
     // Shutdown gracefully
     let _ = shutdown_tx.send(());
@@ -433,6 +446,10 @@ pipeline:
 /// Verifies that include_header: true writes column names as the first line for TSV.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_file_sink_tsv_with_header() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output_with_header.tsv");
 
@@ -475,7 +492,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 2 lines (header + 1 data row)
-    let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;
+    let lines = common::wait_for_lines(&output_path, 2, common::default_test_timeout()).await;
 
     // Shutdown gracefully
     let _ = shutdown_tx.send(());

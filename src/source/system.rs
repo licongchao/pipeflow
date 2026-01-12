@@ -6,6 +6,7 @@
 //! - `notify`: Notify source, receives notification messages
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -178,7 +179,7 @@ impl<T: Serialize + Send + 'static> SystemSource<T> {
                                 });
 
                             let message: SharedMessage =
-                                std::sync::Arc::new(Message::new(self.source_id, payload));
+                                Arc::new(Message::new(self.source_id, payload));
 
                             if sender.send(message).is_err() {
                                 tracing::error!(

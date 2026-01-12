@@ -300,7 +300,7 @@ prevents infinite loops when messages are routed through system sources (max dep
 
 - `source::system::dlq` source: Implemented
 - Chain-depth protection: Implemented
-- Automatic DLQ routing on transform errors: Planned (errors are currently logged)
+- Automatic DLQ routing on transform/sink errors: Implemented
 
 See `docs/DESIGN.md` for the full design.
 

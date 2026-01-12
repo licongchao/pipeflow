@@ -5,6 +5,10 @@ pipeline:
       config:
         bind: "127.0.0.1:8081"
         path: "/ingest"
+        # Optional auth:
+        # auth:
+        #   type: bearer
+        #   token: "secret-token"
 
   transforms:
     - id: pass_through

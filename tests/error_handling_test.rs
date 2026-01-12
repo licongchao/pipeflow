@@ -4,10 +4,9 @@
 //! The pipeline should mostly likely continue running or retry, depending on policy,
 //! but definitely shouldn't panic.
 
-use std::time::Duration;
+mod common;
 
-use pipeflow::config::Config;
-use pipeflow::engine::Engine;
+use common::run_engine;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -18,6 +17,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[cfg(feature = "file")]
 async fn test_http_source_500_error() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let mock_server = MockServer::start().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let output_path = temp_dir.path().join("output.jsonl");
@@ -53,21 +56,10 @@ pipeline:
         output_path.display()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
     // Let it run for a bit to encounter errors
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -87,6 +79,10 @@ pipeline:
 /// Scenario: HTTP Source returns 404 Not Found
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_http_source_404_error() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let mock_server = MockServer::start().await;
 
     Mock::given(method("GET"))
@@ -116,20 +112,9 @@ pipeline:
         mock_server.uri()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
-
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let _ = shutdown_tx.send(());
 
     let result = engine_handle.await.expect("Engine task panicked");

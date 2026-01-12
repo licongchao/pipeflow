@@ -6,13 +6,14 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ### Beginner
 
-| File                   | Description                                                                         |
-| ---------------------- | ----------------------------------------------------------------------------------- |
-| `http_to_console.yaml` | Basic HTTP polling with console output. Comprehensive comments explain all options. |
-| `http_server_to_console.yaml` | HTTP webhook input with console output. |
-| `http_server_with_auth.yaml` | HTTP webhook input with bearer authentication. |
-| `dlq_handling.yaml`    | Dead Letter Queue setup for error message handling.                                 |
-| `redis_get_set.yaml`   | Redis GET polling with SET + TTL output.                                            |
+| File                          | Description                                                                         |
+| ----------------------------- | ----------------------------------------------------------------------------------- |
+| `http_to_console.yaml`        | Basic HTTP polling with console output. Comprehensive comments explain all options. |
+| `http_server_to_console.yaml` | HTTP webhook input with console output.                                             |
+| `file_to_console.yaml`        | Read lines from a file and print them to the console.                               |
+| `dlq_handling.yaml`           | Dead Letter Queue setup for error message handling.                                 |
+| `redis_get_set.yaml`          | Redis GET polling with SET + TTL output.                                            |
+| `notify.yaml`                 | Route system notifications to email, Telegram, and webhook sinks.                   |
 
 ### Intermediate
 
@@ -22,12 +23,11 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | `mixed_topology.yaml`         | Multi-source fan-out to multiple sinks demonstrating DAG topology.                       |
 | `http_to_sqlite.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT (insert-only created_at). |
 
-### Advanced
+### Advanced / Real-World
 
-| File                           | Description                                                                 |
-| ------------------------------ | --------------------------------------------------------------------------- |
-| `Crypto/alternative_me.yaml`   | Real-world cryptocurrency API monitoring with system routing and notifications.  |
-| `Crypto/alternative_me_split/` | Same pipeline split across multiple files (demonstrates directory loading). |
+| File                             | Description                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------- |
+| `real_world/alternative_me.yaml` | Real-world cryptocurrency API monitoring with system routing and notifications. |
 
 ## How to Run
 

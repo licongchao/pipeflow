@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -31,6 +32,9 @@ pub struct HttpClientConfig {
     /// Optional request headers
     #[serde(default)]
     pub headers: HashMap<String, String>,
+    /// Max error response body length to include in errors
+    #[serde(default = "default_error_body_limit")]
+    pub error_body_limit: usize,
     /// Optional authentication configuration
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthConfig>,
@@ -44,6 +48,10 @@ fn default_method() -> String {
     "GET".to_string()
 }
 
+fn default_error_body_limit() -> usize {
+    2048
+}
+
 impl Default for HttpClientConfig {
     fn default() -> Self {
         Self {
@@ -51,6 +59,7 @@ impl Default for HttpClientConfig {
             interval: Duration::from_secs(60),
             method: "GET".to_string(),
             headers: HashMap::new(),
+            error_body_limit: default_error_body_limit(),
             auth: None,
         }
     }
@@ -81,6 +90,12 @@ impl HttpClientConfig {
                 "http_client source has unsupported 'method': {}",
                 self.method
             )));
+        }
+
+        if self.error_body_limit == 0 {
+            return Err(Error::config(
+                "http_client source requires 'error_body_limit' to be > 0",
+            ));
         }
 
         Url::parse(&self.url)
@@ -209,13 +224,11 @@ impl HttpClientSource {
 
         let status = response.status();
         if !status.is_success() {
-            const MAX_ERROR_BODY_CHARS: usize = 2048;
-
             let body = response
                 .text()
                 .await
                 .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
-            let body = truncate_for_error(&body, MAX_ERROR_BODY_CHARS);
+            let body = truncate_for_error(&body, self.config.error_body_limit);
 
             tracing::debug!(
                 source_id = %self.id,
@@ -259,7 +272,7 @@ impl HttpClientSource {
     async fn fetch_and_send(&self, sender: &MessageSender) -> bool {
         match self.fetch().await {
             Ok(payload) => {
-                let message: SharedMessage = std::sync::Arc::new(Message::new(&self.id, payload));
+                let message: SharedMessage = Arc::new(Message::new(&self.id, payload));
                 if sender.send(message).is_err() {
                     // `broadcast::Sender::send` fails when there are no active receivers.
                     // In this engine, that typically means the pipeline has no sinks wired
@@ -358,6 +371,7 @@ mod tests {
         assert_eq!(cfg.interval, Duration::from_secs(60));
         assert_eq!(cfg.method, "GET");
         assert!(cfg.headers.is_empty());
+        assert_eq!(cfg.error_body_limit, 2048);
     }
 
     #[test]
@@ -477,6 +491,18 @@ mod tests {
     }
 
     #[test]
+    fn test_new_rejects_error_body_limit_zero() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            error_body_limit: 0,
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("error_body_limit"));
+    }
+
+    #[test]
     fn test_config_deserialize_with_defaults() {
         let yaml = r#"
             url: "https://api.example.com"
@@ -486,6 +512,7 @@ mod tests {
         assert_eq!(cfg.interval, Duration::from_secs(60));
         assert_eq!(cfg.method, "GET");
         assert!(cfg.headers.is_empty());
+        assert_eq!(cfg.error_body_limit, 2048);
     }
 
     #[test]
@@ -494,6 +521,7 @@ mod tests {
             url: "https://api.example.com"
             interval: "10s"
             method: "POST"
+            error_body_limit: 512
             headers:
               Authorization: "Bearer token"
               X-Custom: "value"
@@ -502,6 +530,7 @@ mod tests {
         assert_eq!(cfg.url, "https://api.example.com");
         assert_eq!(cfg.interval, Duration::from_secs(10));
         assert_eq!(cfg.method, "POST");
+        assert_eq!(cfg.error_body_limit, 512);
         assert_eq!(cfg.headers.get("Authorization").unwrap(), "Bearer token");
         assert_eq!(cfg.headers.get("X-Custom").unwrap(), "value");
     }
@@ -735,7 +764,7 @@ mod tests {
             return;
         };
 
-        // Create a response body longer than MAX_ERROR_BODY_CHARS (2048)
+        // Create a response body longer than error_body_limit
         let long_body = "x".repeat(3000);
 
         Mock::given(method("GET"))
@@ -746,6 +775,7 @@ mod tests {
 
         let config = HttpClientConfig {
             url: format!("{}/long-error", mock_server.uri()),
+            error_body_limit: 64,
             ..Default::default()
         };
 
@@ -756,7 +786,7 @@ mod tests {
         let error_msg = result.unwrap_err().to_string();
         assert!(error_msg.contains("...(truncated)"));
         // Ensure we don't include the full 3000 chars
-        assert!(error_msg.len() < 2500);
+        assert!(error_msg.len() < 200);
     }
 
     #[tokio::test]

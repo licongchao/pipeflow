@@ -5,15 +5,16 @@
 
 mod common;
 
-use std::time::Duration;
-
-use pipeflow::config::Config;
-use pipeflow::engine::Engine;
+use common::{default_test_timeout, run_engine, wait_for_requests};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_authenticated_pipeline() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let mock_source = MockServer::start().await;
     let mock_sink = MockServer::start().await;
 
@@ -72,23 +73,12 @@ pipeline:
     );
 
     // 4. Run Engine
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
     // 5. Wait for data flow
     // Wait for source to be polled and sink to receive data
-    common::wait_for_requests(&mock_source, 1, Duration::from_secs(5)).await;
-    common::wait_for_requests(&mock_sink, 1, Duration::from_secs(5)).await;
+    wait_for_requests(&mock_source, 1, default_test_timeout()).await;
+    wait_for_requests(&mock_sink, 1, default_test_timeout()).await;
 
     // 6. Shutdown
     let _ = shutdown_tx.send(());

@@ -88,3 +88,61 @@ Slow consumers may lag and drop messages (logged as warnings).
 
 Located in `tests/`. Use wiremock for HTTP mocking, tempfile for file sink tests.
 Tests use `Engine::run_with_signal()` for controlled shutdown.
+
+## Code Style Conventions
+
+### Imports
+
+- Use top-level `use` statements for std types (e.g., `use std::sync::Arc;`)
+- Avoid inline `std::sync::Arc::new()` - prefer `Arc::new()` with top-level import
+- Group imports: std → external crates → local crate (enforced by `.rustfmt.toml`)
+
+### Component Structure
+
+All Sources, Sinks, and Transforms follow this pattern:
+
+```rust
+// 1. Config struct with serde attributes
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XxxConfig { ... }
+
+// 2. Validation method
+impl XxxConfig {
+    fn validate_and_normalize(&mut self) -> Result<()> { ... }
+}
+
+// 3. Implementation struct
+pub struct Xxx { ... }
+
+// 4. Constructor with validation
+impl Xxx {
+    pub fn new(id: impl Into<String>, config: XxxConfig) -> Result<Self> { ... }
+}
+
+// 5. Trait implementation
+#[async_trait]
+impl Source/Sink/Transform for Xxx { ... }
+```
+
+### Error Handling
+
+Use factory methods from `crate::error::Error`:
+
+- `Error::config("message")` - configuration errors
+- `Error::source("message")` - source execution errors
+- `Error::sink("message")` - sink execution errors
+- `Error::transform("message")` - transform processing errors
+
+### Logging
+
+Use structured tracing fields:
+
+- String fields: `field = %value` (Display trait)
+- Complex types: `field = ?value` (Debug trait)
+- Example: `tracing::info!(source_id = %self.id, mode = ?self.mode, "Started")`
+
+### Testing
+
+- Unit tests: `#[cfg(test)] mod tests { ... }` at file bottom
+- Use `unwrap()` in unit tests, `expect("descriptive message")` in integration tests
+- Integration tests in `tests/` directory use `common.rs` helpers

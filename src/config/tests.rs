@@ -301,6 +301,8 @@ pipeline:
 fn test_system_config_default() {
     let cfg = SystemConfig::default();
     assert_eq!(cfg.output_buffer_size(), 1024);
+    assert_eq!(cfg.channel_size(), 256);
+    assert_eq!(cfg.shutdown_timeout(), std::time::Duration::from_secs(5));
 }
 
 #[test]
@@ -376,18 +378,26 @@ pipeline:
 fn test_system_config_serde() {
     let yaml = r#"
 output_buffer_size: 2048
+channel_size: 512
+shutdown_timeout: 8s
 "#;
     let cfg: SystemConfig = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(cfg.output_buffer_size(), 2048);
+    assert_eq!(cfg.channel_size(), 512);
+    assert_eq!(cfg.shutdown_timeout(), std::time::Duration::from_secs(8));
 }
 
 #[test]
 fn test_system_config_serde_accepts_only_current_key() {
     let yaml = r#"
 output_buffer_size: 2048
+channel_size: 512
+shutdown_timeout: 8s
 "#;
     let cfg: SystemConfig = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(cfg.output_buffer_size(), 2048);
+    assert_eq!(cfg.channel_size(), 512);
+    assert_eq!(cfg.shutdown_timeout(), std::time::Duration::from_secs(8));
 }
 
 #[test]
@@ -467,10 +477,74 @@ fn test_system_config_accepts_global_alias() {
     let yaml = r#"
 global:
   output_buffer_size: 256
+  channel_size: 128
+  shutdown_timeout: 3s
 pipeline: {}
 "#;
     let config = Config::from_yaml(yaml).unwrap();
     assert_eq!(config.system.output_buffer_size(), 256);
+    assert_eq!(config.system.channel_size(), 128);
+    assert_eq!(
+        config.system.shutdown_timeout(),
+        std::time::Duration::from_secs(3)
+    );
+}
+
+#[test]
+fn test_validate_rejects_zero_system_buffers() {
+    let yaml = r#"
+system:
+  output_buffer_size: 0
+  channel_size: 0
+pipeline: {}
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let err = config.validate().unwrap_err().to_string();
+    assert!(err.contains("system.output_buffer_size"));
+}
+
+#[test]
+fn test_validate_rejects_zero_source_output_buffer() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      output_buffer_size: 0
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
+      steps: []
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let err = config.validate().unwrap_err().to_string();
+    assert!(err.contains("Source 'src1'"));
+}
+
+#[test]
+fn test_validate_rejects_zero_transform_output_buffer() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
+      output_buffer_size: 0
+      steps: []
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let err = config.validate().unwrap_err().to_string();
+    assert!(err.contains("Transform 't1'"));
 }
 
 #[test]

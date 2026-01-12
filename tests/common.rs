@@ -4,6 +4,7 @@ use pipeflow::config::Config;
 use pipeflow::engine::Engine;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 pub struct TestHarness {
@@ -30,7 +31,7 @@ impl TestHarness {
         yaml: &str,
     ) -> (
         tokio::sync::oneshot::Sender<()>,
-        tokio::task::JoinHandle<anyhow::Result<()>>,
+        JoinHandle<anyhow::Result<()>>,
     ) {
         let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
         let mut engine = Engine::from_config(config).expect("Failed to create Engine");
@@ -50,6 +51,30 @@ impl TestHarness {
     }
 }
 
+/// Start an engine from YAML and return shutdown channel + task handle.
+pub async fn run_engine(
+    yaml: &str,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    JoinHandle<anyhow::Result<()>>,
+) {
+    let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+    let mut engine = Engine::from_config(config).expect("Failed to create Engine");
+    engine.build().await.expect("Failed to build Engine");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(async move {
+        engine
+            .run_with_signal(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .map_err(anyhow::Error::from)
+    });
+
+    (shutdown_tx, handle)
+}
+
 /// Returns the default test timeout, configurable via `PIPEFLOW_TEST_TIMEOUT` env var.
 /// Default is 10 seconds.
 pub fn default_test_timeout() -> Duration {
@@ -58,6 +83,29 @@ pub fn default_test_timeout() -> Duration {
         .and_then(|s| s.parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or_else(|| Duration::from_secs(10))
+}
+
+/// Returns true when tests can bind to localhost (required for wiremock servers).
+pub fn network_tests_enabled() -> bool {
+    let skip = std::env::var("PIPEFLOW_SKIP_NETWORK_TESTS")
+        .ok()
+        .map(|val| matches!(val.as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if skip {
+        return false;
+    }
+
+    std::net::TcpListener::bind("127.0.0.1:0").is_ok()
+}
+
+/// Returns true if the caller should skip network-dependent tests.
+pub fn skip_if_no_network() -> bool {
+    if network_tests_enabled() {
+        false
+    } else {
+        eprintln!("Skipping network-dependent test: localhost bind unavailable.");
+        true
+    }
 }
 
 /// Waits for a file to exist and contain at least one line.
@@ -75,6 +123,26 @@ pub async fn wait_for_file_content(path: impl AsRef<Path>, timeout: Duration) ->
     }
 
     panic!("Timeout waiting for file content at: {}", path.display());
+}
+
+/// Waits for a file to satisfy the provided predicate.
+pub async fn wait_for_file_condition(
+    path: impl AsRef<Path>,
+    timeout: Duration,
+    predicate: impl Fn(&str) -> bool,
+) -> String {
+    let start = std::time::Instant::now();
+    let path = path.as_ref();
+
+    while start.elapsed() < timeout {
+        match std::fs::read_to_string(path) {
+            Ok(content) if predicate(&content) => return content,
+            _ => {}
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    panic!("Timeout waiting for condition at: {}", path.display());
 }
 
 /// Waits for a file to contain at least `min_lines` lines.
@@ -101,6 +169,39 @@ pub async fn wait_for_lines(
         min_lines,
         path.display()
     );
+}
+
+/// Allocate a local ephemeral port for http_server tests.
+pub fn allocate_local_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("Failed to bind to random port")
+        .local_addr()
+        .expect("Failed to read local addr")
+        .port()
+}
+
+/// POST JSON with optional bearer auth, retrying for a short period.
+pub async fn post_json_with_retry(
+    url: &str,
+    payload: &serde_json::Value,
+    bearer: Option<&str>,
+) -> reqwest::Response {
+    let client = reqwest::Client::new();
+    let mut last_err = None;
+    for _ in 0..20 {
+        let mut request = client.post(url).json(payload);
+        if let Some(token) = bearer {
+            request = request.bearer_auth(token);
+        }
+        match request.send().await {
+            Ok(response) => return response,
+            Err(err) => {
+                last_err = Some(err);
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+    panic!("Failed to POST after retries: {:?}", last_err);
 }
 
 /// Waits for the mock server to receive at least `count` requests.

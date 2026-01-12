@@ -24,6 +24,10 @@ mod common;
 /// Verifies that messages matching the filter condition are passed through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_step_passes_matching() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -89,6 +93,10 @@ pipeline:
 /// Verifies that messages not matching the filter condition are dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_step_rejects_non_matching() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -156,6 +164,10 @@ pipeline:
 /// Verifies that remap step correctly transforms field structure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_remap_step_transforms_fields() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -236,6 +248,10 @@ pipeline:
 /// Verifies that filter + remap steps work correctly when chained together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_step_filter_then_remap() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -320,6 +336,10 @@ pipeline:
 /// Verifies that all conditions must match when using AND mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_multi_conditions_and() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -394,6 +414,10 @@ pipeline:
 /// Verifies that at least one condition must match when using OR mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_multi_conditions_or() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -473,6 +497,10 @@ pipeline:
 /// Useful for detecting significant changes regardless of direction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_abs_gt_operator() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -542,6 +570,10 @@ pipeline:
 /// Verifies that matches operator correctly applies regex patterns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_filter_matches_regex_operator() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -616,6 +648,10 @@ pipeline:
 /// when count trigger is reached.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_window_count_trigger_merge() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -687,6 +723,10 @@ pipeline:
 /// Verifies that window step with select_one operation returns the first message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_window_select_first() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -748,4 +788,74 @@ pipeline:
     let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
     // First message should have seq=1
     assert_eq!(parsed["payload"]["seq"], 1);
+}
+
+/// Scenario: Window Time Trigger
+///
+/// Verifies that window step emits messages after the configured duration
+/// even if the count threshold is not reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_window_time_trigger() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "value": "timer_test"
+        })))
+        .expect(1..)
+        .mount(&harness.mock_server)
+        .await;
+
+    // Source emits every 100ms, window triggers after 800ms or 100 messages (whichever first).
+    // With 100ms interval, we should get ~8 messages before time trigger fires.
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  transforms:
+    - id: window
+      inputs: [source]
+      outputs: [sink]
+      steps:
+        - type: window
+          config:
+            size: 100
+            duration: "800ms"
+            operation: merge
+  sinks:
+    - id: sink
+      type: file
+      config:
+        path: "{}"
+"#,
+        harness.mock_server.uri(),
+        output_path.display()
+    );
+
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
+
+    // Wait for window to emit via time trigger (should happen before 100 messages)
+    let content =
+        common::wait_for_file_content(&output_path, std::time::Duration::from_secs(5)).await;
+
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok());
+
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(!lines.is_empty(), "Window should emit via time trigger");
+
+    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(parsed["payload"]["value"], "timer_test");
 }

@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::fs::{File, OpenOptions};
-use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::Mutex;
 use tracing::info;
 
@@ -54,8 +54,14 @@ pub struct FileSink {
     writer: Mutex<BufWriter<File>>,
     format: FileFormat,
     /// Track if header has been written (for TSV/CSV)
-    header_written: Mutex<bool>,
+    header_state: Mutex<HeaderState>,
     include_header: bool,
+}
+
+#[derive(Debug, Default)]
+struct HeaderState {
+    written: bool,
+    fields: Option<Vec<String>>,
 }
 
 impl FileSink {
@@ -84,10 +90,43 @@ impl FileSink {
             .await
             .map_err(|e| Error::config(format!("Failed to open file '{}': {}", config.path, e)))?;
 
-        let writer = BufWriter::new(file);
         let id = id.into();
         let mode = if config.append { "append" } else { "overwrite" };
         let format = config.format;
+        let writer = BufWriter::new(file);
+
+        let mut header_state = HeaderState::default();
+        if config.include_header
+            && let Some(separator) = separator_for(format)
+            && config.append
+        {
+            match tokio::fs::File::open(&path).await {
+                Ok(file) => {
+                    let mut reader = BufReader::new(file);
+                    let mut line = String::new();
+                    let bytes = reader.read_line(&mut line).await.map_err(|e| {
+                        Error::config(format!(
+                            "Failed to read existing header for '{}': {}",
+                            config.path, e
+                        ))
+                    })?;
+                    if bytes > 0 {
+                        let trimmed = line.trim_end_matches(['\n', '\r']);
+                        if !trimmed.is_empty() {
+                            header_state.fields = Some(parse_header_line(trimmed, separator));
+                            header_state.written = true;
+                        }
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(Error::config(format!(
+                        "Failed to open file '{}' for header inspection: {}",
+                        config.path, err
+                    )));
+                }
+            }
+        }
 
         info!(
             sink_id = %id,
@@ -102,7 +141,7 @@ impl FileSink {
             id,
             writer: Mutex::new(writer),
             format,
-            header_written: Mutex::new(false),
+            header_state: Mutex::new(header_state),
             include_header: config.include_header,
         })
     }
@@ -133,24 +172,34 @@ impl Sink for FileSink {
     }
 
     async fn process(&self, msg: SharedMessage) -> Result<()> {
-        let line = match self.format {
-            FileFormat::Jsonl => serde_json::to_string(msg.as_ref())
-                .map_err(|e| Error::sink(format!("Failed to serialize message: {}", e)))?,
-            FileFormat::Tsv => format_separated(&msg.payload, '\t'),
-            FileFormat::Csv => format_separated(&msg.payload, ','),
+        let mut header_line = None;
+        let line = if let Some(separator) = separator_for(self.format) {
+            let mut state = self.header_state.lock().await;
+
+            if self.include_header && !state.written {
+                if state.fields.is_none() {
+                    state.fields = generate_header_fields(&msg.payload);
+                }
+                if let Some(ref fields) = state.fields {
+                    header_line = Some(format_header(fields, separator));
+                    state.written = true;
+                }
+            }
+
+            if let Some(ref fields) = state.fields {
+                format_separated_with_fields(&msg.payload, separator, fields)
+            } else {
+                format_separated(&msg.payload, separator)
+            }
+        } else {
+            serde_json::to_string(msg.as_ref())
+                .map_err(|e| Error::sink(format!("Failed to serialize message: {}", e)))?
         };
 
         let mut writer = self.writer.lock().await;
 
-        // Write header if needed (TSV/CSV only, first message only)
-        if self.include_header && matches!(self.format, FileFormat::Tsv | FileFormat::Csv) {
-            let mut header_written = self.header_written.lock().await;
-            if !*header_written {
-                if let Some(header) = generate_header(&msg.payload, self.format) {
-                    Self::write_line(&mut writer, &header).await?;
-                }
-                *header_written = true;
-            }
+        if let Some(header) = header_line {
+            Self::write_line(&mut writer, &header).await?;
         }
 
         Self::write_line(&mut writer, &line).await?;
@@ -160,29 +209,68 @@ impl Sink for FileSink {
     }
 }
 
-/// Generate header line for TSV/CSV based on the JSON structure
-fn generate_header(value: &serde_json::Value, format: FileFormat) -> Option<String> {
-    let separator = match format {
-        FileFormat::Tsv => '\t',
-        FileFormat::Csv => ',',
-        FileFormat::Jsonl => return None,
-    };
-    let sep_str = separator.to_string();
+fn separator_for(format: FileFormat) -> Option<char> {
+    match format {
+        FileFormat::Tsv => Some('\t'),
+        FileFormat::Csv => Some(','),
+        FileFormat::Jsonl => None,
+    }
+}
 
+fn parse_header_line(line: &str, separator: char) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    current.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == separator {
+            fields.push(current);
+            current = String::new();
+        } else {
+            current.push(ch);
+        }
+    }
+
+    fields.push(current);
+    fields
+}
+
+/// Generate header fields for TSV/CSV based on the JSON structure
+fn generate_header_fields(value: &serde_json::Value) -> Option<Vec<String>> {
     match value {
         serde_json::Value::Object(map) => {
-            let headers: Vec<String> = map
-                .keys()
-                .map(|k| format_header_value(k, separator))
-                .collect();
-            Some(headers.join(&sep_str))
+            let headers: Vec<String> = map.keys().cloned().collect();
+            Some(headers)
         }
         serde_json::Value::Array(arr) => {
             let headers: Vec<String> = (0..arr.len()).map(|i| format!("col_{}", i)).collect();
-            Some(headers.join(&sep_str))
+            Some(headers)
         }
         _ => None,
     }
+}
+
+fn format_header(fields: &[String], separator: char) -> String {
+    let sep_str = separator.to_string();
+    fields
+        .iter()
+        .map(|k| format_header_value(k, separator))
+        .collect::<Vec<_>>()
+        .join(&sep_str)
 }
 
 /// Format a header value, escaping if necessary
@@ -192,6 +280,49 @@ fn format_header_value(value: &str, separator: char) -> String {
     } else {
         value.to_string()
     }
+}
+
+/// Format a JSON value as separated values using a fixed column order.
+fn format_separated_with_fields(
+    value: &serde_json::Value,
+    separator: char,
+    fields: &[String],
+) -> String {
+    let sep_str = separator.to_string();
+    if fields.is_empty() {
+        return String::new();
+    }
+    let mut columns = Vec::with_capacity(fields.len());
+
+    match value {
+        serde_json::Value::Object(map) => {
+            for field in fields {
+                let cell = map
+                    .get(field)
+                    .map(|v| format_value(v, separator))
+                    .unwrap_or_default();
+                columns.push(cell);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for idx in 0..fields.len() {
+                let cell = arr
+                    .get(idx)
+                    .map(|v| format_value(v, separator))
+                    .unwrap_or_default();
+                columns.push(cell);
+            }
+        }
+        _ => {
+            let first = format_value(value, separator);
+            columns.push(first);
+            while columns.len() < fields.len() {
+                columns.push(String::new());
+            }
+        }
+    }
+
+    columns.join(&sep_str)
 }
 
 /// Format a JSON value as separated values (TSV or CSV)
@@ -505,6 +636,64 @@ format: csv
     }
 
     #[tokio::test]
+    async fn test_csv_header_order_is_stable() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("ordered.csv");
+
+        let config = FileSinkConfig {
+            path: file_path.to_string_lossy().to_string(),
+            append: false,
+            format: FileFormat::Csv,
+            include_header: true,
+        };
+
+        let sink = FileSink::new("test_sink", config).await.unwrap();
+
+        let msg1 = Arc::new(Message::new("source", serde_json::json!({"b": 2, "a": 1})));
+        let msg2 = Arc::new(Message::new(
+            "source",
+            serde_json::json!({"a": 10, "b": 20}),
+        ));
+
+        sink.process(msg1).await.unwrap();
+        sink.process(msg2).await.unwrap();
+
+        let content = tokio::fs::read_to_string(&file_path).await.unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0], "a,b");
+        assert_eq!(lines[1], "1,2");
+        assert_eq!(lines[2], "10,20");
+    }
+
+    #[tokio::test]
+    async fn test_csv_append_uses_existing_header() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("existing.csv");
+        std::fs::write(&file_path, "name,score\n").unwrap();
+
+        let config = FileSinkConfig {
+            path: file_path.to_string_lossy().to_string(),
+            append: true,
+            format: FileFormat::Csv,
+            include_header: true,
+        };
+
+        let sink = FileSink::new("test_sink", config).await.unwrap();
+        let msg = Arc::new(Message::new(
+            "source",
+            serde_json::json!({"score": 10, "name": "bob"}),
+        ));
+        sink.process(msg).await.unwrap();
+
+        let content = tokio::fs::read_to_string(&file_path).await.unwrap();
+        let lines: Vec<&str> = content.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "name,score");
+        assert_eq!(lines[1], "bob,10");
+    }
+
+    #[tokio::test]
     async fn test_tsv_with_header() {
         let temp_dir = tempfile::tempdir().unwrap();
         let file_path = temp_dir.path().join("output_with_header.tsv");
@@ -543,31 +732,27 @@ format: csv
     }
 
     #[test]
-    fn test_generate_header_object() {
+    fn test_generate_header_fields_object() {
         let value = serde_json::json!({"name": "test", "age": 30});
-        let header = generate_header(&value, FileFormat::Csv);
-        assert!(header.is_some());
-        let h = header.unwrap();
-        assert!(h.contains("name"));
-        assert!(h.contains("age"));
+        let fields = generate_header_fields(&value).unwrap();
+        let header = format_header(&fields, ',');
+        assert!(header.contains("name"));
+        assert!(header.contains("age"));
     }
 
     #[test]
-    fn test_generate_header_array() {
+    fn test_generate_header_fields_array() {
         let value = serde_json::json!([1, 2, 3]);
-        let header = generate_header(&value, FileFormat::Tsv);
-        assert!(header.is_some());
-        let h = header.unwrap();
-        assert!(h.contains("col_0"));
-        assert!(h.contains("col_1"));
-        assert!(h.contains("col_2"));
+        let fields = generate_header_fields(&value).unwrap();
+        let header = format_header(&fields, '\t');
+        assert!(header.contains("col_0"));
+        assert!(header.contains("col_1"));
+        assert!(header.contains("col_2"));
     }
 
     #[test]
-    fn test_generate_header_jsonl_returns_none() {
-        let value = serde_json::json!({"key": "value"});
-        let header = generate_header(&value, FileFormat::Jsonl);
-        assert!(header.is_none());
+    fn test_separator_for_jsonl_returns_none() {
+        assert!(separator_for(FileFormat::Jsonl).is_none());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //!
 //! Executes a query on an interval and emits each row as a JSON object.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -176,7 +177,7 @@ impl SqlSource {
     }
 
     fn send_payload(&self, sender: &MessageSender, payload: Value) -> bool {
-        let message: SharedMessage = std::sync::Arc::new(Message::new(&self.id, payload));
+        let message: SharedMessage = Arc::new(Message::new(&self.id, payload));
         if sender.send(message).is_err() {
             debug!(source_id = %self.id, "No active subscribers, stopping source");
             return false;

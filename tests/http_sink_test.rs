@@ -10,10 +10,7 @@
 
 mod common;
 
-use std::time::Duration;
-
-use pipeflow::config::Config;
-use pipeflow::engine::Engine;
+use common::{default_test_timeout, run_engine, wait_for_requests};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
@@ -22,6 +19,10 @@ use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 /// Verifies that the HTTP sink sends POST requests with the message payload.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_http_sink_basic_post() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
 
@@ -72,21 +73,10 @@ pipeline:
         sink_server.uri()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
     // Wait for sink to receive at least one request
-    common::wait_for_requests(&sink_server, 1, Duration::from_secs(5)).await;
+    wait_for_requests(&sink_server, 1, default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -99,6 +89,10 @@ pipeline:
 /// Verifies that field mappings correctly transform the request body.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_http_sink_with_field_mappings() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
 
@@ -161,20 +155,9 @@ pipeline:
         sink_server.uri()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
-
-    common::wait_for_requests(&sink_server, 1, Duration::from_secs(5)).await;
+    wait_for_requests(&sink_server, 1, default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -187,6 +170,10 @@ pipeline:
 /// Verifies that custom headers are sent with requests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_http_sink_with_headers() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
 
@@ -232,20 +219,9 @@ pipeline:
         sink_server.uri()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
-
-    common::wait_for_requests(&sink_server, 1, Duration::from_secs(5)).await;
+    wait_for_requests(&sink_server, 1, default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -258,6 +234,10 @@ pipeline:
 /// Verifies that PUT method works correctly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_http_sink_put_method() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
 
@@ -299,20 +279,9 @@ pipeline:
         sink_server.uri()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
-
-    common::wait_for_requests(&sink_server, 1, Duration::from_secs(5)).await;
+    wait_for_requests(&sink_server, 1, default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -325,6 +294,10 @@ pipeline:
 /// Verifies that sink errors don't crash the pipeline and messages continue to flow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_http_sink_error_handling() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
 
@@ -373,21 +346,10 @@ pipeline:
         sink_server.uri()
     );
 
-    let config = Config::from_yaml(&yaml).unwrap();
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let engine_handle = tokio::spawn(async move {
-        engine
-            .run_with_signal(async {
-                let _ = shutdown_rx.await;
-            })
-            .await
-    });
+    let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
     // Wait for at least 3 requests (2 failures + 1 success)
-    common::wait_for_requests(&sink_server, 3, Duration::from_secs(5)).await;
+    wait_for_requests(&sink_server, 3, default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");

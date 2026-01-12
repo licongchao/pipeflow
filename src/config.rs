@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 
@@ -88,6 +89,12 @@ impl Config {
         if other.system.output_buffer_size.is_some() {
             self.system.output_buffer_size = other.system.output_buffer_size;
         }
+        if other.system.channel_size.is_some() {
+            self.system.channel_size = other.system.channel_size;
+        }
+        if other.system.shutdown_timeout.is_some() {
+            self.system.shutdown_timeout = other.system.shutdown_timeout;
+        }
         self.system.sinks.merge(&other.system.sinks);
 
         // Merge pipeline config
@@ -121,6 +128,15 @@ impl Config {
 
     /// Validate configuration (duplicate IDs, input references, cycle detection, unused nodes)
     pub fn validate(&self) -> Result<()> {
+        if matches!(self.system.output_buffer_size, Some(0)) {
+            return Err(Error::config(
+                "system.output_buffer_size must be greater than 0",
+            ));
+        }
+        if matches!(self.system.channel_size, Some(0)) {
+            return Err(Error::config("system.channel_size must be greater than 0"));
+        }
+
         let mut ids: HashSet<&str> = HashSet::new();
         let mut source_ids: HashSet<&str> = HashSet::new();
         let mut sink_ids: HashSet<&str> = HashSet::new();
@@ -136,6 +152,12 @@ impl Config {
 
         // Collect all node IDs and check for duplicates
         for source in &self.pipeline.sources {
+            if matches!(source.output_buffer_size, Some(0)) {
+                return Err(Error::config(format!(
+                    "Source '{}' has output_buffer_size of 0 (must be greater than 0)",
+                    source.id
+                )));
+            }
             if !ids.insert(source.id.as_str()) {
                 return Err(Error::config(format!("Duplicate source ID: {}", source.id)));
             }
@@ -150,6 +172,12 @@ impl Config {
         // Collect transform IDs for chain validation
         let mut transform_ids: HashSet<&str> = HashSet::new();
         for transform in &self.pipeline.transforms {
+            if matches!(transform.output_buffer_size, Some(0)) {
+                return Err(Error::config(format!(
+                    "Transform '{}' has output_buffer_size of 0 (must be greater than 0)",
+                    transform.id
+                )));
+            }
             if !ids.insert(transform.id.as_str()) {
                 return Err(Error::config(format!(
                     "Duplicate transform ID: {}",
@@ -356,6 +384,8 @@ impl Config {
 
 /// Default buffer size for broadcast outputs (fan-out channels).
 const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 1024;
+const DEFAULT_SYSTEM_CHANNEL_SIZE: usize = 256;
+const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
 
 /// System configuration
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -369,6 +399,28 @@ pub struct SystemConfig {
     /// The effective default is still applied by `output_buffer_size()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_buffer_size: Option<usize>,
+    /// Buffer size for system channels (DLQ/Event/Notify).
+    ///
+    /// The default value is `None` so directory-based config merging can distinguish between:
+    /// - "not specified in this file" (None) vs
+    /// - "explicitly set" (Some(...))
+    ///
+    /// The effective default is still applied by `channel_size()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_size: Option<usize>,
+    /// Timeout for graceful shutdown before aborting tasks.
+    ///
+    /// The default value is `None` so directory-based config merging can distinguish between:
+    /// - "not specified in this file" (None) vs
+    /// - "explicitly set" (Some(...))
+    ///
+    /// The effective default is still applied by `shutdown_timeout()`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "humantime_serde::option"
+    )]
+    pub shutdown_timeout: Option<Duration>,
 
     /// System sink configuration
     #[serde(default)]
@@ -380,6 +432,17 @@ impl SystemConfig {
     pub fn output_buffer_size(&self) -> usize {
         self.output_buffer_size
             .unwrap_or(DEFAULT_OUTPUT_BUFFER_SIZE)
+    }
+
+    /// Get system channel size with fallback to default
+    pub fn channel_size(&self) -> usize {
+        self.channel_size.unwrap_or(DEFAULT_SYSTEM_CHANNEL_SIZE)
+    }
+
+    /// Get shutdown timeout with fallback to default
+    pub fn shutdown_timeout(&self) -> Duration {
+        self.shutdown_timeout
+            .unwrap_or(Duration::from_secs(DEFAULT_SHUTDOWN_TIMEOUT_SECS))
     }
 }
 

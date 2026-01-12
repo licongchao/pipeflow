@@ -10,7 +10,6 @@
 //! Each test uses a temp file and mock server for isolation.
 
 use std::time::Duration;
-
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -22,6 +21,10 @@ mod common;
 /// The file sink should contain messages even though console sink is also running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_both_receive_messages() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -68,7 +71,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for content
-    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+    let content = common::wait_for_file_content(&output_path, common::default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -92,6 +95,10 @@ pipeline:
 /// Verifies that multiple messages over time are all delivered to both sinks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_multiple_messages() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -132,7 +139,7 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for at least 3 poll cycles
-    let lines = common::wait_for_lines(&output_path, 3, Duration::from_secs(5)).await;
+    let lines = common::wait_for_lines(&output_path, 3, common::default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -159,6 +166,10 @@ pipeline:
 /// Verifies that sinks can have independent configurations.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_multi_sink_independent_configs() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let output_path = harness.output_path("output.jsonl");
 
@@ -208,18 +219,11 @@ pipeline:
 
     // Wait for file changes (overwrite mode)
     // Since we can't easily wait for "overwrite", we wait for the loop to fetch data
-    let start = std::time::Instant::now();
-    let mut content = String::new();
-    while start.elapsed() < Duration::from_secs(5) {
-        match std::fs::read_to_string(&output_path) {
-            Ok(c) if !c.contains("old content") && c.contains("test") => {
-                content = c;
-                break;
-            }
-            _ => {}
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let content =
+        common::wait_for_file_condition(&output_path, common::default_test_timeout(), |content| {
+            !content.contains("old content") && content.contains("test")
+        })
+        .await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");
@@ -244,6 +248,10 @@ pipeline:
 /// Verifies that sinks receive messages from ALL connected sources.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_many_to_many_topology() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let mock_server2 = MockServer::start().await;
     let output_path = harness.output_path("output.jsonl");
@@ -343,6 +351,10 @@ pipeline:
 /// - src3 should NOT go to Console
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_mixed_topology() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
     let harness = common::TestHarness::new().await;
     let mock_src2 = MockServer::start().await; // Shared
     let mock_src3 = MockServer::start().await;
@@ -431,8 +443,10 @@ pipeline:
     let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
 
     // Wait for both output files
-    let content_a = common::wait_for_file_content(&output_path_a, Duration::from_secs(5)).await;
-    let content_b = common::wait_for_file_content(&output_path_b, Duration::from_secs(5)).await;
+    let content_a =
+        common::wait_for_file_content(&output_path_a, common::default_test_timeout()).await;
+    let content_b =
+        common::wait_for_file_content(&output_path_b, common::default_test_timeout()).await;
 
     let _ = shutdown_tx.send(());
     let result = engine_handle.await.expect("Engine task panicked");

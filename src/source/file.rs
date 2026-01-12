@@ -6,6 +6,7 @@
 //! - `oneshot`: Read entire file once, then stop
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -147,7 +148,7 @@ impl FileSource {
                 "path": self.path.to_string_lossy(),
             });
 
-            let message: SharedMessage = std::sync::Arc::new(Message::new(&self.id, payload));
+            let message: SharedMessage = Arc::new(Message::new(&self.id, payload));
             if sender.send(message).is_err() {
                 tracing::debug!(source_id = %self.id, "No active subscribers, stopping source");
                 return Ok(false);
