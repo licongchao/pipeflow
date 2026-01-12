@@ -205,6 +205,30 @@ impl ValueSource {
             }
         }
     }
+
+    /// Resolve the value source to a string, using a fallback if null or missing.
+    ///
+    /// This is a convenience method for sinks that need string output with defaults.
+    pub fn resolve_to_string(&self, msg: &Message, fallback: impl FnOnce() -> String) -> String {
+        let value = self.resolve(msg);
+        if value.is_null() && self.should_skip_null() {
+            return fallback();
+        }
+        match value {
+            Value::String(s) => s,
+            other => other.to_string(),
+        }
+    }
+
+    /// Compile an optional template string into an optional ValueSource.
+    ///
+    /// This is a convenience method for sinks that have optional template fields.
+    pub fn compile_optional(template: Option<&str>) -> Result<Option<Self>> {
+        match template {
+            Some(t) => Self::compile(Some(t), None).map(Some),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Append a JSON value to a string buffer, using the raw string for String values.

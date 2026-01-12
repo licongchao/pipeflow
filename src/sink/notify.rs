@@ -91,28 +91,8 @@ fn default_subject(msg: &Message) -> String {
 }
 
 fn compile_template(value: Option<String>, label: &str) -> Result<Option<ValueSource>> {
-    match value {
-        Some(template) => ValueSource::compile(Some(template.as_str()), None)
-            .map(Some)
-            .map_err(|e| Error::config(format!("notify sink invalid {}: {}", label, e))),
-        None => Ok(None),
-    }
-}
-
-fn resolve_text(source: Option<&ValueSource>, msg: &Message, fallback: String) -> String {
-    let Some(source) = source else {
-        return fallback;
-    };
-
-    let value = source.resolve(msg);
-    if value.is_null() && source.should_skip_null() {
-        return fallback;
-    }
-
-    match value {
-        Value::String(s) => s,
-        other => other.to_string(),
-    }
+    ValueSource::compile_optional(value.as_deref())
+        .map_err(|e| Error::config(format!("notify sink invalid {}: {}", label, e)))
 }
 
 /// Notify sink configuration (email, webhook, telegram).
@@ -443,7 +423,11 @@ impl NotifySink {
     }
 
     async fn send_webhook(&self, backend: &WebhookBackend, msg: &Message) -> Result<()> {
-        let text = resolve_text(backend.message.as_ref(), msg, default_message_text(msg));
+        let text = backend
+            .message
+            .as_ref()
+            .map(|s| s.resolve_to_string(msg, || default_message_text(msg)))
+            .unwrap_or_else(|| default_message_text(msg));
 
         let body = match backend.body {
             WebhookBody::Payload => msg.payload.clone(),
@@ -473,7 +457,11 @@ impl NotifySink {
     }
 
     async fn send_telegram(&self, backend: &TelegramBackend, msg: &Message) -> Result<()> {
-        let text = resolve_text(backend.message.as_ref(), msg, default_message_text(msg));
+        let text = backend
+            .message
+            .as_ref()
+            .map(|s| s.resolve_to_string(msg, || default_message_text(msg)))
+            .unwrap_or_else(|| default_message_text(msg));
 
         let url = backend
             .api_base_url
@@ -503,8 +491,16 @@ impl NotifySink {
     }
 
     async fn send_email(&self, backend: &EmailBackend, msg: &Message) -> Result<()> {
-        let subject = resolve_text(backend.subject.as_ref(), msg, default_subject(msg));
-        let body = resolve_text(backend.message.as_ref(), msg, default_message_text(msg));
+        let subject = backend
+            .subject
+            .as_ref()
+            .map(|s| s.resolve_to_string(msg, || default_subject(msg)))
+            .unwrap_or_else(|| default_subject(msg));
+        let body = backend
+            .message
+            .as_ref()
+            .map(|s| s.resolve_to_string(msg, || default_message_text(msg)))
+            .unwrap_or_else(|| default_message_text(msg));
 
         let mut builder = EmailMessage::builder().from(backend.from.clone());
         for recipient in &backend.to {

@@ -10,11 +10,15 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::BroadcastStream;
 
+use serde::de::DeserializeOwned;
+
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::message::{Message, SharedMessage};
 use crate::sink::Sink;
-use crate::source::system::{DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE_ID, Notify};
+use crate::source::system::{
+    DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE_ID, Notify, NotifySeverity,
+};
 use crate::source::{MessageSender, SendHook, Source};
 use crate::transform::Transform;
 
@@ -28,6 +32,69 @@ fn bump_chain_depth(msg: &Message) -> Message {
     let mut updated = msg.clone();
     updated.meta.chain_depth = updated.meta.chain_depth.saturating_add(1);
     updated
+}
+
+/// Parse a YAML config value into a typed config struct.
+fn parse_node_config<T: DeserializeOwned>(
+    config: &serde_yaml::Value,
+    node_type: &str,
+) -> Result<T> {
+    serde_yaml::from_value(config.clone())
+        .map_err(|e| Error::config(format!("Invalid {} config: {}", node_type, e)))
+}
+
+/// Route a processing error to system channels (Event + DLQ).
+async fn route_error_to_system(
+    channels: &SystemChannels,
+    metrics: &PipelineMetrics,
+    node_id: &str,
+    node_type: &str,
+    error: &str,
+    msg: &Message,
+) {
+    let event = Event::new(
+        format!("{}_error", node_type),
+        serde_json::json!({
+            "node_id": node_id,
+            "node_type": node_type,
+            "error": error,
+            "message_id": msg.meta.id.to_string(),
+        }),
+    );
+    let _ = channels.event.send(event).await;
+
+    if should_route_to_dlq(msg) {
+        let _ = channels.dlq.send(bump_chain_depth(msg)).await;
+        metrics.record_dlq();
+    }
+}
+
+/// Route a buffer overflow event to system channels (Event + Notify).
+async fn route_overflow_to_system(
+    channels: &SystemChannels,
+    node_id: &str,
+    node_type: &str,
+    dropped_count: u64,
+) {
+    let event = Event::new(
+        "buffer_overflow",
+        serde_json::json!({
+            "node_id": node_id,
+            "node_type": node_type,
+            "dropped_count": dropped_count,
+        }),
+    );
+    let _ = channels.event.send(event).await;
+
+    let notify = Notify::new(
+        "buffer_overflow",
+        NotifySeverity::Warning,
+        format!(
+            "{} messages dropped at {} {}",
+            dropped_count, node_type, node_id
+        ),
+    );
+    let _ = channels.notify.send(notify).await;
 }
 
 /// Pipeline metrics for observability
@@ -248,14 +315,12 @@ impl Engine {
                 #[cfg(feature = "http-client")]
                 {
                     use crate::source::http_client::{HttpClientConfig, HttpClientSource};
-                    let http_config: HttpClientConfig = serde_yaml::from_value(config.clone())
-                        .map_err(|e| Error::config(format!("Invalid http_client config: {}", e)))?;
-                    let source = HttpClientSource::new(id, http_config)?;
-                    Ok(Arc::new(source))
+                    let cfg: HttpClientConfig = parse_node_config(config, "http_client")?;
+                    Ok(Arc::new(HttpClientSource::new(id, cfg)?))
                 }
                 #[cfg(not(feature = "http-client"))]
                 {
-                    let _ = config; // Suppress unused warning
+                    let _ = config;
                     Err(Error::config(
                         "Source type 'http_client' requires feature 'http-client'",
                     ))
@@ -265,14 +330,12 @@ impl Engine {
                 #[cfg(feature = "http-server")]
                 {
                     use crate::source::http_server::{HttpServerConfig, HttpServerSource};
-                    let http_config: HttpServerConfig = serde_yaml::from_value(config.clone())
-                        .map_err(|e| Error::config(format!("Invalid http_server config: {}", e)))?;
-                    let source = HttpServerSource::new(id, http_config)?;
-                    Ok(Arc::new(source))
+                    let cfg: HttpServerConfig = parse_node_config(config, "http_server")?;
+                    Ok(Arc::new(HttpServerSource::new(id, cfg)?))
                 }
                 #[cfg(not(feature = "http-server"))]
                 {
-                    let _ = config; // Suppress unused warning
+                    let _ = config;
                     Err(Error::config(
                         "Source type 'http_server' requires feature 'http-server'",
                     ))
@@ -282,10 +345,8 @@ impl Engine {
                 #[cfg(feature = "database")]
                 {
                     use crate::source::sql::{SqlSource, SqlSourceConfig};
-                    let sql_config: SqlSourceConfig = serde_yaml::from_value(config.clone())
-                        .map_err(|e| Error::config(format!("Invalid sql config: {}", e)))?;
-                    let source = SqlSource::new(id, sql_config)?;
-                    Ok(Arc::new(source))
+                    let cfg: SqlSourceConfig = parse_node_config(config, "sql")?;
+                    Ok(Arc::new(SqlSource::new(id, cfg)?))
                 }
                 #[cfg(not(feature = "database"))]
                 {
@@ -299,10 +360,8 @@ impl Engine {
                 #[cfg(feature = "redis")]
                 {
                     use crate::source::redis::{RedisSource, RedisSourceConfig};
-                    let redis_config: RedisSourceConfig = serde_yaml::from_value(config.clone())
-                        .map_err(|e| Error::config(format!("Invalid redis config: {}", e)))?;
-                    let source = RedisSource::new(id, redis_config)?;
-                    Ok(Arc::new(source))
+                    let cfg: RedisSourceConfig = parse_node_config(config, "redis")?;
+                    Ok(Arc::new(RedisSource::new(id, cfg)?))
                 }
                 #[cfg(not(feature = "redis"))]
                 {
@@ -316,10 +375,8 @@ impl Engine {
                 #[cfg(feature = "file")]
                 {
                     use crate::source::file::{FileSource, FileSourceConfig};
-                    let file_config: FileSourceConfig = serde_yaml::from_value(config.clone())
-                        .map_err(|e| Error::config(format!("Invalid file config: {}", e)))?;
-                    let source = FileSource::new(id, file_config)?;
-                    Ok(Arc::new(source))
+                    let cfg: FileSourceConfig = parse_node_config(config, "file")?;
+                    Ok(Arc::new(FileSource::new(id, cfg)?))
                 }
                 #[cfg(not(feature = "file"))]
                 {
@@ -403,28 +460,23 @@ impl Engine {
         match config.step_type.as_str() {
             "filter" => {
                 use crate::transform::filter::{FilterStep, FilterStepConfig};
-                let filter_config: FilterStepConfig = serde_yaml::from_value(config.config.clone())
-                    .map_err(|e| Error::config(format!("Invalid filter config: {}", e)))?;
-                Ok(Box::new(FilterStep::new(filter_config)?))
+                let cfg: FilterStepConfig = parse_node_config(&config.config, "filter")?;
+                Ok(Box::new(FilterStep::new(cfg)?))
             }
             "hash" => {
                 use crate::transform::hash::{HashStep, HashStepConfig};
-                let hash_config: HashStepConfig = serde_yaml::from_value(config.config.clone())
-                    .map_err(|e| Error::config(format!("Invalid hash config: {}", e)))?;
-                Ok(Box::new(HashStep::new(hash_config)?))
+                let cfg: HashStepConfig = parse_node_config(&config.config, "hash")?;
+                Ok(Box::new(HashStep::new(cfg)?))
             }
             "remap" => {
                 use crate::transform::remap::{RemapStep, RemapStepConfig};
-                let remap_config: RemapStepConfig =
-                    serde_yaml::from_value(config.config.clone())
-                        .map_err(|e| Error::config(format!("Invalid remap config: {}", e)))?;
-                Ok(Box::new(RemapStep::new(remap_config)?))
+                let cfg: RemapStepConfig = parse_node_config(&config.config, "remap")?;
+                Ok(Box::new(RemapStep::new(cfg)?))
             }
             "window" => {
                 use crate::transform::window::{WindowStep, WindowStepConfig};
-                let window_config: WindowStepConfig = serde_yaml::from_value(config.config.clone())
-                    .map_err(|e| Error::config(format!("Invalid window config: {}", e)))?;
-                Ok(Box::new(WindowStep::new(window_config)?))
+                let cfg: WindowStepConfig = parse_node_config(&config.config, "window")?;
+                Ok(Box::new(WindowStep::new(cfg)?))
             }
             other => Err(Error::config(format!("Unknown step type: {}", other))),
         }
@@ -436,20 +488,15 @@ impl Engine {
         match config.sink_type.as_str() {
             "console" => {
                 use crate::sink::console::{ConsoleSink, ConsoleSinkConfig};
-                let console_config: ConsoleSinkConfig =
-                    serde_yaml::from_value(config.config.clone())
-                        .map_err(|e| Error::config(format!("Invalid console config: {}", e)))?;
-                let sink = ConsoleSink::new(&config.id, console_config);
-                Ok(Arc::new(sink) as Arc<dyn Sink>)
+                let cfg: ConsoleSinkConfig = parse_node_config(&config.config, "console")?;
+                Ok(Arc::new(ConsoleSink::new(&config.id, cfg)) as Arc<dyn Sink>)
             }
             "file" => {
                 #[cfg(feature = "file")]
                 {
                     use crate::sink::file::{FileSink, FileSinkConfig};
-                    let file_config: FileSinkConfig = serde_yaml::from_value(config.config.clone())
-                        .map_err(|e| Error::config(format!("Invalid file config: {}", e)))?;
-                    let sink = FileSink::new(&config.id, file_config).await?;
-                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                    let cfg: FileSinkConfig = parse_node_config(&config.config, "file")?;
+                    Ok(Arc::new(FileSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
                 }
                 #[cfg(not(feature = "file"))]
                 {
@@ -461,11 +508,8 @@ impl Engine {
                 #[cfg(feature = "database")]
                 {
                     use crate::sink::sql::{SqlSink, SqlSinkConfig};
-                    let sql_config: SqlSinkConfig =
-                        serde_yaml::from_value(config.config.clone())
-                            .map_err(|e| Error::config(format!("Invalid sql config: {}", e)))?;
-                    let sink = SqlSink::new(&config.id, sql_config).await?;
-                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                    let cfg: SqlSinkConfig = parse_node_config(&config.config, "sql")?;
+                    Ok(Arc::new(SqlSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
                 }
                 #[cfg(not(feature = "database"))]
                 {
@@ -476,12 +520,9 @@ impl Engine {
                 #[cfg(feature = "http-client")]
                 {
                     use crate::sink::http_client::{HttpClientSink, HttpClientSinkConfig};
-                    let http_config: HttpClientSinkConfig =
-                        serde_yaml::from_value(config.config.clone()).map_err(|e| {
-                            Error::config(format!("Invalid http_client config: {}", e))
-                        })?;
-                    let sink = HttpClientSink::new(&config.id, http_config)?;
-                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                    let cfg: HttpClientSinkConfig =
+                        parse_node_config(&config.config, "http_client")?;
+                    Ok(Arc::new(HttpClientSink::new(&config.id, cfg)?) as Arc<dyn Sink>)
                 }
                 #[cfg(not(feature = "http-client"))]
                 {
@@ -494,11 +535,8 @@ impl Engine {
                 #[cfg(feature = "redis")]
                 {
                     use crate::sink::redis::{RedisSink, RedisSinkConfig};
-                    let redis_config: RedisSinkConfig =
-                        serde_yaml::from_value(config.config.clone())
-                            .map_err(|e| Error::config(format!("Invalid redis config: {}", e)))?;
-                    let sink = RedisSink::new(&config.id, redis_config).await?;
-                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                    let cfg: RedisSinkConfig = parse_node_config(&config.config, "redis")?;
+                    Ok(Arc::new(RedisSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
                 }
                 #[cfg(not(feature = "redis"))]
                 {
@@ -509,11 +547,8 @@ impl Engine {
                 #[cfg(feature = "notify")]
                 {
                     use crate::sink::notify::{NotifySink, NotifySinkConfig};
-                    let notify_config: NotifySinkConfig =
-                        serde_yaml::from_value(config.config.clone())
-                            .map_err(|e| Error::config(format!("Invalid notify config: {}", e)))?;
-                    let sink = NotifySink::new(&config.id, notify_config)?;
-                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                    let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
+                    Ok(Arc::new(NotifySink::new(&config.id, cfg)?) as Arc<dyn Sink>)
                 }
                 #[cfg(not(feature = "notify"))]
                 {
@@ -735,25 +770,16 @@ impl Engine {
                                     );
                                     metrics.record_error();
 
-                                    // Route failed message to system channels
                                     if let Some(ref ch) = channels {
-                                        // Send error details to Event channel
-                                        let event = Event::new(
-                                            "transform_error",
-                                            serde_json::json!({
-                                                "node_id": transform_id_clone,
-                                                "node_type": "transform",
-                                                "error": e.to_string(),
-                                                "message_id": msg.meta.id.to_string(),
-                                            }),
-                                        );
-                                        let _ = ch.event.send(event).await;
-
-                                        // Send original message to DLQ (skip if from DLQ)
-                                        if should_route_to_dlq(&msg) {
-                                            let _ = ch.dlq.send(bump_chain_depth(&msg)).await;
-                                            metrics.record_dlq();
-                                        }
+                                        route_error_to_system(
+                                            ch,
+                                            &metrics,
+                                            &transform_id_clone,
+                                            "transform",
+                                            &e.to_string(),
+                                            &msg,
+                                        )
+                                        .await;
                                     }
                                 }
                             }
@@ -769,27 +795,9 @@ impl Engine {
                             );
                             metrics.record_dropped(n);
 
-                            // Route buffer overflow to Event + Notify
                             if let Some(ref ch) = channels {
-                                let event = Event::new(
-                                    "buffer_overflow",
-                                    serde_json::json!({
-                                        "node_id": transform_id_clone,
-                                        "node_type": "transform",
-                                        "dropped_count": n,
-                                    }),
-                                );
-                                let _ = ch.event.send(event).await;
-
-                                let notify = Notify::new(
-                                    "buffer_overflow",
-                                    crate::source::system::NotifySeverity::Warning,
-                                    format!(
-                                        "{} messages dropped at transform {}",
-                                        n, transform_id_clone
-                                    ),
-                                );
-                                let _ = ch.notify.send(notify).await;
+                                route_overflow_to_system(ch, &transform_id_clone, "transform", n)
+                                    .await;
                             }
                         }
                         Err(e) => {
@@ -919,33 +927,16 @@ impl Engine {
                                 );
                                 metrics.record_error();
 
-                                // Route failed message to system channels
                                 if let Some(ref channels) = dlq_sender {
-                                    // Send error details to Event channel
-                                    let event = Event::new(
-                                        "sink_error",
-                                        serde_json::json!({
-                                            "node_id": sink_id_clone,
-                                            "node_type": "sink",
-                                            "error": e.to_string(),
-                                            "message_id": msg.meta.id.to_string(),
-                                        }),
-                                    );
-                                    let _ = channels.event.send(event).await;
-
-                                    // Send original message to DLQ (skip if from DLQ to prevent loop)
-                                    if should_route_to_dlq(&msg) {
-                                        if let Err(send_err) =
-                                            channels.dlq.send(bump_chain_depth(&msg)).await
-                                        {
-                                            tracing::warn!(
-                                                sink_id = %sink_id_clone,
-                                                error = %send_err,
-                                                "Failed to send to DLQ"
-                                            );
-                                        }
-                                        metrics.record_dlq();
-                                    }
+                                    route_error_to_system(
+                                        channels,
+                                        &metrics,
+                                        &sink_id_clone,
+                                        "sink",
+                                        &e.to_string(),
+                                        &msg,
+                                    )
+                                    .await;
                                 }
                             } else {
                                 metrics.record_received();
@@ -962,24 +953,8 @@ impl Engine {
                             );
                             metrics.record_dropped(n);
 
-                            // Route buffer overflow to Event + Notify
                             if let Some(ref channels) = dlq_sender {
-                                let event = Event::new(
-                                    "buffer_overflow",
-                                    serde_json::json!({
-                                        "node_id": sink_id_clone,
-                                        "node_type": "sink",
-                                        "dropped_count": n,
-                                    }),
-                                );
-                                let _ = channels.event.send(event).await;
-
-                                let notify = Notify::new(
-                                    "buffer_overflow",
-                                    crate::source::system::NotifySeverity::Warning,
-                                    format!("{} messages dropped at sink {}", n, sink_id_clone),
-                                );
-                                let _ = channels.notify.send(notify).await;
+                                route_overflow_to_system(channels, &sink_id_clone, "sink", n).await;
                             }
                         }
                         Err(e) => {
