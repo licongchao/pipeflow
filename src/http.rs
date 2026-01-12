@@ -1,40 +1,4 @@
-//! Authentication configuration for HTTP clients
-//!
-//! Provides structured authentication configuration for HTTP sources and sinks.
-//!
-//! # Supported Authentication Types
-//!
-//! - **Basic**: HTTP Basic Authentication (username/password)
-//! - **Bearer**: Bearer token authentication (e.g., JWT)
-//! - **ApiKey**: API key via custom header
-//! - **Header**: Generic custom header authentication
-//!
-//! # Example Configuration
-//!
-//! ```yaml
-//! # Bearer token
-//! auth:
-//!   type: bearer
-//!   token: "your-jwt-token"
-//!
-//! # Basic auth
-//! auth:
-//!   type: basic
-//!   username: admin
-//!   password: secret123
-//!
-//! # API key
-//! auth:
-//!   type: api_key
-//!   header: X-API-Key
-//!   key: "your-api-key"
-//!
-//! # Custom header
-//! auth:
-//!   type: header
-//!   name: X-Custom-Auth
-//!   value: "custom-value"
-//! ```
+//! Shared HTTP utilities and types
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};

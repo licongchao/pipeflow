@@ -17,7 +17,7 @@ use reqwest::header::HeaderName;
 use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
-use crate::http::auth::AuthConfig;
+use crate::http::AuthConfig;
 use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 

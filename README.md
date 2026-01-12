@@ -66,6 +66,7 @@ pipeline:
       config:
         url: "https://httpbin.org/json"
         interval: "10s"
+        # schedule: "0 0 * * *" # Run daily at 00:00 (local time, 5 fields; seconds default to 0)
 
   transforms:
     - id: pass_through

@@ -4,17 +4,20 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::Local;
+use cron::Schedule;
 use reqwest::Client;
 use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::broadcast;
 
 use crate::error::{Error, Result};
-use crate::http::auth::AuthConfig;
+use crate::http::AuthConfig;
 use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 
@@ -26,6 +29,9 @@ pub struct HttpClientConfig {
     /// Polling interval (e.g., "30s", "5m", "1h")
     #[serde(default = "default_interval", with = "humantime_serde")]
     pub interval: Duration,
+    /// Cron schedule for timed runs (e.g., "0 0 * * *" for daily midnight)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     /// HTTP method (GET, POST, etc.)
     #[serde(default = "default_method")]
     pub method: String,
@@ -57,6 +63,7 @@ impl Default for HttpClientConfig {
         Self {
             url: String::new(),
             interval: Duration::from_secs(60),
+            schedule: None,
             method: "GET".to_string(),
             headers: HashMap::new(),
             error_body_limit: default_error_body_limit(),
@@ -102,6 +109,16 @@ impl HttpClientConfig {
             .map_err(|e| Error::config(format!("http_client source has invalid 'url': {}", e)))
     }
 
+    fn parse_schedule(&self) -> Result<Option<Schedule>> {
+        let Some(ref schedule) = self.schedule else {
+            return Ok(None);
+        };
+        let normalized = normalize_schedule(schedule);
+        Schedule::from_str(&normalized)
+            .map(Some)
+            .map_err(|e| Error::config(format!("http_client source has invalid 'schedule': {}", e)))
+    }
+
     fn build_headers(&self) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
         for (key, value) in &self.headers {
@@ -130,6 +147,14 @@ impl HttpClientConfig {
     }
 }
 
+fn normalize_schedule(schedule: &str) -> String {
+    if schedule.split_whitespace().count() == 5 {
+        format!("0 {}", schedule)
+    } else {
+        schedule.to_string()
+    }
+}
+
 /// HTTP client source that polls an API endpoint
 #[derive(Debug)]
 pub struct HttpClientSource {
@@ -137,6 +162,7 @@ pub struct HttpClientSource {
     config: HttpClientConfig,
     client: Client,
     headers: HeaderMap,
+    schedule: Option<Schedule>,
 }
 
 impl HttpClientSource {
@@ -145,6 +171,7 @@ impl HttpClientSource {
         let mut config = config;
         let parsed_url = config.validate_and_normalize()?;
         let headers = config.build_headers()?;
+        let schedule = config.parse_schedule()?;
 
         // NOTE: reqwest honors HTTP(S)_PROXY env vars by default. In some developer/CI
         // environments, that can accidentally route loopback (127.0.0.1/localhost)
@@ -176,6 +203,7 @@ impl HttpClientSource {
             config,
             client,
             headers,
+            schedule,
         })
     }
 
@@ -310,8 +338,45 @@ impl Source for HttpClientSource {
             source_id = %self.id,
             url = %self.config.url,
             interval = ?self.config.interval,
+            schedule = ?self.config.schedule,
             "HTTP client source started"
         );
+
+        if let Some(ref schedule) = self.schedule {
+            loop {
+                let now = Local::now();
+                let next = schedule.upcoming(Local).next().ok_or_else(|| {
+                    Error::source("HTTP client schedule produced no future dates")
+                })?;
+                let delay = (next - now).to_std().map_err(|e| {
+                    Error::source(format!("HTTP client schedule delay error: {}", e))
+                })?;
+
+                tracing::debug!(
+                    source_id = %self.id,
+                    next_run = %next,
+                    delay = ?delay,
+                    "HTTP client source scheduled run"
+                );
+
+                tokio::select! {
+                    biased;
+
+                    _ = shutdown.recv() => {
+                        tracing::info!(source_id = %self.id, "HTTP client source shutting down");
+                        break;
+                    }
+
+                    _ = tokio::time::sleep(delay) => {
+                        if !self.fetch_and_send(&sender).await {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return Ok(());
+        }
 
         // Perform immediate first fetch before entering the interval loop
         if !self.fetch_and_send(&sender).await {
@@ -369,6 +434,7 @@ mod tests {
     fn test_config_default() {
         let cfg = HttpClientConfig::default();
         assert_eq!(cfg.interval, Duration::from_secs(60));
+        assert!(cfg.schedule.is_none());
         assert_eq!(cfg.method, "GET");
         assert!(cfg.headers.is_empty());
         assert_eq!(cfg.error_body_limit, 2048);
@@ -424,6 +490,29 @@ mod tests {
         let result = HttpClientSource::new("test", cfg);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("invalid"));
+    }
+
+    #[test]
+    fn test_new_rejects_invalid_schedule() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            schedule: Some("not-a-cron".to_string()),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("schedule"));
+    }
+
+    #[test]
+    fn test_new_accepts_schedule() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            schedule: Some("0 0 * * *".to_string()),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_ok());
     }
 
     #[test]
@@ -510,6 +599,7 @@ mod tests {
         let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.url, "https://api.example.com");
         assert_eq!(cfg.interval, Duration::from_secs(60));
+        assert!(cfg.schedule.is_none());
         assert_eq!(cfg.method, "GET");
         assert!(cfg.headers.is_empty());
         assert_eq!(cfg.error_body_limit, 2048);
@@ -520,6 +610,7 @@ mod tests {
         let yaml = r#"
             url: "https://api.example.com"
             interval: "10s"
+            schedule: "0 0 * * *"
             method: "POST"
             error_body_limit: 512
             headers:
@@ -529,6 +620,7 @@ mod tests {
         let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
         assert_eq!(cfg.url, "https://api.example.com");
         assert_eq!(cfg.interval, Duration::from_secs(10));
+        assert_eq!(cfg.schedule.as_deref(), Some("0 0 * * *"));
         assert_eq!(cfg.method, "POST");
         assert_eq!(cfg.error_body_limit, 512);
         assert_eq!(cfg.headers.get("Authorization").unwrap(), "Bearer token");

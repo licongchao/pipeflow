@@ -54,6 +54,11 @@ pipeline:
         #               - "1h"       → 1 hour
         #               - "1h 30m"   → 1 hour 30 minutes
         #
+        #   schedule: Cron schedule (5 or 6 fields; 5-field schedules assume "0" seconds)
+        #             When set, interval is ignored.
+        #               - "0 0 * * *"   → Daily at 00:00 (local time)
+        #               - "0 */5 * * * *" → Every 5 minutes
+        #
         #   method: HTTP method (default: "GET")
         #           Supported: GET | POST | PUT | DELETE
         #
@@ -67,6 +72,7 @@ pipeline:
 
         # --- Optional (explicit values shown, all have defaults) ---
         interval: "10s"
+        # schedule: "0 0 * * *"
         method: "GET"
         headers: {}
         # Example headers:

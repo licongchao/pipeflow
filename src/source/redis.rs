@@ -3,10 +3,13 @@
 //! Fetches a key on a configurable interval and emits its value as JSON.
 //! Values are parsed as JSON when possible, otherwise emitted as strings.
 
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::Local;
+use cron::Schedule;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,9 @@ pub struct RedisSourceConfig {
     /// Fetch interval in poll mode
     #[serde(default = "default_interval", with = "humantime_serde")]
     pub interval: Duration,
+    /// Cron schedule for timed runs (poll mode only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
     /// Mode: "poll" (default) or "oneshot"
     #[serde(default = "default_mode")]
     pub mode: String,
@@ -74,13 +80,37 @@ impl RedisSourceConfig {
             }
         };
 
-        if mode == RedisReadMode::Poll && self.interval.is_zero() {
+        if mode == RedisReadMode::Poll && self.schedule.is_none() && self.interval.is_zero() {
             return Err(Error::config(
                 "redis source requires 'interval' to be > 0 in poll mode",
             ));
         }
 
+        if mode == RedisReadMode::Oneshot && self.schedule.is_some() {
+            return Err(Error::config(
+                "redis source does not support 'schedule' in oneshot mode",
+            ));
+        }
+
         Ok(mode)
+    }
+
+    fn parse_schedule(&self) -> Result<Option<Schedule>> {
+        let Some(ref schedule) = self.schedule else {
+            return Ok(None);
+        };
+        let normalized = normalize_schedule(schedule);
+        Schedule::from_str(&normalized)
+            .map(Some)
+            .map_err(|e| Error::config(format!("redis source has invalid 'schedule': {}", e)))
+    }
+}
+
+fn normalize_schedule(schedule: &str) -> String {
+    if schedule.split_whitespace().count() == 5 {
+        format!("0 {}", schedule)
+    } else {
+        schedule.to_string()
     }
 }
 
@@ -91,6 +121,7 @@ pub struct RedisSource {
     config: RedisSourceConfig,
     mode: RedisReadMode,
     client: redis::Client,
+    schedule: Option<Schedule>,
 }
 
 impl RedisSource {
@@ -99,6 +130,7 @@ impl RedisSource {
         let id = id.into();
         let mut config = config;
         let mode = config.validate_and_normalize()?;
+        let schedule = config.parse_schedule()?;
 
         let client = redis::Client::open(config.url.clone())
             .map_err(|e| Error::config(format!("redis source has invalid 'url': {}", e)))?;
@@ -108,6 +140,7 @@ impl RedisSource {
             config,
             mode,
             client,
+            schedule,
         })
     }
 
@@ -174,6 +207,7 @@ impl Source for RedisSource {
             source_id = %self.id,
             mode = ?self.mode,
             key = %self.config.key,
+            schedule = ?self.config.schedule,
             "Redis source started"
         );
 
@@ -184,6 +218,40 @@ impl Source for RedisSource {
                 let _ = self.fetch_and_send(&mut conn, &sender).await?;
             }
             RedisReadMode::Poll => {
+                if let Some(ref schedule) = self.schedule {
+                    loop {
+                        let now = Local::now();
+                        let next = schedule.upcoming(Local).next().ok_or_else(|| {
+                            Error::source("Redis schedule produced no future dates")
+                        })?;
+                        let delay = (next - now).to_std().map_err(|e| {
+                            Error::source(format!("Redis schedule delay error: {}", e))
+                        })?;
+
+                        tracing::debug!(
+                            source_id = %self.id,
+                            next_run = %next,
+                            delay = ?delay,
+                            "Redis source scheduled run"
+                        );
+
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.recv() => {
+                                tracing::info!(source_id = %self.id, "Redis source shutting down");
+                                break;
+                            }
+                            _ = tokio::time::sleep(delay) => {
+                                if !self.fetch_and_send(&mut conn, &sender).await? {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    return Ok(());
+                }
+
                 let mut interval = tokio::time::interval(self.config.interval);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 interval.tick().await;
@@ -219,6 +287,7 @@ mod tests {
             url: "redis://localhost:6379/0".to_string(),
             key: "test".to_string(),
             interval: Duration::from_secs(5),
+            schedule: None,
             mode: "poll".to_string(),
             parse_json: true,
         };
@@ -237,6 +306,7 @@ mod tests {
             url: "redis://localhost:6379/0".to_string(),
             key: "test".to_string(),
             interval: Duration::from_secs(5),
+            schedule: None,
             mode: "invalid".to_string(),
             parse_json: true,
         };
@@ -246,5 +316,36 @@ mod tests {
             err.to_string()
                 .contains("redis source has unsupported 'mode'")
         );
+    }
+
+    #[test]
+    fn test_redis_source_config_rejects_schedule_in_oneshot() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: "test".to_string(),
+            interval: Duration::from_secs(5),
+            schedule: Some("0 0 * * *".to_string()),
+            mode: "oneshot".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("schedule"));
+    }
+
+    #[test]
+    fn test_redis_source_config_rejects_invalid_schedule() {
+        let config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: "test".to_string(),
+            interval: Duration::from_secs(5),
+            schedule: Some("invalid-cron".to_string()),
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let result = RedisSource::new("test", config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("schedule"));
     }
 }

@@ -2,10 +2,13 @@
 //!
 //! Executes a query on an interval and emits each row as a JSON object.
 
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use chrono::Local;
+use cron::Schedule;
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -40,6 +43,9 @@ pub struct SqlSourceConfig {
     /// Polling interval (e.g., "30s", "5m", "1h")
     #[serde(default = "default_interval", with = "humantime_serde")]
     pub interval: Duration,
+    /// Cron schedule for timed runs (e.g., "0 0 * * *" for daily midnight)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
 }
 
 fn default_interval() -> Duration {
@@ -53,6 +59,7 @@ impl Default for SqlSourceConfig {
             connection: String::new(),
             query: String::new(),
             interval: Duration::from_secs(60),
+            schedule: None,
         }
     }
 }
@@ -66,10 +73,28 @@ impl SqlSourceConfig {
         if self.query.is_empty() {
             return Err(Error::config("sql source requires non-empty 'query'"));
         }
-        if self.interval.is_zero() {
+        if self.schedule.is_none() && self.interval.is_zero() {
             return Err(Error::config("sql source requires 'interval' to be > 0"));
         }
         Ok(())
+    }
+
+    fn parse_schedule(&self) -> Result<Option<Schedule>> {
+        let Some(ref schedule) = self.schedule else {
+            return Ok(None);
+        };
+        let normalized = normalize_schedule(schedule);
+        Schedule::from_str(&normalized)
+            .map(Some)
+            .map_err(|e| Error::config(format!("sql source has invalid 'schedule': {}", e)))
+    }
+}
+
+fn normalize_schedule(schedule: &str) -> String {
+    if schedule.split_whitespace().count() == 5 {
+        format!("0 {}", schedule)
+    } else {
+        schedule.to_string()
     }
 }
 
@@ -78,6 +103,7 @@ impl SqlSourceConfig {
 pub struct SqlSource {
     id: String,
     config: SqlSourceConfig,
+    schedule: Option<Schedule>,
 }
 
 impl SqlSource {
@@ -86,8 +112,13 @@ impl SqlSource {
         let id = id.into();
         let mut config = config;
         config.validate()?;
+        let schedule = config.parse_schedule()?;
 
-        Ok(Self { id, config })
+        Ok(Self {
+            id,
+            config,
+            schedule,
+        })
     }
 
     async fn connect(&self) -> Result<SqlPool> {
@@ -200,10 +231,48 @@ impl Source for SqlSource {
         tracing::info!(
             source_id = %self.id,
             interval = ?self.config.interval,
+            schedule = ?self.config.schedule,
             "SQL source started"
         );
 
         let pool = self.connect().await?;
+
+        if let Some(ref schedule) = self.schedule {
+            loop {
+                let now = Local::now();
+                let next = schedule
+                    .upcoming(Local)
+                    .next()
+                    .ok_or_else(|| Error::source("SQL schedule produced no future dates"))?;
+                let delay = (next - now)
+                    .to_std()
+                    .map_err(|e| Error::source(format!("SQL schedule delay error: {}", e)))?;
+
+                tracing::debug!(
+                    source_id = %self.id,
+                    next_run = %next,
+                    delay = ?delay,
+                    "SQL source scheduled run"
+                );
+
+                tokio::select! {
+                    biased;
+
+                    _ = shutdown.recv() => {
+                        tracing::info!(source_id = %self.id, "SQL source shutting down");
+                        break;
+                    }
+
+                    _ = tokio::time::sleep(delay) => {
+                        if !self.poll_and_send(&pool, &sender).await {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return Ok(());
+        }
 
         // Perform immediate first poll before entering the interval loop
         if !self.poll_and_send(&pool, &sender).await {
@@ -439,9 +508,37 @@ mod tests {
         let mut config = SqlSourceConfig::default();
         assert!(config.validate().is_err());
 
-        config.connection = "db.sqlite".to_string();
-        config.query = "SELECT 1".to_string();
-        config.interval = Duration::from_secs(1);
+        let mut config = SqlSourceConfig {
+            connection: "db.sqlite".to_string(),
+            query: "SELECT 1".to_string(),
+            interval: Duration::from_secs(1),
+            ..Default::default()
+        };
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_config_validation_with_schedule() {
+        let mut config = SqlSourceConfig {
+            connection: "db.sqlite".to_string(),
+            query: "SELECT 1".to_string(),
+            interval: Duration::ZERO,
+            schedule: Some("0 0 * * *".to_string()),
+            ..Default::default()
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_config_validation_rejects_invalid_schedule() {
+        let config = SqlSourceConfig {
+            connection: "db.sqlite".to_string(),
+            query: "SELECT 1".to_string(),
+            schedule: Some("bad-cron".to_string()),
+            ..Default::default()
+        };
+        let result = SqlSource::new("test", config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("schedule"));
     }
 }

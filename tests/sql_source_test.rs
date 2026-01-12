@@ -43,6 +43,7 @@ async fn test_sql_source_sqlite_rows() {
         connection: db_path.to_string(),
         query: "SELECT id, name, active FROM events ORDER BY id".to_string(),
         interval: Duration::from_millis(100),
+        schedule: None,
     };
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
@@ -104,6 +105,7 @@ async fn test_sql_source_empty_results() {
         connection: db_path.to_string(),
         query: "SELECT id, name FROM events".to_string(),
         interval: Duration::from_millis(100),
+        schedule: None,
     };
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
@@ -152,6 +154,7 @@ async fn test_sql_source_invalid_query() {
         connection: db_path.to_string(),
         query: "SELECT * FROM nonexistent_table".to_string(),
         interval: Duration::from_millis(100),
+        schedule: None,
     };
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
@@ -208,6 +211,7 @@ async fn test_sql_source_null_and_blob_values() {
         connection: db_path.to_string(),
         query: "SELECT id, optional_text, blob_data FROM data".to_string(),
         interval: Duration::from_millis(100),
+        schedule: None,
     };
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
@@ -263,6 +267,7 @@ async fn test_sql_source_polling_interval() {
         connection: db_path.to_string(),
         query: "SELECT id FROM events".to_string(),
         interval: Duration::from_millis(200),
+        schedule: None,
     };
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");

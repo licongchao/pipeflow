@@ -46,6 +46,7 @@ redis = { version = "0.27", default-features = false, features = ["tokio-comp", 
 # Utilities
 uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+cron = { version = "0.12", optional = true }
 humantime-serde = "1"
 thiserror = "2"
 async-trait = "0.1"
@@ -66,11 +67,11 @@ default = ["http-client", "file", "notify"]
 full = ["http-client", "http-server", "database", "file", "redis", "notify"]
 
 # Sources
-http-client = ["dep:reqwest"]
+http-client = ["dep:reqwest", "dep:cron"]
 http-server = ["dep:axum", "dep:reqwest"]
-database = ["dep:sqlx"]
+database = ["dep:sqlx", "dep:cron"]
 file = []
-redis = ["dep:redis"]
+redis = ["dep:redis", "dep:cron"]
 notify = ["http-client", "dep:lettre"]
 
 # Testing utilities (exposes internal APIs for testing)

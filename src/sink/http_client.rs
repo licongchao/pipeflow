@@ -37,7 +37,7 @@ use serde_json::Value;
 use tracing::info;
 
 use crate::error::{Error, Result};
-use crate::http::auth::AuthConfig;
+use crate::http::AuthConfig;
 use crate::message::SharedMessage;
 use crate::sink::Sink;
 use crate::transform::value::ValueSource;

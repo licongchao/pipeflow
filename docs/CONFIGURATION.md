@@ -103,4 +103,27 @@ pipeline:
 | `key`        | —       | Key to fetch                         |
 | `mode`       | `poll`  | `poll` or `oneshot`                  |
 | `interval`   | `5s`    | Poll interval (only for `poll` mode) |
+| `schedule`   | —       | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds); when set, `interval` is ignored |
 | `parse_json` | `true`  | Parse JSON values when possible      |
+
+### HTTP Client Source
+
+| Parameter          | Default | Description                                                       |
+| ------------------ | ------- | ----------------------------------------------------------------- |
+| `url`              | —       | Target URL to request                                             |
+| `interval`         | `60s`   | Poll interval when `schedule` is not set                          |
+| `schedule`         | —       | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds, e.g., `0 0 * * *` for daily 00:00, local time); when set, `interval` is ignored |
+| `method`           | `GET`   | HTTP method (`GET`, `POST`, `PUT`, `DELETE`)                      |
+| `headers`          | `{}`    | Optional request headers                                          |
+| `error_body_limit` | `2048`  | Max error response body length included in errors                 |
+| `auth`             | —       | Optional auth config (see HTTP auth section in README)            |
+
+### SQL Source
+
+| Parameter    | Default  | Description                                                    |
+| ------------ | -------- | -------------------------------------------------------------- |
+| `driver`     | `sqlite` | `sqlite` or `postgres`                                         |
+| `connection` | —        | Connection string or SQLite path                               |
+| `query`      | —        | Query to execute                                               |
+| `interval`   | `60s`    | Poll interval when `schedule` is not set                       |
+| `schedule`   | —        | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds); when set, `interval` is ignored (local time) |

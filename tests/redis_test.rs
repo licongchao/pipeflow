@@ -56,6 +56,7 @@ async fn test_redis_sink_source_roundtrip() -> anyhow::Result<()> {
         url: redis_url.clone(),
         key: key.clone(),
         interval: Duration::from_secs(5),
+        schedule: None,
         mode: "oneshot".to_string(),
         parse_json: true,
     };
