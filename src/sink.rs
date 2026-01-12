@@ -11,6 +11,8 @@ pub mod console;
 pub mod file;
 #[cfg(feature = "http-client")]
 pub mod http_client;
+#[cfg(feature = "notify")]
+pub mod notify;
 #[cfg(feature = "redis")]
 pub mod redis;
 #[cfg(feature = "database")]

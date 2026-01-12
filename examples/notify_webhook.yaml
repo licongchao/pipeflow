@@ -1,0 +1,18 @@
+pipeline:
+  transforms:
+    - id: notify_passthrough
+      inputs: [source::system::notify]
+      outputs: [notify_webhook]
+      steps: []
+
+  sinks:
+    - id: notify_webhook
+      type: notify
+      config:
+        provider: webhook
+        url: "https://example.com/webhook"
+        method: POST
+        headers:
+          Authorization: "Bearer token"
+        body: full
+        message: "[{{ $.severity }}] {{ $.name }}: {{ $.message }}"

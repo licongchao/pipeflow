@@ -268,7 +268,7 @@ transforms:
 | `file`        | Write to file          | Implemented |
 | `sql`         | SQL Database insert    | Implemented |
 | `redis`       | Redis operations       | Planned     |
-| `notify`      | Email/Telegram/Webhook | Planned     |
+| `notify`      | Email/Telegram/Webhook | Implemented |
 | `http_client` | HTTP API calls         | Implemented |
 
 ## Buffer

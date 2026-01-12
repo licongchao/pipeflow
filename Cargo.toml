@@ -34,6 +34,7 @@ serde_yaml = "0.9"
 
 # HTTP
 reqwest = { version = "0.12", features = ["json"], optional = true }
+lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-native-tls", "smtp-transport", "builder"], optional = true }
 
 # Database
 sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "postgres", "json"], optional = true }
@@ -60,14 +61,15 @@ hex = "0.4.3"
 base64 = "0.22.1"
 
 [features]
-default = ["http-client", "file"]
-full = ["http-client", "database", "file", "redis"]
+default = ["http-client", "file", "notify"]
+full = ["http-client", "database", "file", "redis", "notify"]
 
 # Sources
 http-client = ["dep:reqwest"]
 database = ["dep:sqlx"]
 file = []
 redis = ["dep:redis"]
+notify = ["http-client", "dep:lettre"]
 
 # Testing utilities (exposes internal APIs for testing)
 test-utils = []

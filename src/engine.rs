@@ -478,6 +478,23 @@ impl Engine {
                     Err(Error::config("Sink type 'redis' requires feature 'redis'"))
                 }
             }
+            "notify" => {
+                #[cfg(feature = "notify")]
+                {
+                    use crate::sink::notify::{NotifySink, NotifySinkConfig};
+                    let notify_config: NotifySinkConfig =
+                        serde_yaml::from_value(config.config.clone())
+                            .map_err(|e| Error::config(format!("Invalid notify config: {}", e)))?;
+                    let sink = NotifySink::new(&config.id, notify_config)?;
+                    Ok(Arc::new(sink) as Arc<dyn Sink>)
+                }
+                #[cfg(not(feature = "notify"))]
+                {
+                    Err(Error::config(
+                        "Sink type 'notify' requires feature 'notify'",
+                    ))
+                }
+            }
             other => Err(Error::config(format!("Unknown sink type: {}", other))),
         }
     }
