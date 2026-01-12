@@ -1,0 +1,18 @@
+pipeline:
+  sources:
+    - id: webhook
+      type: http_server
+      config:
+        bind: "127.0.0.1:8081"
+        path: "/ingest"
+
+  transforms:
+    - id: pass_through
+      inputs: [webhook]
+      outputs: [console_out]
+
+  sinks:
+    - id: console_out
+      type: console
+      config:
+        format: pretty

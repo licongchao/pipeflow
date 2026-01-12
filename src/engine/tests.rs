@@ -263,8 +263,39 @@ pipeline:
 
 // ========== build_source tests ==========
 
+#[cfg(feature = "http-server")]
 #[tokio::test]
-async fn test_build_http_server_source_not_implemented() {
+async fn test_build_http_server_source() {
+    let config = Config::from_yaml(
+        r#"
+pipeline:
+  sources:
+    - id: server
+      type: http_server
+      config:
+        bind: "127.0.0.1:0"
+        path: "/"
+  transforms:
+    - id: t1
+      inputs: [server]
+      outputs: [sink1]
+  sinks:
+    - id: sink1
+      type: blackhole
+"#,
+    )
+    .unwrap();
+
+    let mut engine = Engine::from_config(config).unwrap();
+    let result = engine.build().await;
+
+    assert!(result.is_ok());
+    assert!(engine.sources.contains_key("server"));
+}
+
+#[cfg(not(feature = "http-server"))]
+#[tokio::test]
+async fn test_build_http_server_source_requires_feature() {
     let config = Config::from_yaml(
         r#"
 pipeline:
@@ -286,12 +317,7 @@ pipeline:
     let result = engine.build().await;
 
     assert!(result.is_err());
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("Unknown source type")
-    );
+    assert!(result.unwrap_err().to_string().contains("http-server"));
 }
 
 #[tokio::test]

@@ -125,7 +125,7 @@ async fn main() -> Result<()> {
 | Type          | Description         | Status      |
 | ------------- | ------------------- | ----------- |
 | `http_client` | HTTP polling        | Implemented |
-| `http_server` | HTTP push/webhook   | Planned     |
+| `http_server` | HTTP push/webhook   | Implemented |
 | `redis`       | Redis GET polling   | Implemented |
 | `sql`         | SQL polling         | Implemented |
 | `file`        | File watching       | Planned     |

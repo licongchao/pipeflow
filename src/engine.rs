@@ -251,6 +251,23 @@ impl Engine {
                     ))
                 }
             }
+            "http_server" => {
+                #[cfg(feature = "http-server")]
+                {
+                    use crate::source::http_server::{HttpServerConfig, HttpServerSource};
+                    let http_config: HttpServerConfig = serde_yaml::from_value(config.clone())
+                        .map_err(|e| Error::config(format!("Invalid http_server config: {}", e)))?;
+                    let source = HttpServerSource::new(id, http_config)?;
+                    Ok(Arc::new(source))
+                }
+                #[cfg(not(feature = "http-server"))]
+                {
+                    let _ = config; // Suppress unused warning
+                    Err(Error::config(
+                        "Source type 'http_server' requires feature 'http-server'",
+                    ))
+                }
+            }
             "sql" | "database" => {
                 #[cfg(feature = "database")]
                 {

@@ -119,7 +119,7 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 | Type          | Description         | Key Config                   | Status      |
 | ------------- | ------------------- | ---------------------------- | ----------- |
 | `http_client` | HTTP polling        | url, interval, headers, auth | Implemented |
-| `http_server` | HTTP push/webhook   | bind, path, auth             | Planned     |
+| `http_server` | HTTP push/webhook   | bind, path, auth             | Implemented |
 | `sql`         | SQL polling         | connection, query            | Implemented |
 | `file`        | File watching       | path, mode                   | Implemented |
 | `websocket`   | WebSocket streaming | url, subscribe_msg           | Planned     |
