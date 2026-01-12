@@ -361,6 +361,12 @@ impl Engine {
                         .map_err(|e| Error::config(format!("Invalid remap config: {}", e)))?;
                 Ok(Box::new(RemapStep::new(remap_config)?))
             }
+            "window" => {
+                use crate::transform::window::{WindowStep, WindowStepConfig};
+                let window_config: WindowStepConfig = serde_yaml::from_value(config.config.clone())
+                    .map_err(|e| Error::config(format!("Invalid window config: {}", e)))?;
+                Ok(Box::new(WindowStep::new(window_config)?))
+            }
             other => Err(Error::config(format!("Unknown step type: {}", other))),
         }
     }

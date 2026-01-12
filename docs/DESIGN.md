@@ -15,13 +15,13 @@ is not implemented yet. For the current behavior and supported node types, see
 
 ## Design Decisions
 
-| Decision       | Choice                      | Rationale                                       |
-| -------------- | --------------------------- | ----------------------------------------------- |
-| Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload                 |
-| Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`      |
-| Window State   | Non-persistent              | Restart clears windows, acceptable trade-off    |
+| Decision       | Choice                      | Rationale                                              |
+| -------------- | --------------------------- | ------------------------------------------------------ |
+| Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload                        |
+| Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`             |
+| Window State   | Non-persistent              | Restart clears windows, acceptable trade-off           |
 | Error Handling | DLQ + Event + Notify        | Failed messages → DLQ, errors → Event, alerts → Notify |
-| Config         | YAML + DAG validation       | Declarative, cycle detection at load time       |
+| Config         | YAML + DAG validation       | Declarative, cycle detection at load time              |
 
 ## Configuration Loading and Normalization (Implemented)
 
@@ -51,13 +51,14 @@ Pipeflow supports flexible DAG wiring:
 - **Sinks** have no inputs; their target is defined by sink type/config.
 
 Example transform chain:
+
 ```yaml
 transforms:
   - id: stage1
     inputs: [source]
-    outputs: [stage2]  # Output to another transform
+    outputs: [stage2] # Output to another transform
   - id: stage2
-    inputs: [stage1]   # Input from another transform
+    inputs: [stage1] # Input from another transform
     outputs: [sink]
 ```
 
@@ -85,13 +86,14 @@ pub struct MessageMeta {
 
 System channels handle error routing and observability:
 
-| Channel | Purpose | Data Type | Description |
-|---------|---------|-----------|-------------|
-| DLQ | Failed messages | `Message` | Original message that failed processing |
-| Event | Error details | `Event` | Structured error information |
-| Notify | User alerts | `Notify` | Notifications requiring user attention |
+| Channel | Purpose         | Data Type | Description                             |
+| ------- | --------------- | --------- | --------------------------------------- |
+| DLQ     | Failed messages | `Message` | Original message that failed processing |
+| Event   | Error details   | `Event`   | Structured error information            |
+| Notify  | User alerts     | `Notify`  | Notifications requiring user attention  |
 
 **Routing behavior**:
+
 - Transform/Sink errors → DLQ (original message) + Event (error details)
 - Buffer overflow → Event (error details) + Notify (user alert)
 - Source errors → Event (error details) only
@@ -114,23 +116,23 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 
 ### Sources
 
-| Type          | Description               | Key Config             | Status      |
-| ------------- | ------------------------- | ---------------------- | ----------- |
-| `http_client` | HTTP polling              | url, interval, headers | Implemented |
-| `http_server` | HTTP push/webhook         | bind, path, auth       | Planned     |
-| `sql`         | SQL polling               | connection, query      | Implemented |
-| `file`        | File watching             | path, mode             | Planned     |
-| `websocket`   | WebSocket streaming       | url, subscribe_msg     | Planned     |
+| Type          | Description         | Key Config             | Status      |
+| ------------- | ------------------- | ---------------------- | ----------- |
+| `http_client` | HTTP polling        | url, interval, headers | Implemented |
+| `http_server` | HTTP push/webhook   | bind, path, auth       | Planned     |
+| `sql`         | SQL polling         | connection, query      | Implemented |
+| `file`        | File watching       | path, mode             | Planned     |
+| `websocket`   | WebSocket streaming | url, subscribe_msg     | Planned     |
 
 #### System Sources
 
 System sources have fixed IDs that map to specific system channels:
 
-| Source ID                | Data Structure | Description                                |
-| ------------------------ | -------------- | ------------------------------------------ |
-| `source::system::dlq`    | `Message`      | Receives original messages that failed     |
-| `source::system::event`  | `Event`        | Receives structured error/event info       |
-| `source::system::notify` | `Notify`       | Receives user-facing notifications/alerts  |
+| Source ID                | Data Structure | Description                               |
+| ------------------------ | -------------- | ----------------------------------------- |
+| `source::system::dlq`    | `Message`      | Receives original messages that failed    |
+| `source::system::event`  | `Event`        | Receives structured error/event info      |
+| `source::system::notify` | `Notify`       | Receives user-facing notifications/alerts |
 
 System sinks are implicit and write JSONL outputs by default:
 
@@ -182,7 +184,7 @@ steps that execute sequentially.
 | --------- | ------------------------ | --------- | ----------- |
 | `filter`  | Conditional filtering    | 1:0/1     | Implemented |
 | `remap`   | Field mapping            | 1:1       | Implemented |
-| `window`  | Window-based aggregation | n:1       | Planned     |
+| `window`  | Window-based aggregation | n:1       | Implemented |
 
 **Configuration Example**:
 
@@ -244,28 +246,30 @@ transforms:
 | `contains` | String contains                 |
 | `matches`  | Regex match                     |
 
-**Window Step (Planned)**:
+**Window Step (Implemented)**:
 
 ```yaml
 - type: window
   config:
-    duration: "30s" # Trigger by time
-    size: 10 # Trigger by count
-    operation: merge # merge | select_one
-    # For select_one: strategy can be first, last, max, min, sum, average
+    duration: "30s" # Time trigger (optional)
+    size: 10 # Count trigger (optional, at least one required)
+    operation: merge # merge | select_one (default: merge)
+    strategy: first # For select_one: first | last (default: first)
+    max_messages: 10000 # Buffer capacity (default: 10000)
+    on_overflow: drop_oldest # drop_oldest | error (default: drop_oldest)
 ```
 
 ### Sinks
 
-| Type        | Description             | Status      |
-| ----------- | ----------------------- | ----------- |
-| `blackhole` | Discard (default DLQ)   | Implemented |
-| `console`   | Print to stdout         | Implemented |
-| `file`      | Write to file           | Implemented |
-| `sql`       | SQL Database insert     | Implemented |
-| `redis`     | Redis operations        | Planned     |
-| `notify`    | Email/Telegram/Webhook  | Planned     |
-| `http_api`  | HTTP API calls          | Planned     |
+| Type        | Description            | Status      |
+| ----------- | ---------------------- | ----------- |
+| `blackhole` | Discard (default DLQ)  | Implemented |
+| `console`   | Print to stdout        | Implemented |
+| `file`      | Write to file          | Implemented |
+| `sql`       | SQL Database insert    | Implemented |
+| `redis`     | Redis operations       | Planned     |
+| `notify`    | Email/Telegram/Webhook | Planned     |
+| `http_api`  | HTTP API calls         | Planned     |
 
 ## Buffer
 
@@ -363,6 +367,7 @@ Processing errors are automatically routed to system channels:
 ```
 
 **Routing behavior**:
+
 - Transform/Sink errors → DLQ (original message) + Event (error details)
 - Buffer overflow (Lagged) → Event (error details) + Notify (user alert)
 

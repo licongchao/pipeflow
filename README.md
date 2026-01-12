@@ -140,23 +140,23 @@ You can consume a system source in your pipeline by referencing it in a transfor
 
 ### Transforms
 
-| Type        | Description              | I/O   | Status      |
-| ----------- | ------------------------ | ----- | ----------- |
-| `remap`     | Field mapping (step)     | 1:1   | Implemented |
-| `filter`    | Conditional filtering    | 1:0/1 | Implemented |
-| `aggregate` | Window-based aggregation | n:m   | Planned     |
+| Type     | Description            | I/O   | Status      |
+| -------- | ---------------------- | ----- | ----------- |
+| `remap`  | Field mapping (step)   | 1:1   | Implemented |
+| `filter` | Conditional filtering  | 1:0/1 | Implemented |
+| `window` | Time/count aggregation | n:1   | Implemented |
 
 ### Sinks
 
-| Type        | Description              | Status      |
-| ----------- | ------------------------ | ----------- |
-| `blackhole` | Discard messages         | Implemented |
-| `console`   | Print to stdout          | Implemented |
-| `file`      | Write to file            | Implemented |
-| `sql`       | SQL Database insert      | Implemented |
-| `redis`     | Redis operations         | Planned     |
-| `notify`    | Email/Telegram/Webhook   | Planned     |
-| `http_api`  | HTTP API calls           | Planned     |
+| Type        | Description            | Status      |
+| ----------- | ---------------------- | ----------- |
+| `blackhole` | Discard messages       | Implemented |
+| `console`   | Print to stdout        | Implemented |
+| `file`      | Write to file          | Implemented |
+| `sql`       | SQL Database insert    | Implemented |
+| `redis`     | Redis operations       | Planned     |
+| `notify`    | Email/Telegram/Webhook | Planned     |
+| `http_api`  | HTTP API calls         | Planned     |
 
 **System Sinks** (implicit, fixed IDs):
 
@@ -177,18 +177,18 @@ system:
 
 #### Console Sink Configuration
 
-| Parameter | Default  | Description                                                              |
-| --------- | -------- | ------------------------------------------------------------------------ |
+| Parameter | Default  | Description                                                                      |
+| --------- | -------- | -------------------------------------------------------------------------------- |
 | `format`  | `pretty` | Output format: `pretty` (indented JSON), `json` (compact), `text` (payload only) |
 
 #### File Sink Configuration
 
-| Parameter        | Default | Description                                              |
-| ---------------- | ------- | -------------------------------------------------------- |
-| `path`           | —       | Output file path (required)                              |
-| `format`         | `jsonl` | Output format: `jsonl`, `tsv`, `csv`                     |
-| `append`         | `true`  | Append to existing file; `false` to overwrite            |
-| `include_header` | `false` | Include header row for TSV/CSV formats                   |
+| Parameter        | Default | Description                                   |
+| ---------------- | ------- | --------------------------------------------- |
+| `path`           | —       | Output file path (required)                   |
+| `format`         | `jsonl` | Output format: `jsonl`, `tsv`, `csv`          |
+| `append`         | `true`  | Append to existing file; `false` to overwrite |
+| `include_header` | `false` | Include header row for TSV/CSV formats        |
 
 ## Broadcast Buffer Configuration
 

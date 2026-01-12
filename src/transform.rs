@@ -9,6 +9,7 @@ pub mod pipeline;
 pub mod remap;
 pub mod step;
 pub mod value;
+pub mod window;
 
 use async_trait::async_trait;
 

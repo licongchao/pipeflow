@@ -605,3 +605,147 @@ pipeline:
     assert_eq!(parsed["payload"]["user"], "john_doe");
     assert_eq!(parsed["payload"]["email"], "john@example.com");
 }
+
+// =============================================================================
+// Window Step Tests
+// =============================================================================
+
+/// Scenario: Window Count Trigger with Merge
+///
+/// Verifies that window step buffers messages and emits merged output
+/// when count trigger is reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_window_count_trigger_merge() {
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
+
+    // Mock server returns sequential values
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1));
+    let counter_clone = counter.clone();
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(move |_: &wiremock::Request| {
+            let n = counter_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "seq": n,
+                "value": format!("item_{}", n)
+            }))
+        })
+        .expect(3..)
+        .mount(&harness.mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  transforms:
+    - id: window
+      inputs: [source]
+      outputs: [sink]
+      steps:
+        - type: window
+          config:
+            size: 3
+            operation: merge
+  sinks:
+    - id: sink
+      type: file
+      config:
+        path: "{}"
+"#,
+        harness.mock_server.uri(),
+        output_path.display()
+    );
+
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
+
+    // Wait for content (window emits after 3 messages)
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok());
+
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(!lines.is_empty(), "Window should emit merged message");
+
+    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    // Merged payload should have last value wins for overlapping keys
+    assert!(parsed["payload"]["seq"].is_number());
+    assert!(parsed["payload"]["value"].is_string());
+}
+
+/// Scenario: Window Select One (First)
+///
+/// Verifies that window step with select_one operation returns the first message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_window_select_first() {
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
+
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(1));
+    let counter_clone = counter.clone();
+
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(move |_: &wiremock::Request| {
+            let n = counter_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "seq": n
+            }))
+        })
+        .expect(3..)
+        .mount(&harness.mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "100ms"
+  transforms:
+    - id: window
+      inputs: [source]
+      outputs: [sink]
+      steps:
+        - type: window
+          config:
+            size: 3
+            operation: select_one
+            strategy: first
+  sinks:
+    - id: sink
+      type: file
+      config:
+        path: "{}"
+"#,
+        harness.mock_server.uri(),
+        output_path.display()
+    );
+
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
+
+    let content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
+
+    let _ = shutdown_tx.send(());
+    let result = engine_handle.await.expect("Engine task panicked");
+    assert!(result.is_ok());
+
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(!lines.is_empty(), "Window should emit first message");
+
+    let parsed: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    // First message should have seq=1
+    assert_eq!(parsed["payload"]["seq"], 1);
+}
