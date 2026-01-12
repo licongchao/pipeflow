@@ -24,9 +24,10 @@ Source → Transform → Sink
 
 Pipeflow uses Cargo features to keep optional dependencies behind flags.
 
-- `http-client` (default): Enables the `http_client` source.
-- `file` (default): Enables the `file` sink.
+- `http-client` (default): Enables the `http_client` source and sink.
+- `sql`: Enables `sql` source and sink.
 - `redis`: Enables the `redis` source and sink.
+- `notify` (default): Enables the `notify` sink.
 
 Core-only build (no optional sources/sinks):
 
@@ -122,14 +123,13 @@ async fn main() -> Result<()> {
 
 ### Sources
 
-| Type          | Description         | Status      |
-| ------------- | ------------------- | ----------- |
-| `http_client` | HTTP polling        | Implemented |
-| `http_server` | HTTP push/webhook   | Implemented |
-| `redis`       | Redis GET polling   | Implemented |
-| `sql`         | SQL polling         | Implemented |
-| `file`        | File watching       | Planned     |
-| `websocket`   | WebSocket streaming | Planned     |
+| Type          | Description       | Status      |
+| ------------- | ----------------- | ----------- |
+| `http_client` | HTTP polling      | Implemented |
+| `http_server` | HTTP push/webhook | Implemented |
+| `redis`       | Redis GET polling | Implemented |
+| `sql`         | SQL polling       | Implemented |
+| `file`        | File watching     | Implemented |
 
 **System Sources** (implicit, fixed IDs):
 
@@ -150,15 +150,15 @@ You can consume a system source in your pipeline by referencing it in a transfor
 
 ### Sinks
 
-| Type        | Description            | Status      |
-| ----------- | ---------------------- | ----------- |
-| `blackhole` | Discard messages       | Implemented |
-| `console`   | Print to stdout        | Implemented |
-| `file`      | Write to file          | Implemented |
-| `sql`       | SQL Database insert    | Implemented |
-| `redis`     | Redis operations       | Implemented |
-| `notify`    | Email/Telegram/Webhook | Implemented |
-| `http_api`  | HTTP API calls         | Planned     |
+| Type          | Description            | Status      |
+| ------------- | ---------------------- | ----------- |
+| `blackhole`   | Discard messages       | Implemented |
+| `console`     | Print to stdout        | Implemented |
+| `file`        | Write to file          | Implemented |
+| `sql`         | SQL Database insert    | Implemented |
+| `redis`       | Redis operations       | Implemented |
+| `notify`      | Email/Telegram/Webhook | Implemented |
+| `http_client` | HTTP API calls         | Implemented |
 
 **System Sinks** (implicit, fixed IDs):
 
@@ -177,104 +177,9 @@ system:
     notify: ./data/custom_notify.jsonl
 ```
 
-#### Console Sink Configuration
+### Configuration Reference
 
-| Parameter | Default  | Description                                                                      |
-| --------- | -------- | -------------------------------------------------------------------------------- |
-| `format`  | `pretty` | Output format: `pretty` (indented JSON), `json` (compact), `text` (payload only) |
-
-#### File Sink Configuration
-
-| Parameter        | Default | Description                                   |
-| ---------------- | ------- | --------------------------------------------- |
-| `path`           | —       | Output file path (required)                   |
-| `format`         | `jsonl` | Output format: `jsonl`, `tsv`, `csv`          |
-| `append`         | `true`  | Append to existing file; `false` to overwrite |
-| `include_header` | `false` | Include header row for TSV/CSV formats        |
-
-#### Redis Source Configuration
-
-| Parameter     | Default | Description                                  |
-| ------------- | ------- | -------------------------------------------- |
-| `url`         | —       | Redis connection URL                         |
-| `key`         | —       | Key to fetch                                 |
-| `mode`        | `poll`  | `poll` or `oneshot`                          |
-| `interval`    | `5s`    | Poll interval (only for `poll` mode)         |
-| `parse_json`  | `true`  | Parse JSON values when possible              |
-
-#### Redis Sink Configuration
-
-| Parameter | Default | Description                                   |
-| --------- | ------- | --------------------------------------------- |
-| `url`     | —       | Redis connection URL                          |
-| `key`     | —       | Key mapping (`from` or `value`)               |
-| `value`   | —       | Value mapping (`from` or `value`)             |
-| `ttl`     | —       | Optional TTL for `SETEX` (e.g. `30s`, `5m`)    |
-
-#### Notify Sink Configuration
-
-The notify sink supports `email`, `webhook`, and `telegram` providers. Templates support
-static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
-
-##### Email
-
-| Parameter          | Default     | Description                               |
-| ------------------ | ----------- | ----------------------------------------- |
-| `provider`         | —           | `email`                                   |
-| `smtp.server`      | —           | SMTP server hostname                      |
-| `smtp.port`        | provider    | SMTP port (optional)                      |
-| `smtp.username`    | —           | SMTP auth username (optional)             |
-| `smtp.password`    | —           | SMTP auth password (optional)             |
-| `smtp.security`    | `starttls`  | `starttls` or `none`                      |
-| `from`             | —           | From address                              |
-| `to`               | —           | Recipient list                            |
-| `subject`          | default     | Optional subject template                 |
-| `message`          | default     | Optional message template                 |
-
-##### Webhook
-
-| Parameter     | Default | Description                                  |
-| ------------- | ------- | -------------------------------------------- |
-| `provider`    | —       | `webhook`                                    |
-| `url`         | —       | Target URL                                   |
-| `method`      | `POST`  | `POST`, `PUT`, `PATCH`                       |
-| `headers`     | `{}`    | Optional request headers                     |
-| `timeout`     | `30s`   | Request timeout                              |
-| `body`        | `full`  | `payload` or `full`                          |
-| `message`     | default | Optional message template (used by `full`)   |
-
-##### Telegram
-
-| Parameter                  | Default | Description                   |
-| -------------------------- | ------- | ----------------------------- |
-| `provider`                 | —       | `telegram`                    |
-| `bot_token`                | —       | Bot token                     |
-| `chat_id`                  | —       | Chat ID                       |
-| `api_base_url`             | `https://api.telegram.org` | API base URL (optional) |
-| `parse_mode`               | —       | `MarkdownV2` or `HTML`        |
-| `disable_web_page_preview` | —       | Disable link previews         |
-| `timeout`                  | `30s`   | Request timeout               |
-| `message`                  | default | Optional message template     |
-
-Example:
-
-```yaml
-pipeline:
-  transforms:
-    - id: notify_passthrough
-      inputs: [source::system::notify]
-      outputs: [notify_webhook]
-      steps: []
-
-  sinks:
-    - id: notify_webhook
-      type: notify
-      config:
-        provider: webhook
-        url: "https://example.com/webhook"
-        body: full
-        message: "Alert: {{ $.message }}"
-```
+See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for detailed configuration parameters for all supported sources and sinks.
 
 ## Broadcast Buffer Configuration
 
@@ -326,22 +231,6 @@ Notes:
   system routing). It does **not** validate node-specific `config` contents (e.g. required
   `http_client.url`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
 - If you use directory-based configs, `config show` displays the merged + normalized result.
-
-## Development Status
-
-| Component          | Status      |
-| ------------------ | ----------- |
-| Core Engine        | Implemented |
-| Config Validation  | Implemented |
-| HTTP Client Source | Implemented |
-| Internal Sources   | Implemented |
-| Console Sink       | Implemented |
-| File Sink          | Implemented |
-| Blackhole Sink     | Implemented |
-| Internal Sink      | Implemented |
-| Transform Steps    | Implemented |
-| Other Nodes        | Planned     |
-| CLI                | Implemented |
 
 ## Documentation
 

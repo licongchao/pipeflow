@@ -122,6 +122,7 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 | `http_server` | HTTP push/webhook   | bind, path, auth             | Implemented |
 | `sql`         | SQL polling         | connection, query            | Implemented |
 | `file`        | File watching       | path, mode                   | Implemented |
+| `redis`       | Redis key polling   | url, key, interval           | Implemented |
 | `websocket`   | WebSocket streaming | url, subscribe_msg           | Planned     |
 
 #### System Sources
@@ -267,84 +268,9 @@ transforms:
 | `console`     | Print to stdout        | Implemented |
 | `file`        | Write to file          | Implemented |
 | `sql`         | SQL Database insert    | Implemented |
-| `redis`       | Redis operations       | Planned     |
+| `redis`       | Redis SET/SETEX        | Implemented |
 | `notify`      | Email/Telegram/Webhook | Implemented |
 | `http_client` | HTTP API calls         | Implemented |
-
-## Buffer
-
-> Note: The current implementation connects sources/transforms via `tokio::sync::broadcast`
-> channels (`system.output_buffer_size` / per-node `output_buffer_size`). It does **not**
-> implement the `system.buffer` / per-node `buffer` configuration schema described below yet.
-
-Buffer is a unified mechanism that handles:
-
-- **Memory buffering**: Bounded channel between nodes
-- **Backpressure**: Flow control when downstream is slow
-- **Disk persistence**: Optional WAL for reliable delivery (planned)
-
-### Configuration Hierarchy
-
-Buffers can be configured at two levels:
-
-1. **System level** (`system.buffer`): Default for all nodes
-2. **Node level** (`buffer`): Override per source/transform/sink
-
-```yaml
-system:
-  buffer:
-    size: 1024 # Channel capacity (default: 1024)
-    strategy: block # block | drop | disk
-
-pipeline:
-  sources:
-    - id: high_volume_source
-      type: http_server
-      buffer: # Override system settings
-        size: 4096
-        strategy: drop # Drop oldest when full
-
-  transforms:
-    - id: slow_processor
-      type: aggregate
-      inputs: [high_volume_source]
-      outputs: [critical_db]
-      buffer:
-        size: 2048
-
-  sinks:
-    - id: critical_db
-      type: database
-      buffer:
-        strategy: disk # Enable disk buffer for reliability
-```
-
-### Buffer Strategies
-
-| Strategy | Behavior                            | Use Case                          |
-| -------- | ----------------------------------- | --------------------------------- |
-| `block`  | Sender blocks until space available | Default, preserves all messages   |
-| `drop`   | Drop oldest messages when full      | High-throughput, lossy acceptable |
-| `disk`   | Persist to disk before sending      | Reliable delivery required        |
-
-### Disk Buffer (WAL)
-
-Planned. When `strategy: disk` is enabled:
-
-```yaml
-buffer:
-  strategy: disk
-  disk:
-    path: "./buffer" # Buffer directory
-    max_size_mb: 1024 # Max disk usage
-    flush_interval_secs: 5 # Flush interval
-```
-
-**Implementation**:
-
-- JSONL file format (one JSON per line)
-- Write-ahead: Persist before sending
-- Recovery: Sequential scan on restart
 
 ## Dead Letter Queue (DLQ) (Implemented)
 
