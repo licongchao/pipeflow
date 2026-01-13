@@ -1,6 +1,46 @@
 //! SQL source for polling rows from SQLite or PostgreSQL
 //!
-//! Executes a query on an interval and emits each row as a JSON object.
+//! Executes a query on a configurable interval or cron schedule and emits each row as a JSON object.
+//!
+//! # Features
+//!
+//! - **Multi-database support**: SQLite and PostgreSQL
+//! - **Flexible scheduling**: Interval-based (`interval`) or cron-based (`schedule`)
+//! - **Automatic type mapping**: Converts database types to JSON values
+//!
+//! # Supported PostgreSQL Column Types
+//!
+//! | PostgreSQL Type | JSON Value |
+//! |-----------------|------------|
+//! | `BOOL` | `true` / `false` |
+//! | `INT2`, `INT4`, `INT8` | Number (integer) |
+//! | `FLOAT4`, `FLOAT8` | Number (float) |
+//! | `TEXT`, `VARCHAR`, `BPCHAR` | String |
+//! | `JSON`, `JSONB` | Nested JSON value |
+//! | `UUID` | String (hyphenated format) |
+//! | `BYTEA` | String (hex-encoded, e.g., `0xdeadbeef`) |
+//! | Other types | String (text format) or hex (binary) |
+//!
+//! # Example Configuration
+//!
+//! ```yaml
+//! sources:
+//!   - id: db_poller
+//!     type: sql
+//!     config:
+//!       driver: sqlite
+//!       connection: "data/events.db"
+//!       query: "SELECT id, name, created_at FROM events WHERE processed = 0"
+//!       interval: "30s"
+//!
+//!   - id: postgres_poller
+//!     type: sql
+//!     config:
+//!       driver: postgres
+//!       connection: "postgres://user:pass@localhost/mydb"
+//!       query: "SELECT * FROM metrics ORDER BY timestamp DESC LIMIT 100"
+//!       schedule: "0 */5 * * * *"  # Every 5 minutes
+//! ```
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -540,5 +580,54 @@ mod tests {
         let result = SqlSource::new("test", config);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("schedule"));
+    }
+
+    #[test]
+    fn test_config_validation_rejects_empty_connection() {
+        let mut config = SqlSourceConfig {
+            connection: "  ".to_string(),
+            query: "SELECT 1".to_string(),
+            ..Default::default()
+        };
+        let result = config.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("connection"));
+    }
+
+    #[test]
+    fn test_config_validation_rejects_empty_query() {
+        let mut config = SqlSourceConfig {
+            connection: "db.sqlite".to_string(),
+            query: "   ".to_string(),
+            ..Default::default()
+        };
+        let result = config.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("query"));
+    }
+
+    #[test]
+    fn test_normalize_schedule_adds_seconds() {
+        // 5-part cron should get "0 " prefix
+        let result = normalize_schedule("0 * * * *");
+        assert_eq!(result, "0 0 * * * *");
+
+        // 6-part cron should remain unchanged
+        let result = normalize_schedule("30 0 * * * *");
+        assert_eq!(result, "30 0 * * * *");
+    }
+
+    #[test]
+    fn test_config_validation_rejects_zero_interval_without_schedule() {
+        let mut config = SqlSourceConfig {
+            connection: "db.sqlite".to_string(),
+            query: "SELECT 1".to_string(),
+            interval: Duration::ZERO,
+            schedule: None,
+            ..Default::default()
+        };
+        let result = config.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("interval"));
     }
 }

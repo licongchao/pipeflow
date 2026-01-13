@@ -307,3 +307,59 @@ async fn test_sql_source_polling_interval() {
         elapsed
     );
 }
+
+#[tokio::test]
+async fn test_sql_source_with_schedule() {
+    use tempfile::NamedTempFile;
+
+    let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+    let db_path = temp_file.path().to_str().unwrap();
+
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", db_path))
+        .await
+        .expect("Failed to connect to SQLite file");
+
+    sqlx::query("CREATE TABLE events (id INTEGER PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .expect("Failed to create table");
+
+    sqlx::query("INSERT INTO events (id) VALUES (42)")
+        .execute(&pool)
+        .await
+        .expect("Failed to insert row");
+
+    pool.close().await;
+
+    // Use "* * * * * *" (every second) schedule
+    let config = SqlSourceConfig {
+        driver: SqlDriver::Sqlite,
+        connection: db_path.to_string(),
+        query: "SELECT id FROM events".to_string(),
+        interval: Duration::ZERO, // Ignored when schedule is set
+        schedule: Some("* * * * * *".to_string()),
+    };
+
+    let source = SqlSource::new("sql_source", config).expect("Source should build");
+
+    let (sender, mut receiver) = broadcast::channel(16);
+    let sender = MessageSender::new(sender, None);
+    let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+
+    let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
+
+    // First message should arrive within ~1 second (next cron tick)
+    let msg = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+        .await
+        .expect("Timed out waiting for first scheduled poll")
+        .expect("Failed to receive message");
+
+    assert_eq!(msg.payload["id"], serde_json::json!(42));
+
+    let _ = shutdown_tx.send(());
+    let result: pipeflow::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("Timed out waiting for SQL source to shut down")
+        .expect("SQL source task panicked");
+    assert!(result.is_ok(), "SQL source should shut down cleanly");
+}

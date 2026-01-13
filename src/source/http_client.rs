@@ -20,6 +20,156 @@ use crate::error::{Error, Result};
 use crate::http::AuthConfig;
 use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
+use crate::transform::json_path::CompiledPath;
+
+/// Response body validation configuration
+///
+/// Supports JSONPath-based value checks and keyword search.
+/// At least one validation method must be specified.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ExpectBodyConfig {
+    /// JSONPath to extract value for comparison
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Expected value (requires `path`). Use `null` to check for null/missing values.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_explicit_null"
+    )]
+    pub eq: Option<serde_json::Value>,
+    /// Value that must NOT match (requires `path`). Use `null` to check for non-null values.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_explicit_null"
+    )]
+    pub ne: Option<serde_json::Value>,
+    /// Keyword that must exist in response body
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+    /// Keyword that must NOT exist in response body
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_contains: Option<String>,
+}
+
+/// Custom deserializer that treats explicit `null` as `Some(Value::Null)` instead of `None`.
+/// This allows distinguishing between "field absent" and "field set to null".
+fn deserialize_explicit_null<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Deserialize;
+    // Deserialize as Value first, which will capture null as Value::Null
+    let value = serde_json::Value::deserialize(deserializer)?;
+    // Wrap it in Some, so explicit null becomes Some(Null)
+    Ok(Some(value))
+}
+
+impl ExpectBodyConfig {
+    fn validate(&self) -> Result<()> {
+        let has_path = self.path.is_some();
+        let has_eq_ne = self.eq.is_some() || self.ne.is_some();
+        let has_keyword = self.contains.is_some() || self.not_contains.is_some();
+
+        if !has_path && has_eq_ne {
+            return Err(Error::config(
+                "http_client expect_body requires 'path' when 'eq' or 'ne' is specified",
+            ));
+        }
+
+        if !has_path && !has_keyword {
+            return Err(Error::config(
+                "http_client expect_body requires at least 'path', 'contains', or 'not_contains'",
+            ));
+        }
+
+        if has_path && !has_eq_ne {
+            return Err(Error::config(
+                "http_client expect_body requires 'eq' or 'ne' when 'path' is specified",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
+/// Compiled expect_body for runtime validation
+#[derive(Debug)]
+struct CompiledExpectBody {
+    path: Option<CompiledPath>,
+    eq: Option<serde_json::Value>,
+    ne: Option<serde_json::Value>,
+    contains: Option<String>,
+    not_contains: Option<String>,
+}
+
+impl CompiledExpectBody {
+    fn compile(config: &ExpectBodyConfig) -> Result<Self> {
+        config.validate()?;
+        let path = config
+            .path
+            .as_deref()
+            .map(CompiledPath::compile)
+            .transpose()?;
+        Ok(Self {
+            path,
+            eq: config.eq.clone(),
+            ne: config.ne.clone(),
+            contains: config.contains.clone(),
+            not_contains: config.not_contains.clone(),
+        })
+    }
+
+    fn validate(&self, body_text: &str, payload: &serde_json::Value) -> Result<()> {
+        // Keyword validation
+        if let Some(ref kw) = self.contains
+            && !body_text.contains(kw)
+        {
+            return Err(Error::source(format!(
+                "Response body does not contain expected keyword: {}",
+                kw
+            )));
+        }
+        if let Some(ref kw) = self.not_contains
+            && body_text.contains(kw)
+        {
+            return Err(Error::source(format!(
+                "Response body contains unexpected keyword: {}",
+                kw
+            )));
+        }
+
+        // JSONPath validation
+        if let Some(ref path) = self.path {
+            let actual = path
+                .extract(payload)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+
+            if let Some(ref expected) = self.eq
+                && &actual != expected
+            {
+                return Err(Error::source(format!(
+                    "Response body validation failed: {} expected {:?}, got {:?}",
+                    path, expected, actual
+                )));
+            }
+            if let Some(ref not_expected) = self.ne
+                && &actual == not_expected
+            {
+                return Err(Error::source(format!(
+                    "Response body validation failed: {} should not equal {:?}",
+                    path, not_expected
+                )));
+            }
+        }
+
+        Ok(())
+    }
+}
 
 /// Configuration for the HTTP client source
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -44,6 +194,13 @@ pub struct HttpClientConfig {
     /// Optional authentication configuration
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<AuthConfig>,
+    /// Expected success status codes (default: accept all 2xx)
+    /// Example: [200, 201] to only accept those specific codes
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_status: Option<Vec<u16>>,
+    /// Response body validation via JSONPath or keyword search
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_body: Option<ExpectBodyConfig>,
 }
 
 fn default_interval() -> Duration {
@@ -68,6 +225,8 @@ impl Default for HttpClientConfig {
             headers: HashMap::new(),
             error_body_limit: default_error_body_limit(),
             auth: None,
+            expect_status: None,
+            expect_body: None,
         }
     }
 }
@@ -105,6 +264,23 @@ impl HttpClientConfig {
             ));
         }
 
+        // Validate expect_status codes are in valid range
+        if let Some(ref codes) = self.expect_status {
+            if codes.is_empty() {
+                return Err(Error::config(
+                    "http_client expect_status must not be empty if specified",
+                ));
+            }
+            for code in codes {
+                if !(100..=599).contains(code) {
+                    return Err(Error::config(format!(
+                        "http_client expect_status has invalid HTTP status code: {}",
+                        code
+                    )));
+                }
+            }
+        }
+
         Url::parse(&self.url)
             .map_err(|e| Error::config(format!("http_client source has invalid 'url': {}", e)))
     }
@@ -121,6 +297,19 @@ impl HttpClientConfig {
 
     fn build_headers(&self) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
+
+        // Default Accept: application/json (can be overridden by user headers)
+        let has_accept = self
+            .headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("accept"));
+        if !has_accept {
+            headers.insert(
+                reqwest::header::ACCEPT,
+                HeaderValue::from_static("application/json"),
+            );
+        }
+
         for (key, value) in &self.headers {
             let name = HeaderName::from_bytes(key.as_bytes()).map_err(|e| {
                 Error::config(format!(
@@ -163,6 +352,8 @@ pub struct HttpClientSource {
     client: Client,
     headers: HeaderMap,
     schedule: Option<Schedule>,
+    expect_status: Option<Vec<u16>>,
+    expect_body: Option<CompiledExpectBody>,
 }
 
 impl HttpClientSource {
@@ -198,8 +389,17 @@ impl HttpClientSource {
             .build()
             .map_err(|e| Error::source(format!("Failed to create HTTP client: {}", e)))?;
 
+        // Compile expect_body if configured
+        let expect_body = config
+            .expect_body
+            .as_ref()
+            .map(CompiledExpectBody::compile)
+            .transpose()?;
+
         Ok(Self {
             id: id.into(),
+            expect_status: config.expect_status.clone(),
+            expect_body,
             config,
             client,
             headers,
@@ -251,12 +451,21 @@ impl HttpClientSource {
         })?;
 
         let status = response.status();
-        if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
-            let body = truncate_for_error(&body, self.config.error_body_limit);
+
+        // Status code validation
+        let is_status_ok = match &self.expect_status {
+            Some(codes) => codes.contains(&status.as_u16()),
+            None => status.is_success(),
+        };
+
+        // Get body as text (needed for keyword validation and error messages)
+        let body_text = response
+            .text()
+            .await
+            .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
+
+        if !is_status_ok {
+            let body = truncate_for_error(&body_text, self.config.error_body_limit);
 
             tracing::debug!(
                 source_id = %self.id,
@@ -264,7 +473,7 @@ impl HttpClientSource {
                 url = %self.config.url,
                 status = %status,
                 result = "failed",
-                "HTTP request returned non-success status"
+                "HTTP request returned unexpected status"
             );
 
             return Err(Error::source(format!(
@@ -282,7 +491,8 @@ impl HttpClientSource {
             "HTTP request succeeded"
         );
 
-        response.json().await.map_err(|e| {
+        // Parse JSON
+        let payload: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
             tracing::debug!(
                 source_id = %self.id,
                 url = %self.config.url,
@@ -293,7 +503,14 @@ impl HttpClientSource {
                 "Failed to parse response from {} as JSON: {}",
                 self.config.url, e
             ))
-        })
+        })?;
+
+        // Body validation
+        if let Some(ref expect) = self.expect_body {
+            expect.validate(&body_text, &payload)?;
+        }
+
+        Ok(payload)
     }
 
     /// Fetch data and send it downstream. Returns `false` if the channel is closed.
@@ -959,5 +1176,352 @@ mod tests {
         let source = HttpClientSource::new("test", config).unwrap();
         let result = source.fetch().await.unwrap();
         assert_eq!(result["secure_data"], true);
+    }
+
+    #[test]
+    fn test_expect_status_validation() {
+        // Empty list is rejected
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_status: Some(vec![]),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("must not be empty")
+        );
+
+        // Invalid status code is rejected
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_status: Some(vec![200, 1000]),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("invalid HTTP status code")
+        );
+
+        // Valid status codes are accepted
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_status: Some(vec![200, 201, 204]),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_expect_body_validation() {
+        // path without eq/ne is rejected
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_body: Some(ExpectBodyConfig {
+                path: Some("$.status".to_string()),
+                eq: None,
+                ne: None,
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("'eq' or 'ne'"));
+
+        // eq without path is rejected
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_body: Some(ExpectBodyConfig {
+                path: None,
+                eq: Some(serde_json::json!(true)),
+                ne: None,
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("'path'"));
+
+        // contains alone is accepted
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_body: Some(ExpectBodyConfig {
+                path: None,
+                eq: None,
+                ne: None,
+                contains: Some("success".to_string()),
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_ok());
+
+        // path + eq is accepted
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            expect_body: Some(ExpectBodyConfig {
+                path: Some("$.status".to_string()),
+                eq: Some(serde_json::json!("ok")),
+                ne: None,
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_with_custom_expect_status() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/custom"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "created": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Default behavior: 201 is successful (2xx)
+        let config = HttpClientConfig {
+            url: format!("{}/custom", mock_server.uri()),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await;
+        assert!(result.is_ok());
+
+        // Custom expect_status: only 200 is allowed
+        let config = HttpClientConfig {
+            url: format!("{}/custom", mock_server.uri()),
+            expect_status: Some(vec![200]),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("status 201"));
+
+        // Custom expect_status: 201 is allowed
+        let config = HttpClientConfig {
+            url: format!("{}/custom", mock_server.uri()),
+            expect_status: Some(vec![200, 201]),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_with_body_keyword_validation() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/keyword"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "success",
+                "data": "value"
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // contains: "success" - should pass
+        let config = HttpClientConfig {
+            url: format!("{}/keyword", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: None,
+                eq: None,
+                ne: None,
+                contains: Some("success".to_string()),
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        assert!(source.fetch().await.is_ok());
+
+        // contains: "error" - should fail
+        let config = HttpClientConfig {
+            url: format!("{}/keyword", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: None,
+                eq: None,
+                ne: None,
+                contains: Some("error".to_string()),
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("does not contain"));
+
+        // not_contains: "error" - should pass
+        let config = HttpClientConfig {
+            url: format!("{}/keyword", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: None,
+                eq: None,
+                ne: None,
+                contains: None,
+                not_contains: Some("error".to_string()),
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        assert!(source.fetch().await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_with_body_jsonpath_validation() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/jsonpath"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": "ok",
+                "error": null
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // eq: $.status == "ok" - should pass
+        let config = HttpClientConfig {
+            url: format!("{}/jsonpath", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: Some("$.status".to_string()),
+                eq: Some(serde_json::json!("ok")),
+                ne: None,
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        assert!(source.fetch().await.is_ok());
+
+        // eq: $.error == null - should pass
+        let config = HttpClientConfig {
+            url: format!("{}/jsonpath", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: Some("$.error".to_string()),
+                eq: Some(serde_json::Value::Null),
+                ne: None,
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        assert!(source.fetch().await.is_ok());
+
+        // ne: $.status != "error" - should pass
+        let config = HttpClientConfig {
+            url: format!("{}/jsonpath", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: Some("$.status".to_string()),
+                eq: None,
+                ne: Some(serde_json::json!("error")),
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        assert!(source.fetch().await.is_ok());
+
+        // eq: $.status == "error" - should fail
+        let config = HttpClientConfig {
+            url: format!("{}/jsonpath", mock_server.uri()),
+            expect_body: Some(ExpectBodyConfig {
+                path: Some("$.status".to_string()),
+                eq: Some(serde_json::json!("error")),
+                ne: None,
+                contains: None,
+                not_contains: None,
+            }),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch().await;
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("validation failed")
+        );
+    }
+
+    #[test]
+    fn test_default_accept_header() {
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", cfg).unwrap();
+        // Default Accept header should be application/json
+        assert!(source.headers.contains_key(reqwest::header::ACCEPT));
+        assert_eq!(
+            source.headers.get(reqwest::header::ACCEPT).unwrap(),
+            "application/json"
+        );
+    }
+
+    #[test]
+    fn test_accept_header_override() {
+        let mut headers = HashMap::new();
+        headers.insert("Accept".to_string(), "text/html".to_string());
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            headers,
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", cfg).unwrap();
+        // User-provided Accept header should override default
+        assert_eq!(
+            source.headers.get(reqwest::header::ACCEPT).unwrap(),
+            "text/html"
+        );
+    }
+
+    #[test]
+    fn test_accept_header_case_insensitive_override() {
+        let mut headers = HashMap::new();
+        headers.insert("accept".to_string(), "application/xml".to_string());
+        let cfg = HttpClientConfig {
+            url: "https://example.com".to_string(),
+            headers,
+            ..Default::default()
+        };
+        let source = HttpClientSource::new("test", cfg).unwrap();
+        // Case-insensitive match should still override
+        assert_eq!(
+            source.headers.get(reqwest::header::ACCEPT).unwrap(),
+            "application/xml"
+        );
     }
 }

@@ -12,7 +12,7 @@ BINARY_NAME  := pipeflow
 # =============================================================================
 # PHONY Targets
 # =============================================================================
-.PHONY: all fmt lint lint-rust lint-md check test test-integration test-all doc doc-open build release clean update help
+.PHONY: all fmt lint lint-rust lint-md check test test-all doc build release clean update help
 
 # =============================================================================
 # Development Workflow
@@ -52,10 +52,6 @@ test:                                    ## Run unit tests
 	@echo "Running unit tests..."
 	@$(CARGO) test --lib --bins
 
-test-integration:                        ## Run integration tests
-	@echo "Running integration tests..."
-	@$(CARGO) test --test '*'
-
 test-all:                                ## Run all tests (unit + integration + doc)
 	@echo "Running all tests..."
 	@$(CARGO) test --all-targets --all-features -- --include-ignored
@@ -68,21 +64,17 @@ doc:                                     ## Build documentation
 	@echo "Building documentation..."
 	@$(CARGO) doc --no-deps
 
-doc-open:                                ## Build and open documentation in browser
-	@echo "Building and opening documentation..."
-	@$(CARGO) doc --no-deps --open
-
 # =============================================================================
 # Build & Run
 # =============================================================================
 
 build:                                   ## Build debug binary
 	@echo "Building debug binary..."
-	@$(CARGO) build
+	@$(CARGO) build --all-features
 
 release:                                 ## Build optimized release binary
 	@echo "Building release binary..."
-	@$(CARGO) build --release
+	@$(CARGO) build --release --all-features
 
 # =============================================================================
 # Maintenance

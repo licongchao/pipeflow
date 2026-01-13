@@ -1,0 +1,19 @@
+services:
+  redis:
+    image: redis:8-alpine
+    ports:
+      - "6379:6379"
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: pipeflow
+      POSTGRES_PASSWORD: pipeflow
+      POSTGRES_DB: pipeflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - pipeflow_pgdata:/var/lib/postgresql/data
+
+volumes:
+  pipeflow_pgdata: {}

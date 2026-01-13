@@ -1,0 +1,33 @@
+# This file contains all default system configuration values.
+# You can safely ignore or delete this file if you don't need to override these defaults.
+system:
+  # Output buffer size for broadcast channels
+  # Default: 1024
+  output_buffer_size: 1024
+
+  # Buffer size for system channels (DLQ/Event/Notify)
+  # Default: 256
+  channel_size: 256
+
+  # Graceful shutdown timeout
+  # Default: 5s
+  shutdown_timeout: 5s
+
+  # System built-in sink configuration (DLQ/Event/Notify)
+  # By default, files are written to the 'data/' directory in the current working directory.
+  sinks:
+    # Base directory
+    # Default: "data" (Files will use PIPEFLOW_SYSTEM_SINK_DIR env var if set)
+    dir: "data"
+
+    # Dead Letter Queue file path
+    # Default: <dir>/system_dlq.jsonl
+    # dlq: "data/system_dlq.jsonl"
+
+    # System event file path
+    # Default: <dir>/system_event.jsonl
+    # event: "data/system_event.jsonl"
+
+    # Notification message file path
+    # Default: <dir>/system_notify.jsonl
+    # notify: "data/system_notify.jsonl"

@@ -72,13 +72,15 @@ enum OutputFormat {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
 
-    // Initialize tracing
-    let log_level = if cli.verbose {
-        tracing::Level::DEBUG
-    } else {
-        tracing::Level::INFO
-    };
-    tracing_subscriber::fmt().with_max_level(log_level).init();
+    // Initialize tracing with RUST_LOG env var support
+    // Priority: RUST_LOG > --verbose > default (INFO)
+    use tracing_subscriber::EnvFilter;
+
+    let default_level = if cli.verbose { "debug" } else { "info" };
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
+
+    tracing_subscriber::fmt().with_env_filter(filter).init();
 
     let result = match cli.command {
         Commands::Run { config } => cmd_run(config).await,

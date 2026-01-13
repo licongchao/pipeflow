@@ -103,6 +103,10 @@ pub struct ColumnMapping {
     /// If true, this column is only set on INSERT and never updated during UPSERT.
     #[serde(default)]
     pub insert_only: bool,
+    /// Optional SQL type for explicit casting (e.g., "timestamptz", "jsonb")
+    /// Mainly used for Postgres to ensure correct type inference for parameters.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub sql_type: Option<String>,
 }
 
 /// SQL upsert configuration
@@ -141,6 +145,7 @@ struct CompiledColumn {
     name: String,
     source: ValueSource,
     insert_only: bool,
+    sql_type: Option<String>,
 }
 
 /// SQL sink that persists messages to SQLite or PostgreSQL
@@ -187,7 +192,17 @@ impl SqlSink {
             SqlDriver::Sqlite => std::iter::repeat_n("?", columns.len())
                 .map(|s| s.to_string())
                 .collect(),
-            SqlDriver::Postgres => (1..=columns.len()).map(|i| format!("${}", i)).collect(),
+            SqlDriver::Postgres => columns
+                .iter()
+                .enumerate()
+                .map(|(i, col)| {
+                    if let Some(t) = &col.sql_type {
+                        format!("${}::{}", i + 1, t)
+                    } else {
+                        format!("${}", i + 1)
+                    }
+                })
+                .collect(),
         };
 
         let insert_prefix = format!(
@@ -289,6 +304,7 @@ impl SqlSink {
                 name: m.name.clone(),
                 source,
                 insert_only: m.insert_only,
+                sql_type: m.sql_type.clone(),
             });
         }
 
@@ -317,7 +333,7 @@ impl Sink for SqlSink {
             let mut values_clause = String::new();
             let mut placeholder_index = 1;
 
-            for value in &values {
+            for (i, value) in values.iter().enumerate() {
                 if !values_clause.is_empty() {
                     values_clause.push_str(", ");
                 }
@@ -328,7 +344,11 @@ impl Sink for SqlSink {
                     match &self.pool {
                         SqlPool::Sqlite(_) => values_clause.push('?'),
                         SqlPool::Postgres(_) => {
-                            values_clause.push_str(&format!("${}", placeholder_index));
+                            if let Some(t) = &self.columns[i].sql_type {
+                                values_clause.push_str(&format!("${}::{}", placeholder_index, t));
+                            } else {
+                                values_clause.push_str(&format!("${}", placeholder_index));
+                            }
                             placeholder_index += 1;
                         }
                     }
@@ -478,6 +498,7 @@ columns:
             from: None,
             value: None,
             insert_only: false,
+            sql_type: None,
         }];
         let result = SqlSink::compile_columns(&mappings);
         assert!(result.is_err());
@@ -490,6 +511,7 @@ columns:
             from: None,
             value: Some(json!("pipeflow")),
             insert_only: false,
+            sql_type: None,
         }];
         let columns = SqlSink::compile_columns(&mappings).unwrap();
         assert_eq!(columns.len(), 1);
@@ -504,18 +526,21 @@ columns:
                 from: None,
                 value: Some(json!("$UUID")),
                 insert_only: false,
+                sql_type: None,
             },
             ColumnMapping {
                 name: "ts".to_string(),
                 from: None,
                 value: Some(json!("$NOW")),
                 insert_only: false,
+                sql_type: None,
             },
             ColumnMapping {
                 name: "epoch".to_string(),
                 from: None,
                 value: Some(json!("$TIMESTAMP")),
                 insert_only: false,
+                sql_type: None,
             },
         ];
         let columns = SqlSink::compile_columns(&mappings).unwrap();
@@ -529,6 +554,7 @@ columns:
             from: Some("$.data.user.id".to_string()),
             value: None,
             insert_only: false,
+            sql_type: None,
         }];
         let columns = SqlSink::compile_columns(&mappings).unwrap();
         assert_eq!(columns.len(), 1);
@@ -541,6 +567,7 @@ columns:
             from: Some("{{ $.type }}: {{ $.content }}".to_string()),
             value: None,
             insert_only: false,
+            sql_type: None,
         }];
         let columns = SqlSink::compile_columns(&mappings).unwrap();
         assert_eq!(columns.len(), 1);
@@ -571,5 +598,43 @@ columns:
         );
         assert_eq!(config.columns.len(), 3);
         assert!(config.columns[1].insert_only);
+    }
+
+    #[test]
+    fn test_validate_table_ident_rejects_invalid() {
+        // Contains space
+        assert!(validate_table_ident("my table").is_err());
+        // Starts with number
+        assert!(validate_table_ident("123table").is_err());
+        // Empty string
+        assert!(validate_table_ident("").is_err());
+        // Special characters
+        assert!(validate_table_ident("table-name").is_err());
+    }
+
+    #[test]
+    fn test_validate_table_ident_accepts_valid() {
+        // Simple name
+        assert!(validate_table_ident("events").is_ok());
+        // Underscores
+        assert!(validate_table_ident("my_table").is_ok());
+        // Schema-qualified
+        assert!(validate_table_ident("public.events").is_ok());
+        // Leading underscore
+        assert!(validate_table_ident("_private").is_ok());
+    }
+
+    #[test]
+    fn test_validate_column_ident_rejects_invalid() {
+        assert!(validate_column_ident("bad column").is_err());
+        assert!(validate_column_ident("123col").is_err());
+        assert!(validate_column_ident("col-name").is_err());
+    }
+
+    #[test]
+    fn test_validate_column_ident_accepts_valid() {
+        assert!(validate_column_ident("id").is_ok());
+        assert!(validate_column_ident("user_id").is_ok());
+        assert!(validate_column_ident("_hidden").is_ok());
     }
 }

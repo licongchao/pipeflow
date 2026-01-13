@@ -1,0 +1,51 @@
+pipeline:
+  transforms:
+    - id: normalize_prices
+      inputs: [btc_api, eth_api, sol_api]
+      outputs: [redis_prices, pg_prices]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "$.data[0].name"
+                to: "$.name"
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price_usd"
+              - from: "$.data[0].quotes.USD.volume_24h"
+                to: "$.volume_24h"
+              - from: "$.data[0].quotes.USD.percent_change_1h"
+                to: "$.percent_change_1h"
+              - from: "$.data[0].quotes.USD.percent_change_24h"
+                to: "$.percent_change_24h"
+              - from: "$.data[0].quotes.USD.percent_change_7d"
+                to: "$.percent_change_7d"
+              - from: "$.data[0].last_updated"
+                to: "$.last_updated"
+              - from: "$NOW"
+                to: "$.fetched_at"
+              - from: "alternative.me"
+                to: "$.source"
+
+    - id: normalize_fng
+      inputs: [fng_api]
+      outputs: [redis_fng, pg_fng]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "$.data[0].value"
+                to: "$.value"
+              - from: "$.data[0].value_classification"
+                to: "$.value_classification"
+              - from: "$.data[0].timestamp"
+                to: "$.timestamp"
+              - from: "$NOW"
+                to: "$.fng_date"
+              - from: "$NOW"
+                to: "$.fetched_at"
+              - from: "alternative.me"
+                to: "$.source"

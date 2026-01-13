@@ -11,6 +11,7 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | `http_to_console.yaml`        | Basic HTTP polling with console output. Comprehensive comments explain all options. |
 | `http_server_to_console.yaml` | HTTP webhook input with console output.                                             |
 | `file_to_console.yaml`        | Read lines from a file and print them to the console.                               |
+| `sql_to_console.yaml`         | Poll a SQLite database and print each row to the console.                           |
 | `dlq_handling.yaml`           | Dead Letter Queue setup for error message handling.                                 |
 | `redis_get_set.yaml`          | Redis GET polling with SET + TTL output.                                            |
 | `notify.yaml`                 | Route system notifications to email, Telegram, and webhook sinks.                   |
@@ -25,9 +26,10 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ### Advanced / Real-World
 
-| File                             | Description                                                                     |
-| -------------------------------- | ------------------------------------------------------------------------------- |
-| `real_world/alternative_me.yaml` | Real-world cryptocurrency API monitoring with system routing and notifications. |
+| File                                | Description                                                                       |
+| ----------------------------------- | --------------------------------------------------------------------------------- |
+| `real_world/alternative_me.yaml`    | Real-world cryptocurrency API monitoring with system routing and notifications.   |
+| `real_world/crypto_redis_postgres/` | Real-world crypto price ingestion to Redis and Postgres with hourly Fear & Greed. |
 
 ## How to Run
 
