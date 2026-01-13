@@ -1,0 +1,81 @@
+# =============================================================================
+# Fear & Greed Index Pipeline
+# =============================================================================
+#
+# Fetches the Crypto Fear & Greed Index from alternative.me every 3 minutes.
+# - Writes normalized FNG data to Redis (TTL 6m)
+# - Writes FNG metric to PostgreSQL metrics table
+#
+# Redis key: crypto:fng:latest
+#
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Fear & Greed Index API
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: fng_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/fng/"
+        schedule: "*/3 * * * *"
+        expect_body:
+          path: "$.metadata.error"
+          eq: null
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Normalize FNG data
+  # ---------------------------------------------------------------------------
+  transforms:
+    # Normalize for metrics
+    - id: normalize_fng_metric
+      inputs: [fng_api]
+      outputs: [pg_metrics, redis_fng]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "fear_greed_index"
+                to: "$.name"
+              - from: "index"
+                to: "$.unit"
+              - from: "$.data[0].value"
+                to: "$.value"
+              - from: "$.data[0].timestamp"
+                to: "$.timestamp"
+              - from: "alternative.me"
+                to: "$.source"
+              - from: "$.data[0].value_classification"
+                to: "$.tags.classification"
+        # Parse value and timestamp from string to number (FNG API returns them as strings)
+        - type: compute
+          config:
+            expression: "$.value + 0"
+            output: "$.value"
+        - type: compute
+          config:
+            expression: "$.timestamp + 0"
+            output: "$.timestamp"
+
+    # FNG Alert: Filter for extreme values
+    - id: fng_alert
+      inputs: [normalize_fng_metric]
+      outputs: [telegram_alert]
+      steps:
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.value"
+                operator: le
+                value: 25
+              - field: "$.value"
+                operator: ge
+                value: 75
+
+        - type: remap
+          config:
+            keep_unmapped: true
+            mappings:
+              - from: "🚨 FNG Alert: {{ $.tag.classification }} ({{ $.value }})"
+                to: "$.alert_message"

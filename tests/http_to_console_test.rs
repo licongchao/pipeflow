@@ -9,6 +9,8 @@
 //! data from the mock server. The wiremock expectations serve as proof
 //! that the pipeline is operating correctly.
 
+#![cfg(feature = "http-client")]
+
 mod common;
 
 use common::{default_test_timeout, run_engine, wait_for_requests};

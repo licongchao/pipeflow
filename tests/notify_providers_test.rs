@@ -1,5 +1,7 @@
 //! End-to-end tests for notify sink providers (Telegram, Webhook, Email).
 
+#![cfg(feature = "notify")]
+
 mod common;
 
 use common::{SystemSourceHarness, default_test_timeout, wait_for_requests};

@@ -48,6 +48,7 @@ Pipeflow supports flexible DAG wiring:
 - **Transforms** declare one or more `inputs` (sources or other transforms) and one or more `outputs` (sinks or other transforms).
 - **Transform chaining** is supported: transforms can connect to other transforms for multi-stage processing.
 - **Transforms** may omit `steps` to act as pass-through routers.
+- **Transforms** can wire to other transforms via `inputs`/`outputs` (either side is enough).
 - **Sinks** have no inputs; their target is defined by sink type/config.
 
 Example transform chain:

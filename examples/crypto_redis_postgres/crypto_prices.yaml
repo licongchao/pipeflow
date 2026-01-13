@@ -1,0 +1,136 @@
+# =============================================================================
+# Price Data Pipeline
+# =============================================================================
+#
+# Fetches BTC/ETH/SOL prices from alternative.me API every 60 seconds.
+# - Writes normalized price data to Redis (TTL 120s)
+# - Writes price metrics to PostgreSQL metrics table
+#
+# Redis keys: crypto:price:BTC, crypto:price:ETH, crypto:price:SOL
+#
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Crypto Price APIs
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: btc_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/bitcoin/?structure=array"
+        interval: "60s"
+        expect_body:
+          path: "$.metadata.error"
+          eq: null
+
+    - id: eth_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/ethereum/?structure=array"
+        interval: "60s"
+        expect_body:
+          path: "$.metadata.error"
+          eq: null
+
+    - id: sol_api
+      type: http_client
+      config:
+        url: "https://api.alternative.me/v2/ticker/solana/?structure=array"
+        interval: "60s"
+        expect_body:
+          path: "$.metadata.error"
+          eq: null
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Normalize price data
+  # ---------------------------------------------------------------------------
+  transforms:
+    # Normalize for PostgreSQL metrics: price_usd
+    - id: normalize_price_metric_usd
+      inputs: [btc_api, eth_api, sol_api]
+      outputs: [pg_metrics, redis_prices]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "$.data[0].symbol"
+                to: "$.name"
+              - from: "USD"
+                to: "$.unit"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.value"
+              - from: "$TIMESTAMP"
+                to: "$.timestamp"
+              - from: "alternative.me"
+                to: "$.source"
+              - from: "$.data[0].symbol"
+                to: "$.tags.symbol"
+              - from: "$.data[0].name"
+                to: "$.tags.name"
+
+    # -------------------------------------------------------------------------
+    # Price Alerts
+    # -------------------------------------------------------------------------
+    # BTC Price Alert: > 92000 or < 90000
+    - id: btc_price_alert
+      inputs: [btc_api]
+      outputs: [telegram_alert]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.price"
+                operator: gt
+                value: 92000
+              - field: "$.price"
+                operator: lt
+                value: 90000
+        - type: remap
+          config:
+            keep_unmapped: true
+            mappings:
+              - from: "$NOW"
+                to: "$.alert_time"
+              - from: "🚨 BTC Price Alert: ${{ $.price }}\nThreshold: $90,000 - $92,000"
+                to: "$.alert_message"
+
+    # ETH Price Alert: > 3200 or < 3100
+    - id: eth_price_alert
+      inputs: [eth_api]
+      outputs: [telegram_alert]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "$.data[0].symbol"
+                to: "$.symbol"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.price"
+        - type: filter
+          config:
+            mode: or
+            conditions:
+              - field: "$.price"
+                operator: gt
+                value: 3200
+              - field: "$.price"
+                operator: lt
+                value: 3100
+        - type: remap
+          config:
+            keep_unmapped: true
+            mappings:
+              - from: "$NOW"
+                to: "$.alert_time"
+              - from: "🚨 ETH Price Alert: ${{ $.price }}\nThreshold: $3,100 - $3,200"
+                to: "$.alert_message"

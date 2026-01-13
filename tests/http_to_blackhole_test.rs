@@ -7,6 +7,8 @@
 //! The wiremock server expectations verify that data flows through
 //! the pipeline by confirming HTTP requests are made.
 
+#![cfg(feature = "http-client")]
+
 mod common;
 
 use common::{default_test_timeout, run_engine, wait_for_requests};

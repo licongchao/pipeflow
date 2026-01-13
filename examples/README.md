@@ -26,10 +26,9 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ### Advanced / Real-World
 
-| File                                | Description                                                                       |
-| ----------------------------------- | --------------------------------------------------------------------------------- |
-| `real_world/alternative_me.yaml`    | Real-world cryptocurrency API monitoring with system routing and notifications.   |
-| `real_world/crypto_redis_postgres/` | Real-world crypto price ingestion to Redis and Postgres with hourly Fear & Greed. |
+| File                         | Description                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------- |
+| `crypto_redis_postgres/`     | Real-world crypto metrics pipeline to Redis and Postgres with tagged metrics.    |
 
 ## How to Run
 
@@ -44,10 +43,10 @@ cargo run -- -v run examples/http_to_console.yaml
 cargo run -- config validate examples/http_to_console.yaml
 
 # Show merged + normalized configuration
-cargo run -- config show examples/Crypto/alternative_me.yaml --format yaml
+cargo run -- config show examples/http_to_console.yaml --format yaml
 
 # Run from a directory (merges all YAML files)
-cargo run -- run examples/Crypto/alternative_me_split/
+cargo run -- run examples/crypto_redis_postgres/
 ```
 
 ## Configuration Tips

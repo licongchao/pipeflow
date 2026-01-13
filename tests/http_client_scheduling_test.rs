@@ -1,4 +1,7 @@
+#![cfg(feature = "http-client")]
+
 use pipeflow::source::Source;
+
 use pipeflow::source::http_client::{HttpClientConfig, HttpClientSource};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;

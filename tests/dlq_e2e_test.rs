@@ -7,7 +7,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[cfg(feature = "file")]
+#[cfg(all(feature = "file", feature = "http-client"))]
 async fn test_sink_failure_routes_to_dlq() {
     if common::skip_if_no_network() {
         return;

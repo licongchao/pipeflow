@@ -1,5 +1,7 @@
 //! E2E tests for system sources (DLQ, Event, Notify)
 
+#![cfg(feature = "file")]
+
 mod common;
 
 use std::fs;

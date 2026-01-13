@@ -2,6 +2,7 @@
 //!
 //! Transform nodes process messages from upstream and emit to downstream.
 
+pub mod compute;
 pub mod filter;
 pub mod hash;
 pub(crate) mod json_path;

@@ -10,92 +10,23 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::BroadcastStream;
 
-use serde::de::DeserializeOwned;
-
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::message::{Message, SharedMessage};
 use crate::sink::Sink;
-use crate::source::system::{
-    DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE_ID, Notify, NotifySeverity,
-};
+use crate::source::system::{DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE_ID, Notify};
 use crate::source::{MessageSender, SendHook, Source};
 use crate::transform::Transform;
 
-const MAX_CHAIN_DEPTH: u8 = 8;
+mod build;
+mod system;
 
-fn should_route_to_dlq(msg: &Message) -> bool {
-    msg.meta.source_node != DLQ_SOURCE_ID && msg.meta.chain_depth < MAX_CHAIN_DEPTH
-}
+pub use system::SystemChannels;
 
-fn bump_chain_depth(msg: &Message) -> Message {
-    let mut updated = msg.clone();
-    updated.meta.chain_depth = updated.meta.chain_depth.saturating_add(1);
-    updated
-}
-
-/// Parse a YAML config value into a typed config struct.
-fn parse_node_config<T: DeserializeOwned>(
-    config: &serde_yaml::Value,
-    node_type: &str,
-) -> Result<T> {
-    serde_yaml::from_value(config.clone())
-        .map_err(|e| Error::config(format!("Invalid {} config: {}", node_type, e)))
-}
-
-/// Route a processing error to system channels (Event + DLQ).
-async fn route_error_to_system(
-    channels: &SystemChannels,
-    metrics: &PipelineMetrics,
-    node_id: &str,
-    node_type: &str,
-    error: &str,
-    msg: &Message,
-) {
-    let event = Event::new(
-        format!("{}_error", node_type),
-        serde_json::json!({
-            "node_id": node_id,
-            "node_type": node_type,
-            "error": error,
-            "message_id": msg.meta.id.to_string(),
-        }),
-    );
-    let _ = channels.event.send(event).await;
-
-    if should_route_to_dlq(msg) {
-        let _ = channels.dlq.send(bump_chain_depth(msg)).await;
-        metrics.record_dlq();
-    }
-}
-
-/// Route a buffer overflow event to system channels (Event + Notify).
-async fn route_overflow_to_system(
-    channels: &SystemChannels,
-    node_id: &str,
-    node_type: &str,
-    dropped_count: u64,
-) {
-    let event = Event::new(
-        "buffer_overflow",
-        serde_json::json!({
-            "node_id": node_id,
-            "node_type": node_type,
-            "dropped_count": dropped_count,
-        }),
-    );
-    let _ = channels.event.send(event).await;
-
-    let notify = Notify::new(
-        "buffer_overflow",
-        NotifySeverity::Warning,
-        format!(
-            "{} messages dropped at {} {}",
-            dropped_count, node_type, node_id
-        ),
-    );
-    let _ = channels.notify.send(notify).await;
-}
+use self::build::{build_sink, build_source, build_transform};
+use self::system::{
+    build_system_sink, build_system_source, route_error_to_system, route_overflow_to_system,
+};
 
 /// Pipeline metrics for observability
 ///
@@ -168,22 +99,6 @@ pub struct MetricsSnapshot {
     pub dlq_sent: u64,
 }
 
-/// Handles to send messages to system sources
-///
-/// Use these senders to inject messages into system source pipelines:
-/// - `dlq`: Send original messages that failed processing (for retry/analysis)
-/// - `event`: Send structured error/event information
-/// - `notify`: Send user-facing notifications/alerts
-#[derive(Clone, Debug)]
-pub struct SystemChannels {
-    /// Sender for Dead Letter Queue - receives original failed messages
-    pub dlq: mpsc::Sender<Message>,
-    /// Sender for system events - receives structured error/event data
-    pub event: mpsc::Sender<Event>,
-    /// Sender for notifications - receives user-facing alerts
-    pub notify: mpsc::Sender<Notify>,
-}
-
 /// Engine represents an executable data pipeline
 pub struct Engine {
     config: Config,
@@ -248,20 +163,20 @@ impl Engine {
             .map(|cfg| (cfg.id.clone(), cfg.source_type.clone(), cfg.config.clone()))
             .collect();
         for (id, source_type, config) in source_configs {
-            let source = self.build_source(&id, &source_type, &config)?;
+            let source = build_source(&id, &source_type, &config)?;
             self.sources.insert(id, source);
         }
 
         // Build system sources
         for system_id in crate::source::system::VALID_SYSTEM_SOURCE_IDS {
-            let source = self.build_system_source(system_id)?;
+            let source = build_system_source(system_id, &mut self.pending_system_receivers)?;
             self.sources.insert(system_id.to_string(), source);
         }
 
         // Build transforms
         for i in 0..self.config.pipeline.transforms.len() {
             let transform_config = &self.config.pipeline.transforms[i];
-            let transform = self.build_transform(transform_config)?;
+            let transform = build_transform(transform_config)?;
             let id = transform_config.id.clone();
             self.transforms.insert(id, transform);
         }
@@ -269,14 +184,14 @@ impl Engine {
         // Build sinks
         for i in 0..self.config.pipeline.sinks.len() {
             let sink_config = &self.config.pipeline.sinks[i];
-            let sink = self.build_sink(sink_config).await?;
+            let sink = build_sink(sink_config).await?;
             let id = sink_config.id.clone();
             self.sinks.insert(id, sink);
         }
 
         // Build system sinks
         for system_sink_id in crate::sink::system::VALID_SYSTEM_SINK_IDS {
-            let sink = self.build_system_sink(system_sink_id).await?;
+            let sink = build_system_sink(system_sink_id, &self.config.system).await?;
             self.sinks.insert(system_sink_id.to_string(), sink);
         }
 
@@ -302,277 +217,6 @@ impl Engine {
             .insert(EVENT_SOURCE_ID.to_string(), Box::new(event_rx));
         self.pending_system_receivers
             .insert(NOTIFY_SOURCE_ID.to_string(), Box::new(notify_rx));
-    }
-
-    fn build_source(
-        &mut self,
-        id: &str,
-        source_type: &str,
-        config: &serde_yaml::Value,
-    ) -> Result<Arc<dyn Source>> {
-        match source_type {
-            "http_client" => {
-                #[cfg(feature = "http-client")]
-                {
-                    use crate::source::http_client::{HttpClientConfig, HttpClientSource};
-                    let cfg: HttpClientConfig = parse_node_config(config, "http_client")?;
-                    Ok(Arc::new(HttpClientSource::new(id, cfg)?))
-                }
-                #[cfg(not(feature = "http-client"))]
-                {
-                    let _ = config;
-                    Err(Error::config(
-                        "Source type 'http_client' requires feature 'http-client'",
-                    ))
-                }
-            }
-            "http_server" => {
-                #[cfg(feature = "http-server")]
-                {
-                    use crate::source::http_server::{HttpServerConfig, HttpServerSource};
-                    let cfg: HttpServerConfig = parse_node_config(config, "http_server")?;
-                    Ok(Arc::new(HttpServerSource::new(id, cfg)?))
-                }
-                #[cfg(not(feature = "http-server"))]
-                {
-                    let _ = config;
-                    Err(Error::config(
-                        "Source type 'http_server' requires feature 'http-server'",
-                    ))
-                }
-            }
-            "sql" | "database" => {
-                #[cfg(feature = "database")]
-                {
-                    use crate::source::sql::{SqlSource, SqlSourceConfig};
-                    let cfg: SqlSourceConfig = parse_node_config(config, "sql")?;
-                    Ok(Arc::new(SqlSource::new(id, cfg)?))
-                }
-                #[cfg(not(feature = "database"))]
-                {
-                    let _ = config;
-                    Err(Error::config(
-                        "Source type 'sql' requires feature 'database'",
-                    ))
-                }
-            }
-            "redis" => {
-                #[cfg(feature = "redis")]
-                {
-                    use crate::source::redis::{RedisSource, RedisSourceConfig};
-                    let cfg: RedisSourceConfig = parse_node_config(config, "redis")?;
-                    Ok(Arc::new(RedisSource::new(id, cfg)?))
-                }
-                #[cfg(not(feature = "redis"))]
-                {
-                    let _ = config;
-                    Err(Error::config(
-                        "Source type 'redis' requires feature 'redis'",
-                    ))
-                }
-            }
-            "file" => {
-                #[cfg(feature = "file")]
-                {
-                    use crate::source::file::{FileSource, FileSourceConfig};
-                    let cfg: FileSourceConfig = parse_node_config(config, "file")?;
-                    Ok(Arc::new(FileSource::new(id, cfg)?))
-                }
-                #[cfg(not(feature = "file"))]
-                {
-                    let _ = config;
-                    Err(Error::config("Source type 'file' requires feature 'file'"))
-                }
-            }
-            other => Err(Error::config(format!("Unknown source type: {}", other))),
-        }
-    }
-
-    /// Build a system source from its ID
-    fn build_system_source(&mut self, source_id: &str) -> Result<Arc<dyn Source>> {
-        use crate::source::system::{
-            DlqSource, EventSource, NotifySource, is_valid_system_source_id,
-        };
-
-        if !is_valid_system_source_id(source_id) {
-            return Err(Error::config(format!(
-                "Invalid system source ID '{}'",
-                source_id
-            )));
-        }
-
-        let receiver = self
-            .pending_system_receivers
-            .remove(source_id)
-            .ok_or_else(|| {
-                Error::config(format!(
-                    "System receiver for '{}' not found. This may indicate a duplicate source ID.",
-                    source_id
-                ))
-            })?;
-
-        match source_id {
-            DLQ_SOURCE_ID => {
-                let rx = receiver
-                    .downcast::<mpsc::Receiver<Message>>()
-                    .map_err(|_| Error::config("Failed to downcast DLQ receiver"))?;
-                Ok(Arc::new(DlqSource::new(*rx)) as Arc<dyn Source>)
-            }
-            EVENT_SOURCE_ID => {
-                let rx = receiver
-                    .downcast::<mpsc::Receiver<Event>>()
-                    .map_err(|_| Error::config("Failed to downcast Event receiver"))?;
-                Ok(Arc::new(EventSource::new(*rx)) as Arc<dyn Source>)
-            }
-            NOTIFY_SOURCE_ID => {
-                let rx = receiver
-                    .downcast::<mpsc::Receiver<Notify>>()
-                    .map_err(|_| Error::config("Failed to downcast Notify receiver"))?;
-                Ok(Arc::new(NotifySource::new(*rx)) as Arc<dyn Source>)
-            }
-            _ => Err(Error::config(format!(
-                "Unknown system source ID: {}",
-                source_id
-            ))),
-        }
-    }
-
-    fn build_transform(
-        &self,
-        config: &crate::config::TransformConfig,
-    ) -> Result<Arc<dyn Transform>> {
-        use crate::transform::pipeline::TransformPipeline;
-
-        let mut steps: Vec<Box<dyn crate::transform::step::Step>> =
-            Vec::with_capacity(config.steps.len());
-        for step_config in &config.steps {
-            let step = self.build_step(step_config)?;
-            steps.push(step);
-        }
-
-        Ok(Arc::new(TransformPipeline::new(&config.id, steps)))
-    }
-
-    fn build_step(
-        &self,
-        config: &crate::config::StepConfig,
-    ) -> Result<Box<dyn crate::transform::step::Step>> {
-        match config.step_type.as_str() {
-            "filter" => {
-                use crate::transform::filter::{FilterStep, FilterStepConfig};
-                let cfg: FilterStepConfig = parse_node_config(&config.config, "filter")?;
-                Ok(Box::new(FilterStep::new(cfg)?))
-            }
-            "hash" => {
-                use crate::transform::hash::{HashStep, HashStepConfig};
-                let cfg: HashStepConfig = parse_node_config(&config.config, "hash")?;
-                Ok(Box::new(HashStep::new(cfg)?))
-            }
-            "remap" => {
-                use crate::transform::remap::{RemapStep, RemapStepConfig};
-                let cfg: RemapStepConfig = parse_node_config(&config.config, "remap")?;
-                Ok(Box::new(RemapStep::new(cfg)?))
-            }
-            "window" => {
-                use crate::transform::window::{WindowStep, WindowStepConfig};
-                let cfg: WindowStepConfig = parse_node_config(&config.config, "window")?;
-                Ok(Box::new(WindowStep::new(cfg)?))
-            }
-            other => Err(Error::config(format!("Unknown step type: {}", other))),
-        }
-    }
-
-    async fn build_sink(&self, config: &crate::config::SinkConfig) -> Result<Arc<dyn Sink>> {
-        use crate::sink::blackhole::BlackholeSink;
-
-        match config.sink_type.as_str() {
-            "console" => {
-                use crate::sink::console::{ConsoleSink, ConsoleSinkConfig};
-                let cfg: ConsoleSinkConfig = parse_node_config(&config.config, "console")?;
-                Ok(Arc::new(ConsoleSink::new(&config.id, cfg)) as Arc<dyn Sink>)
-            }
-            "file" => {
-                #[cfg(feature = "file")]
-                {
-                    use crate::sink::file::{FileSink, FileSinkConfig};
-                    let cfg: FileSinkConfig = parse_node_config(&config.config, "file")?;
-                    Ok(Arc::new(FileSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
-                }
-                #[cfg(not(feature = "file"))]
-                {
-                    Err(Error::config("Sink type 'file' requires feature 'file'"))
-                }
-            }
-            "blackhole" => Ok(Arc::new(BlackholeSink::new(&config.id)) as Arc<dyn Sink>),
-            "sql" => {
-                #[cfg(feature = "database")]
-                {
-                    use crate::sink::sql::{SqlSink, SqlSinkConfig};
-                    let cfg: SqlSinkConfig = parse_node_config(&config.config, "sql")?;
-                    Ok(Arc::new(SqlSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
-                }
-                #[cfg(not(feature = "database"))]
-                {
-                    Err(Error::config("Sink type 'sql' requires feature 'database'"))
-                }
-            }
-            "http_client" | "http" => {
-                #[cfg(feature = "http-client")]
-                {
-                    use crate::sink::http_client::{HttpClientSink, HttpClientSinkConfig};
-                    let cfg: HttpClientSinkConfig =
-                        parse_node_config(&config.config, "http_client")?;
-                    Ok(Arc::new(HttpClientSink::new(&config.id, cfg)?) as Arc<dyn Sink>)
-                }
-                #[cfg(not(feature = "http-client"))]
-                {
-                    Err(Error::config(
-                        "Sink type 'http_client' requires feature 'http-client'",
-                    ))
-                }
-            }
-            "redis" => {
-                #[cfg(feature = "redis")]
-                {
-                    use crate::sink::redis::{RedisSink, RedisSinkConfig};
-                    let cfg: RedisSinkConfig = parse_node_config(&config.config, "redis")?;
-                    Ok(Arc::new(RedisSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
-                }
-                #[cfg(not(feature = "redis"))]
-                {
-                    Err(Error::config("Sink type 'redis' requires feature 'redis'"))
-                }
-            }
-            "notify" => {
-                #[cfg(feature = "notify")]
-                {
-                    use crate::sink::notify::{NotifySink, NotifySinkConfig};
-                    let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
-                    Ok(Arc::new(NotifySink::new(&config.id, cfg)?) as Arc<dyn Sink>)
-                }
-                #[cfg(not(feature = "notify"))]
-                {
-                    Err(Error::config(
-                        "Sink type 'notify' requires feature 'notify'",
-                    ))
-                }
-            }
-            other => Err(Error::config(format!("Unknown sink type: {}", other))),
-        }
-    }
-
-    async fn build_system_sink(&self, sink_id: &str) -> Result<Arc<dyn Sink>> {
-        use crate::sink::system::{SystemSink, is_valid_system_sink_id};
-
-        if !is_valid_system_sink_id(sink_id) {
-            return Err(Error::config(format!(
-                "Invalid system sink ID '{}'",
-                sink_id
-            )));
-        }
-
-        let sink = SystemSink::new(sink_id, Some(&self.config.system.sinks)).await?;
-        Ok(Arc::new(sink) as Arc<dyn Sink>)
     }
 
     /// Build a lookup map from source ID to source config for O(1) access.
@@ -1051,6 +695,35 @@ impl Engine {
         );
         let source_handles = self.spawn_source_tasks(&node_channels, status_tx);
 
+        // Spawn metrics logger task
+        let metrics_logger = {
+            let metrics = Arc::clone(&self.metrics);
+            let interval = self.config.system.metrics_log_interval();
+
+            if interval.is_zero() {
+                tokio::spawn(std::future::pending::<()>())
+            } else {
+                tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(interval);
+                    // tick immediately returns, so skip the first one to avoid immediate log on startup
+                    interval.tick().await;
+
+                    loop {
+                        interval.tick().await;
+                        let snapshot = metrics.snapshot();
+                        tracing::info!(
+                            sent = snapshot.messages_sent,
+                            received = snapshot.messages_received,
+                            dropped = snapshot.messages_dropped,
+                            errors = snapshot.errors,
+                            dlq = snapshot.dlq_sent,
+                            "Pipeline metrics"
+                        );
+                    }
+                })
+            }
+        };
+
         tracing::info!(
             sources = self.sources.len(),
             transforms = self.transforms.len(),
@@ -1119,6 +792,9 @@ impl Engine {
 
         // Send shutdown signal to all sources
         let _ = self.shutdown_tx.send(());
+
+        // Stop metrics logging
+        metrics_logger.abort();
 
         // Drop all senders to close channels and unblock receivers
         drop(node_channels);

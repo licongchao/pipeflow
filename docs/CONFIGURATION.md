@@ -2,6 +2,41 @@
 
 This document provides detailed configuration parameters for pipeflow nodes.
 
+## Variable Syntax
+
+Pipeflow supports three distinct types of variable syntax, processed at different stages:
+
+| Syntax Type               | Format    | Processed At | Description                                                                            |
+| :------------------------ | :-------- | :----------- | :------------------------------------------------------------------------------------- |
+| **Environment Variables** | `${VAR}`  | Config Load  | Replaced with OS environment variable values. Supports defaults via `${VAR:-default}`. |
+| **Built-in Variables**    | `$VAR`    | Runtime      | Dynamic values injected by the engine (e.g. `$UUID`, `$NOW`).                          |
+| **JSONPath**              | `$.field` | Runtime      | Extracts data from the message payload or metadata.                                    |
+
+### 1. Environment Variables (`${...}`)
+
+Used for credentials and configuration values.
+
+- **Syntax**: `${VAR_NAME}` or `${VAR_NAME:-default}`
+- **Scope**: Configuration values only.
+- **Example**: `url: "${API_URL}"`
+
+### 2. Built-in Variables (`$...`)
+
+Used in transforms and sinks to access system-generated values.
+
+- **Syntax**: `$VAR_NAME` (no braces)
+- **Examples**:
+  - `$UUID`: Unique message ID
+  - `$NOW`: Current timestamp (ISO8601)
+  - `$SOURCE_ID`: Source identifier
+
+### 3. JSONPath (`$. ...`)
+
+Used to extract data from the message.
+
+- **Syntax**: `$.path.to.field` or `$['path']['to']['field']`
+- **Examples**: `$.payload.user.id`, `$.meta.topic`
+
 ## Sink Configuration
 
 ### Console Sink
@@ -93,37 +128,113 @@ pipeline:
         message: "Alert: {{ $.message }}"
 ```
 
+### HTTP Client Sink
+
+| Parameter | Default | Description                                  |
+| --------- | ------- | -------------------------------------------- |
+| `url`     | —       | Target URL                                   |
+| `method`  | `POST`  | `POST`, `PUT`, `PATCH`                       |
+| `headers` | `{}`    | Optional request headers                     |
+| `fields`  | —       | Optional field mappings for request body     |
+| `timeout` | `30s`   | Request timeout                              |
+| `auth`    | —       | Optional auth config (see HTTP Auth section) |
+
+### SQL Sink
+
+| Parameter    | Default  | Description                                 |
+| ------------ | -------- | ------------------------------------------- |
+| `driver`     | `sqlite` | `sqlite` or `postgres`                      |
+| `connection` | —        | Connection string or SQLite path            |
+| `table`      | —        | Target table name                           |
+| `columns`    | —        | Column mappings (`from` or `value`)         |
+| `upsert`     | —        | Optional UPSERT config (`conflict_columns`) |
+
+`columns` supports:
+
+| Field         | Default | Description                                                           |
+| ------------- | ------- | --------------------------------------------------------------------- |
+| `name`        | —       | Column name                                                           |
+| `from`        | —       | JSONPath-like source                                                  |
+| `value`       | —       | Static value (`$NOW`, `$UUID`, `$TIMESTAMP`, `$SOURCE_ID`, `$MSG_ID`) |
+| `insert_only` | `false` | Insert-only column (excluded from UPSERT updates)                     |
+| `type`        | —       | Optional SQL type hint (mainly for Postgres)                          |
+
+### Blackhole Sink
+
+| Parameter | Default | Description           |
+| --------- | ------- | --------------------- |
+| —         | —       | Discards all messages |
+
 ## Source Configuration
+
+### File Source
+
+| Parameter  | Default | Description                              |
+| ---------- | ------- | ---------------------------------------- |
+| `path`     | —       | Path to the file to read                 |
+| `mode`     | `tail`  | `tail` (follow) or `oneshot` (read once) |
+| `interval` | `1s`    | Poll interval for `tail` mode            |
 
 ### Redis Source
 
-| Parameter    | Default | Description                          |
-| ------------ | ------- | ------------------------------------ |
-| `url`        | —       | Redis connection URL                 |
-| `key`        | —       | Key to fetch                         |
-| `mode`       | `poll`  | `poll` or `oneshot`                  |
-| `interval`   | `5s`    | Poll interval (only for `poll` mode) |
+| Parameter    | Default | Description                                                                                            |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------ |
+| `url`        | —       | Redis connection URL                                                                                   |
+| `key`        | —       | Key to fetch                                                                                           |
+| `mode`       | `poll`  | `poll` or `oneshot`                                                                                    |
+| `interval`   | `5s`    | Poll interval (only for `poll` mode)                                                                   |
 | `schedule`   | —       | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds); when set, `interval` is ignored |
-| `parse_json` | `true`  | Parse JSON values when possible      |
+| `parse_json` | `true`  | Parse JSON values when possible                                                                        |
 
 ### HTTP Client Source
 
-| Parameter          | Default | Description                                                       |
-| ------------------ | ------- | ----------------------------------------------------------------- |
-| `url`              | —       | Target URL to request                                             |
-| `interval`         | `60s`   | Poll interval when `schedule` is not set                          |
+| Parameter          | Default | Description                                                                                                                                           |
+| ------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`              | —       | Target URL to request                                                                                                                                 |
+| `interval`         | `60s`   | Poll interval when `schedule` is not set                                                                                                              |
 | `schedule`         | —       | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds, e.g., `0 0 * * *` for daily 00:00, local time); when set, `interval` is ignored |
-| `method`           | `GET`   | HTTP method (`GET`, `POST`, `PUT`, `DELETE`)                      |
-| `headers`          | `{}`    | Optional request headers                                          |
-| `error_body_limit` | `2048`  | Max error response body length included in errors                 |
-| `auth`             | —       | Optional auth config (see HTTP auth section in README)            |
+| `method`           | `GET`   | HTTP method (`GET`, `POST`, `PUT`, `DELETE`)                                                                                                          |
+| `headers`          | `{}`    | Optional request headers                                                                                                                              |
+| `error_body_limit` | `2048`  | Max error response body length included in errors                                                                                                     |
+| `auth`             | —       | Optional auth config (see HTTP Auth section)                                                                                                          |
+| `expect_status`    | —       | Optional list of accepted status codes                                                                                                                |
+| `expect_body`      | —       | Optional body validation rules                                                                                                                        |
+
+`expect_body` supports:
+
+| Field          | Default | Description                                 |
+| -------------- | ------- | ------------------------------------------- |
+| `path`         | —       | JSONPath to extract value                   |
+| `eq`           | —       | Expected value (requires `path`)            |
+| `ne`           | —       | Not-equal value (requires `path`)           |
+| `contains`     | —       | Response body must contain this keyword     |
+| `not_contains` | —       | Response body must NOT contain this keyword |
+
+### HTTP Server Source
+
+| Parameter | Default | Description                                  |
+| --------- | ------- | -------------------------------------------- |
+| `bind`    | —       | Bind address                                 |
+| `path`    | `/`     | Request path                                 |
+| `auth`    | —       | Optional auth config (see HTTP Auth section) |
 
 ### SQL Source
 
-| Parameter    | Default  | Description                                                    |
-| ------------ | -------- | -------------------------------------------------------------- |
-| `driver`     | `sqlite` | `sqlite` or `postgres`                                         |
-| `connection` | —        | Connection string or SQLite path                               |
-| `query`      | —        | Query to execute                                               |
-| `interval`   | `60s`    | Poll interval when `schedule` is not set                       |
+| Parameter    | Default  | Description                                                                                                         |
+| ------------ | -------- | ------------------------------------------------------------------------------------------------------------------- |
+| `driver`     | `sqlite` | `sqlite` or `postgres`                                                                                              |
+| `connection` | —        | Connection string or SQLite path                                                                                    |
+| `query`      | —        | Query to execute                                                                                                    |
+| `interval`   | `60s`    | Poll interval when `schedule` is not set                                                                            |
 | `schedule`   | —        | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds); when set, `interval` is ignored (local time) |
+
+## HTTP Auth
+
+The `auth` block is shared by `http_client` sources/sinks and the `http_server` source.
+
+| Type      | Parameters             | Description              |
+| --------- | ---------------------- | ------------------------ |
+| `basic`   | `username`, `password` | HTTP Basic auth          |
+| `bearer`  | `token`                | Bearer token header      |
+| `api_key` | `header`, `key`        | Custom header key/value  |
+| `header`  | `name`, `value`        | Generic header key/value |

@@ -1,4 +1,4 @@
-#![cfg(feature = "file")]
+#![cfg(all(feature = "file", feature = "http-client"))]
 
 //! E2E tests for HTTP Client to File pipeline
 //!

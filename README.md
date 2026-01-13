@@ -16,8 +16,8 @@ Source → Transform → Sink
 - **Fan-out**: One source can broadcast to multiple sinks
 - **Configurable Broadcast Capacity**: Tune `output_buffer_size` (source/transform broadcast)
 - **Built-in Nodes**:
-  - Sources: `http_client`, `redis`, `sql`
-  - Sinks: `console`, `file`, `blackhole`, `redis`, `sql`
+  - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
+  - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
 - **CLI**: `run`, `config validate`, `config show`
 
 ## Feature Flags
@@ -25,8 +25,10 @@ Source → Transform → Sink
 Pipeflow uses Cargo features to keep optional dependencies behind flags.
 
 - `http-client` (default): Enables the `http_client` source and sink.
-- `sql`: Enables `sql` source and sink.
+- `http-server`: Enables the `http_server` source.
+- `database`: Enables `sql` source and sink.
 - `redis`: Enables the `redis` source and sink.
+- `file` (default): Enables the `file` source and sink.
 - `notify` (default): Enables the `notify` sink.
 
 Core-only build (no optional sources/sinks):
@@ -84,9 +86,9 @@ pipeline:
 
 Pipeflow wiring is `source -> transform -> sink`:
 
-- Transforms declare `inputs` (one or more sources).
-- Transforms declare `outputs` (one or more sinks).
-- Transform `inputs` reference sources only (no transform-to-transform wiring).
+- Transforms declare `inputs` (one or more sources or transforms).
+- Transforms declare `outputs` (one or more sinks or transforms).
+- Transform-to-transform wiring can be declared on either side; the engine infers the missing side.
 - Transforms may omit `steps` to act as pass-through nodes.
 - Sources do not declare `inputs` or `outputs`.
 - Sinks do not declare `inputs`; their target is defined by sink type/config (e.g. file path).

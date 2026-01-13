@@ -4,6 +4,8 @@
 //! The pipeline should mostly likely continue running or retry, depending on policy,
 //! but definitely shouldn't panic.
 
+#![cfg(feature = "http-client")]
+
 mod common;
 
 use common::run_engine;

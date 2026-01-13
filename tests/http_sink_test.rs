@@ -8,6 +8,8 @@
 //!
 //! Uses wiremock for mock HTTP server to verify requests.
 
+#![cfg(feature = "http-client")]
+
 mod common;
 
 use common::{default_test_timeout, run_engine, wait_for_requests};

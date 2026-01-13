@@ -3,6 +3,8 @@
 //! Verifies that authentication configurations are correctly applied
 //! in a full pipeline execution.
 
+#![cfg(feature = "http-client")]
+
 mod common;
 
 use common::{default_test_timeout, run_engine, wait_for_requests};

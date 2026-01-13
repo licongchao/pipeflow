@@ -37,14 +37,15 @@ async fn test_redis_sink_source_roundtrip() -> anyhow::Result<()> {
 
     let sink_config = RedisSinkConfig {
         url: redis_url.clone(),
-        key: RedisValueConfig {
+        key: Some(RedisValueConfig {
             from: None,
             value: Some(json!(key)),
-        },
-        value: RedisValueConfig {
+        }),
+        value: Some(RedisValueConfig {
             from: Some("$.value".to_string()),
             value: None,
-        },
+        }),
+        items: None,
         ttl: Some(Duration::from_secs(30)),
     };
 
@@ -54,7 +55,8 @@ async fn test_redis_sink_source_roundtrip() -> anyhow::Result<()> {
 
     let source_config = RedisSourceConfig {
         url: redis_url.clone(),
-        key: key.clone(),
+        key: Some(key.clone()),
+        keys: None,
         interval: Duration::from_secs(5),
         schedule: None,
         mode: "oneshot".to_string(),

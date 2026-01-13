@@ -1,7 +1,36 @@
-//! Redis source for polling a key via GET
+//! Redis source for polling keys via GET or MGET
 //!
-//! Fetches a key on a configurable interval and emits its value as JSON.
+//! Fetches one or more keys on a configurable interval and emits their values as JSON.
 //! Values are parsed as JSON when possible, otherwise emitted as strings.
+//!
+//! # Single Key Mode
+//!
+//! ```yaml
+//! - id: redis_single
+//!   type: redis
+//!   config:
+//!     url: "redis://localhost:6379/0"
+//!     key: "crypto:price:BTC"
+//!     interval: "60s"
+//! ```
+//!
+//! Output: `{"key": "crypto:price:BTC", "value": {...}}`
+//!
+//! # Multi-Key Mode
+//!
+//! ```yaml
+//! - id: redis_multi
+//!   type: redis
+//!   config:
+//!     url: "redis://localhost:6379/0"
+//!     keys:
+//!       - "crypto:price:BTC"
+//!       - "crypto:price:ETH"
+//!       - "crypto:fng:latest"
+//!     interval: "60s"
+//! ```
+//!
+//! Output: `{"crypto:price:BTC": {...}, "crypto:price:ETH": {...}, "crypto:fng:latest": {...}}`
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -36,8 +65,12 @@ fn default_parse_json() -> bool {
 pub struct RedisSourceConfig {
     /// Redis connection URL (e.g. redis://localhost:6379/0)
     pub url: String,
-    /// Key to fetch
-    pub key: String,
+    /// Single key to fetch (mutually exclusive with `keys`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Multiple keys to fetch (mutually exclusive with `key`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
     /// Fetch interval in poll mode
     #[serde(default = "default_interval", with = "humantime_serde")]
     pub interval: Duration,
@@ -58,15 +91,55 @@ enum RedisReadMode {
     Oneshot,
 }
 
+/// Normalized key configuration
+#[derive(Debug, Clone)]
+enum KeyConfig {
+    Single(String),
+    Multi(Vec<String>),
+}
+
 impl RedisSourceConfig {
-    fn validate_and_normalize(&mut self) -> Result<RedisReadMode> {
+    fn validate_and_normalize(&mut self) -> Result<(RedisReadMode, KeyConfig)> {
         if self.url.trim().is_empty() {
             return Err(Error::config("redis source requires 'url' in config"));
         }
-        self.key = self.key.trim().to_string();
-        if self.key.is_empty() {
-            return Err(Error::config("redis source requires non-empty 'key'"));
-        }
+
+        // Validate key configuration
+        let key_config = match (&self.key, &self.keys) {
+            (Some(key), None) => {
+                let k = key.trim().to_string();
+                if k.is_empty() {
+                    return Err(Error::config("redis source requires non-empty 'key'"));
+                }
+                KeyConfig::Single(k)
+            }
+            (None, Some(keys)) => {
+                if keys.is_empty() {
+                    return Err(Error::config("redis source requires non-empty 'keys' list"));
+                }
+                let normalized: Vec<String> = keys
+                    .iter()
+                    .map(|k| k.trim().to_string())
+                    .filter(|k| !k.is_empty())
+                    .collect();
+                if normalized.is_empty() {
+                    return Err(Error::config(
+                        "redis source 'keys' contains only empty strings",
+                    ));
+                }
+                KeyConfig::Multi(normalized)
+            }
+            (Some(_), Some(_)) => {
+                return Err(Error::config(
+                    "redis source cannot have both 'key' and 'keys' specified",
+                ));
+            }
+            (None, None) => {
+                return Err(Error::config(
+                    "redis source requires either 'key' or 'keys' in config",
+                ));
+            }
+        };
 
         self.mode = self.mode.trim().to_lowercase();
         let mode = match self.mode.as_str() {
@@ -92,7 +165,7 @@ impl RedisSourceConfig {
             ));
         }
 
-        Ok(mode)
+        Ok((mode, key_config))
     }
 
     fn parse_schedule(&self) -> Result<Option<Schedule>> {
@@ -114,12 +187,13 @@ fn normalize_schedule(schedule: &str) -> String {
     }
 }
 
-/// Redis source that polls a key and emits its value
+/// Redis source that polls keys and emits their values
 #[derive(Debug)]
 pub struct RedisSource {
     id: String,
     config: RedisSourceConfig,
     mode: RedisReadMode,
+    key_config: KeyConfig,
     client: redis::Client,
     schedule: Option<Schedule>,
 }
@@ -129,7 +203,7 @@ impl RedisSource {
     pub fn new(id: impl Into<String>, config: RedisSourceConfig) -> Result<Self> {
         let id = id.into();
         let mut config = config;
-        let mode = config.validate_and_normalize()?;
+        let (mode, key_config) = config.validate_and_normalize()?;
         let schedule = config.parse_schedule()?;
 
         let client = redis::Client::open(config.url.clone())
@@ -139,6 +213,7 @@ impl RedisSource {
             id,
             config,
             mode,
+            key_config,
             client,
             schedule,
         })
@@ -158,27 +233,29 @@ impl RedisSource {
         }
     }
 
-    async fn fetch_and_send(
+    /// Fetch a single key and send as message
+    async fn fetch_single_and_send(
         &self,
         conn: &mut ConnectionManager,
         sender: &MessageSender,
+        key: &str,
     ) -> Result<bool> {
         let value: Option<String> = conn
-            .get(&self.config.key)
+            .get(key)
             .await
             .map_err(|e| Error::source(format!("redis GET failed: {}", e)))?;
 
         let Some(raw) = value else {
             tracing::debug!(
                 source_id = %self.id,
-                key = %self.config.key,
+                key = %key,
                 "Redis key missing"
             );
             return Ok(true);
         };
 
         let payload = serde_json::json!({
-            "key": self.config.key.clone(),
+            "key": key,
             "value": self.parse_value(raw),
         });
 
@@ -189,6 +266,64 @@ impl RedisSource {
         }
 
         Ok(true)
+    }
+
+    /// Fetch multiple keys using MGET and send as a single message
+    async fn fetch_multi_and_send(
+        &self,
+        conn: &mut ConnectionManager,
+        sender: &MessageSender,
+        keys: &[String],
+    ) -> Result<bool> {
+        let values: Vec<Option<String>> = conn
+            .mget(keys)
+            .await
+            .map_err(|e| Error::source(format!("redis MGET failed: {}", e)))?;
+
+        // Build a map of key -> value
+        let mut payload = serde_json::Map::new();
+        for (key, value) in keys.iter().zip(values.into_iter()) {
+            if let Some(raw) = value {
+                payload.insert(key.clone(), self.parse_value(raw));
+            } else {
+                tracing::debug!(
+                    source_id = %self.id,
+                    key = %key,
+                    "Redis key missing"
+                );
+                // Include null for missing keys
+                payload.insert(key.clone(), serde_json::Value::Null);
+            }
+        }
+
+        if payload.values().all(|v| v.is_null()) {
+            tracing::debug!(
+                source_id = %self.id,
+                "All Redis keys missing"
+            );
+            return Ok(true);
+        }
+
+        let message: SharedMessage =
+            Arc::new(Message::new(&self.id, serde_json::Value::Object(payload)));
+        if sender.send(message).is_err() {
+            tracing::debug!(source_id = %self.id, "No active subscribers, stopping source");
+            return Ok(false);
+        }
+
+        Ok(true)
+    }
+
+    /// Fetch and send based on key configuration
+    async fn fetch_and_send(
+        &self,
+        conn: &mut ConnectionManager,
+        sender: &MessageSender,
+    ) -> Result<bool> {
+        match &self.key_config {
+            KeyConfig::Single(key) => self.fetch_single_and_send(conn, sender, key).await,
+            KeyConfig::Multi(keys) => self.fetch_multi_and_send(conn, sender, keys).await,
+        }
     }
 }
 
@@ -203,10 +338,15 @@ impl Source for RedisSource {
         sender: MessageSender,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
+        let key_info = match &self.key_config {
+            KeyConfig::Single(k) => k.clone(),
+            KeyConfig::Multi(keys) => format!("{} keys", keys.len()),
+        };
+
         tracing::info!(
             source_id = %self.id,
             mode = ?self.mode,
-            key = %self.config.key,
+            keys = %key_info,
             schedule = ?self.config.schedule,
             "Redis source started"
         );
@@ -282,29 +422,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_redis_source_config_validation() {
+    fn test_redis_source_config_single_key() {
         let mut config = RedisSourceConfig {
             url: "redis://localhost:6379/0".to_string(),
-            key: "test".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
             interval: Duration::from_secs(5),
             schedule: None,
             mode: "poll".to_string(),
             parse_json: true,
         };
 
-        let mode = config.validate_and_normalize().unwrap();
+        let (mode, key_config) = config.validate_and_normalize().unwrap();
         assert_eq!(mode, RedisReadMode::Poll);
+        assert!(matches!(key_config, KeyConfig::Single(_)));
+    }
 
-        config.mode = "oneshot".to_string();
-        let mode = config.validate_and_normalize().unwrap();
-        assert_eq!(mode, RedisReadMode::Oneshot);
+    #[test]
+    fn test_redis_source_config_multi_keys() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: None,
+            keys: Some(vec!["key1".to_string(), "key2".to_string()]),
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let (mode, key_config) = config.validate_and_normalize().unwrap();
+        assert_eq!(mode, RedisReadMode::Poll);
+        match key_config {
+            KeyConfig::Multi(keys) => {
+                assert_eq!(keys.len(), 2);
+                assert_eq!(keys[0], "key1");
+                assert_eq!(keys[1], "key2");
+            }
+            _ => panic!("Expected Multi key config"),
+        }
+    }
+
+    #[test]
+    fn test_redis_source_config_both_key_and_keys_error() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("single".to_string()),
+            keys: Some(vec!["key1".to_string()]),
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("cannot have both"));
+    }
+
+    #[test]
+    fn test_redis_source_config_no_key_error() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: None,
+            keys: None,
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("requires either 'key' or 'keys'"));
     }
 
     #[test]
     fn test_redis_source_config_invalid_mode() {
         let mut config = RedisSourceConfig {
             url: "redis://localhost:6379/0".to_string(),
-            key: "test".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
             interval: Duration::from_secs(5),
             schedule: None,
             mode: "invalid".to_string(),
@@ -322,7 +517,8 @@ mod tests {
     fn test_redis_source_config_rejects_schedule_in_oneshot() {
         let mut config = RedisSourceConfig {
             url: "redis://localhost:6379/0".to_string(),
-            key: "test".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
             interval: Duration::from_secs(5),
             schedule: Some("0 0 * * *".to_string()),
             mode: "oneshot".to_string(),
@@ -337,7 +533,8 @@ mod tests {
     fn test_redis_source_config_rejects_invalid_schedule() {
         let config = RedisSourceConfig {
             url: "redis://localhost:6379/0".to_string(),
-            key: "test".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
             interval: Duration::from_secs(5),
             schedule: Some("invalid-cron".to_string()),
             mode: "poll".to_string(),

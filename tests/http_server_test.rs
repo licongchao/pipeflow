@@ -4,7 +4,7 @@
 //! - Basic payload emission from POST requests
 //! - Bearer token authentication
 
-#![cfg(feature = "http-server")]
+#![cfg(all(feature = "http-server", feature = "file"))]
 
 mod common;
 

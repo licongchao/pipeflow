@@ -1,0 +1,95 @@
+# This file contains all default system configuration values.
+# You can safely ignore or delete this file if you don't need to override these defaults.
+system:
+  # Output buffer size for broadcast channels
+  # Default: 1024
+  output_buffer_size: 1024
+
+  # Buffer size for system channels (DLQ/Event/Notify)
+  # Default: 256
+  channel_size: 256
+
+  # Graceful shutdown timeout
+  # Default: 5s
+  shutdown_timeout: 5s
+
+  # Periodic metrics logging interval
+  # Default: 60s
+  # Set to "0s" to disable logging.
+  metrics_log_interval: 60s
+
+  # System built-in sink configuration (DLQ/Event/Notify)
+  # By default, files are written to the 'data/' directory in the current working directory.
+  sinks:
+    # Base directory
+    # Default: "data" (Files will use PIPEFLOW_SYSTEM_SINK_DIR env var if set)
+    dir: "data"
+
+    # Dead Letter Queue file path
+    # Default: <dir>/system_dlq.jsonl
+    # dlq: "data/system_dlq.jsonl"
+
+    # System event file path
+    # Default: <dir>/system_event.jsonl
+    # event: "data/system_event.jsonl"
+
+    # Notification message file path
+    # Default: <dir>/system_notify.jsonl
+    # notify: "data/system_notify.jsonl"
+
+# ---------------------------------------------------------------------------
+# Sinks: Redis and PostgreSQL metrics
+# ---------------------------------------------------------------------------
+pipeline:
+  sinks:
+    - id: redis_prices
+      type: redis
+      config:
+        url: "redis://127.0.0.1:6379/0"
+        ttl: "120s"
+        key:
+          from: "crypto:price:{{ $.name }}"
+        value:
+          from: "$"
+    - id: redis_fng
+      type: redis
+      config:
+        url: "redis://127.0.0.1:6379/0"
+        ttl: "6m"
+        key:
+          value: "crypto:fng:latest"
+        value:
+          from: "$"
+    - id: pg_metrics
+      type: sql
+      config:
+        driver: postgres
+        connection: "postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow"
+        table: metrics
+        columns:
+          - name: name
+            from: "$.name"
+          - name: unit
+            from: "$.unit"
+          - name: value
+            from: "$.value"
+          - name: source
+            from: "$.source"
+          - name: timestamp
+            from: "$.timestamp"
+            type: bigint
+          - name: tags
+            from: "$.tags"
+            type: jsonb
+    - id: telegram_alert
+      type: notify
+      config:
+        provider: telegram
+        bot_token: "${TELEGRAM_BOT_TOKEN}"
+        chat_id: "${TELEGRAM_CHAT_ID}"
+        parse_mode: "HTML"
+        message: |
+          <b>🔔 Crypto Alert</b>
+          {{ $.alert_message }}
+
+          Time: {{ $.alert_time }}

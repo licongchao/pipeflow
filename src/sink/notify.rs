@@ -347,8 +347,8 @@ impl NotifySink {
 
         Ok(TelegramBackend {
             client,
-            bot_token: cfg.bot_token,
-            chat_id: cfg.chat_id,
+            bot_token: cfg.bot_token.trim().to_string(),
+            chat_id: cfg.chat_id.trim().to_string(),
             api_base_url,
             parse_mode: cfg.parse_mode,
             disable_web_page_preview: cfg.disable_web_page_preview,
@@ -463,9 +463,11 @@ impl NotifySink {
             .map(|s| s.resolve_to_string(msg, || default_message_text(msg)))
             .unwrap_or_else(|| default_message_text(msg));
 
+        // Use format!("./bot{}/sendMessage") to force the path to be treated as relative,
+        // preventing the tokenizer from interpreting "bot<id>:<token>" as a URL scheme.
         let url = backend
             .api_base_url
-            .join(&format!("bot{}/sendMessage", backend.bot_token))
+            .join(&format!("./bot{}/sendMessage", backend.bot_token))
             .map_err(|e| Error::sink(format!("notify telegram invalid api base url: {}", e)))?;
         let mut payload = serde_json::json!({
             "chat_id": backend.chat_id,
@@ -560,5 +562,21 @@ mod tests {
         let msg = Message::new("source", json!({"k": "v"}));
         let text = default_message_text(&msg);
         assert!(text.contains("\"k\":\"v\""));
+    }
+
+    #[test]
+    fn test_telegram_url_construction() {
+        let base_url = Url::parse("https://api.telegram.org").unwrap();
+        // Bot token with a colon, which caused the issue
+        let bot_token = "123456789:ABCDefGHIjkLmnOPQRstuVWxyz";
+
+        let joined = base_url
+            .join(&format!("./bot{}/sendMessage", bot_token))
+            .unwrap();
+
+        assert_eq!(
+            joined.as_str(),
+            "https://api.telegram.org/bot123456789:ABCDefGHIjkLmnOPQRstuVWxyz/sendMessage"
+        );
     }
 }

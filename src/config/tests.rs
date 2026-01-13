@@ -194,6 +194,51 @@ pipeline:
 }
 
 #[test]
+fn test_validate_transform_chain_outputs_only_link() {
+    // t1 outputs to t2, t2 omits t1 from inputs. Normalize should fill it.
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [t2]
+    - id: t2
+      outputs: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn test_validate_transform_chain_inputs_only_link() {
+    // t2 lists t1 as input, t1 omits t2 from outputs. Inputs are enough for wiring.
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
+    - id: t2
+      inputs: [t1]
+      outputs: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    assert!(config.validate().is_ok());
+}
+
+#[test]
 fn test_validate_transform_self_reference_input() {
     // Transform cannot reference itself as input
     let yaml = r#"
@@ -249,7 +294,7 @@ pipeline:
       outputs: [t2]
     - id: t2
       inputs: [t1]
-      outputs: [sink1]
+      outputs: [t1, sink1]
   sinks:
     - id: sink1
       type: console
@@ -376,19 +421,6 @@ pipeline:
 
 #[test]
 fn test_system_config_serde() {
-    let yaml = r#"
-output_buffer_size: 2048
-channel_size: 512
-shutdown_timeout: 8s
-"#;
-    let cfg: SystemConfig = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(cfg.output_buffer_size(), 2048);
-    assert_eq!(cfg.channel_size(), 512);
-    assert_eq!(cfg.shutdown_timeout(), std::time::Duration::from_secs(8));
-}
-
-#[test]
-fn test_system_config_serde_accepts_only_current_key() {
     let yaml = r#"
 output_buffer_size: 2048
 channel_size: 512
@@ -645,4 +677,116 @@ pipeline:
     let config = Config::from_yaml(yaml).unwrap();
     let err = config.validate().unwrap_err();
     assert!(err.to_string().contains("Sink 'unused' is not used"));
+}
+
+#[test]
+fn test_env_var_substitution() {
+    // Use HOME which is always set on Unix/macOS
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        path: "${HOME}"
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let path = config.pipeline.sources[0]
+        .config
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert_eq!(path, home);
+}
+
+#[test]
+fn test_env_var_missing_error() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        url: "${NONEXISTENT_PIPEFLOW_VAR}"
+"#;
+    let err = Config::from_yaml(yaml).unwrap_err();
+    assert!(err.to_string().contains("environment variable"));
+}
+
+#[test]
+fn test_env_var_preserves_dollar_var_syntax() {
+    // $VAR syntax (without braces) is preserved for pipeflow's built-in variables
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        id_field: "$UUID"
+        time_field: "$NOW"
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let id_field = config.pipeline.sources[0]
+        .config
+        .get("id_field")
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert_eq!(id_field, "$UUID");
+    let time_field = config.pipeline.sources[0]
+        .config
+        .get("time_field")
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert_eq!(time_field, "$NOW");
+}
+
+#[test]
+fn test_env_var_ignores_invalid_syntax() {
+    // Syntax that doesn't match ${VALID_VAR} should be ignored
+    // e.g. JSONPath expressions with spaces or special chars
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      config:
+        expr1: "${ $.price }"
+        expr2: "${invalid-var-name}"
+  transforms:
+    - id: t1
+      inputs: [src1]
+      outputs: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let expr1 = config.pipeline.sources[0]
+        .config
+        .get("expr1")
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert_eq!(expr1, "${ $.price }"); // Preserved
+
+    let expr2 = config.pipeline.sources[0]
+        .config
+        .get("expr2")
+        .and_then(|v| v.as_str())
+        .unwrap();
+    assert_eq!(expr2, "${invalid-var-name}"); // Preserved (hyphens not allowed in env vars usually)
 }

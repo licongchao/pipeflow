@@ -34,9 +34,55 @@ pub struct PipelineConfig {
 }
 
 impl Config {
-    /// Load configuration from a YAML string
+    /// Load configuration from a YAML string.
+    ///
+    /// Environment variables in the format `${VAR}` (with curly braces) are expanded
+    /// before parsing. The `$VAR` syntax (without braces) is reserved for pipeflow's
+    /// built-in template variables like `$UUID`, `$NOW`, etc.
+    ///
+    /// Missing environment variables will cause an error.
     pub fn from_yaml(yaml: &str) -> Result<Self> {
-        Ok(serde_yaml::from_str(yaml)?)
+        let expanded = Self::expand_env_vars(yaml)?;
+        Ok(serde_yaml::from_str(&expanded)?)
+    }
+
+    /// Expand only `${VAR}` syntax environment variables.
+    /// Leaves `$VAR` syntax untouched for pipeflow's built-in variables.
+    fn expand_env_vars(input: &str) -> Result<String> {
+        use regex::{Captures, Regex};
+        use std::sync::LazyLock;
+
+        // Match ${VAR} or ${VAR:-default} syntax only
+        // Variable names must consist of alphanumeric characters and underscores.
+        // This prevents matching JSONPath expressions like `${ $.price }` or other template syntax.
+        static ENV_VAR_RE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\$\{([a-zA-Z_][a-zA-Z0-9_]*)(?::-([^}]*))?\}").unwrap());
+
+        let mut error: Option<String> = None;
+        let result = ENV_VAR_RE.replace_all(input, |caps: &Captures| {
+            let var_name = &caps[1];
+            match std::env::var(var_name) {
+                Ok(val) => val,
+                Err(_) => {
+                    // Check for default value
+                    if let Some(default) = caps.get(2) {
+                        default.as_str().to_string()
+                    } else {
+                        error = Some(format!("environment variable '{}' not found", var_name));
+                        String::new()
+                    }
+                }
+            }
+        });
+
+        if let Some(err) = error {
+            return Err(Error::config(format!(
+                "Failed to expand environment variables: {}",
+                err
+            )));
+        }
+
+        Ok(result.into_owned())
     }
 
     /// Load configuration from a YAML file or directory of YAML files and validate it.
@@ -95,6 +141,9 @@ impl Config {
         if other.system.shutdown_timeout.is_some() {
             self.system.shutdown_timeout = other.system.shutdown_timeout;
         }
+        if other.system.metrics_log_interval.is_some() {
+            self.system.metrics_log_interval = other.system.metrics_log_interval;
+        }
         self.system.sinks.merge(&other.system.sinks);
 
         // Merge pipeline config
@@ -105,6 +154,34 @@ impl Config {
 
     /// Normalize configuration.
     pub fn normalize(&mut self) -> Result<()> {
+        // Infer transform-to-transform inputs from upstream outputs so users can
+        // declare the link on either side.
+        let mut transform_index = HashMap::with_capacity(self.pipeline.transforms.len());
+        for (idx, transform) in self.pipeline.transforms.iter().enumerate() {
+            transform_index.insert(transform.id.clone(), idx);
+        }
+
+        let mut edges = Vec::new();
+        for transform in &self.pipeline.transforms {
+            for output in &transform.outputs {
+                if transform_index.contains_key(output) {
+                    edges.push((transform.id.clone(), output.clone()));
+                }
+            }
+        }
+
+        for (upstream, downstream) in edges {
+            if upstream == downstream {
+                continue;
+            }
+            if let Some(&idx) = transform_index.get(&downstream) {
+                let inputs = &mut self.pipeline.transforms[idx].inputs;
+                if !inputs.iter().any(|id| id == &upstream) {
+                    inputs.push(upstream);
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -128,6 +205,12 @@ impl Config {
 
     /// Validate configuration (duplicate IDs, input references, cycle detection, unused nodes)
     pub fn validate(&self) -> Result<()> {
+        let mut normalized = self.clone();
+        normalized.normalize()?;
+        normalized.validate_inner()
+    }
+
+    fn validate_inner(&self) -> Result<()> {
         if matches!(self.system.output_buffer_size, Some(0)) {
             return Err(Error::config(
                 "system.output_buffer_size must be greater than 0",
@@ -421,6 +504,19 @@ pub struct SystemConfig {
         with = "humantime_serde::option"
     )]
     pub shutdown_timeout: Option<Duration>,
+    /// Interval for periodic metrics logging (default: 60s).
+    ///
+    /// The default value is `None` so directory-based config merging can distinguish between:
+    /// - "not specified in this file" (None) vs
+    /// - "explicitly set" (Some(...))
+    ///
+    /// The effective default is still applied by `metrics_log_interval()`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "humantime_serde::option"
+    )]
+    pub metrics_log_interval: Option<Duration>,
 
     /// System sink configuration
     #[serde(default)]
@@ -443,6 +539,11 @@ impl SystemConfig {
     pub fn shutdown_timeout(&self) -> Duration {
         self.shutdown_timeout
             .unwrap_or(Duration::from_secs(DEFAULT_SHUTDOWN_TIMEOUT_SECS))
+    }
+
+    /// Get metrics logging interval with fallback to default
+    pub fn metrics_log_interval(&self) -> Duration {
+        self.metrics_log_interval.unwrap_or(Duration::from_secs(60))
     }
 }
 
@@ -467,10 +568,10 @@ pub struct SourceConfig {
 pub struct TransformConfig {
     /// Unique transform ID
     pub id: String,
-    /// Input node IDs
+    /// Input node IDs (sources or transforms)
     #[serde(default)]
     pub inputs: Vec<String>,
-    /// Downstream sink IDs
+    /// Downstream node IDs (sinks or transforms)
     #[serde(default)]
     pub outputs: Vec<String>,
     /// Processing steps (executed sequentially)

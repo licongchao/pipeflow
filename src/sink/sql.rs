@@ -414,8 +414,42 @@ impl Sink for SqlSink {
             }
             SqlPool::Postgres(pool) => {
                 let mut query = sqlx::query(sql.as_ref());
-                for value in &bound_values {
+                for (idx, value) in bound_values.iter().enumerate() {
                     let value = *value;
+                    // Get sql_type for this column (need to map bound index to column index)
+                    let sql_type = if has_null {
+                        // When has_null, bound_values only contains non-null values
+                        // We need to find the original column index
+                        let mut col_idx = 0;
+                        let mut bound_idx = 0;
+                        for (i, v) in values.iter().enumerate() {
+                            if !v.is_null() {
+                                if bound_idx == idx {
+                                    col_idx = i;
+                                    break;
+                                }
+                                bound_idx += 1;
+                            }
+                        }
+                        self.columns
+                            .get(col_idx)
+                            .and_then(|c| c.sql_type.as_deref())
+                    } else {
+                        self.columns.get(idx).and_then(|c| c.sql_type.as_deref())
+                    };
+
+                    // Check if target type is an integer type
+                    let is_int_type = sql_type.is_some_and(|t| {
+                        let t = t.to_lowercase();
+                        t == "bigint"
+                            || t == "int"
+                            || t == "integer"
+                            || t == "smallint"
+                            || t == "int2"
+                            || t == "int4"
+                            || t == "int8"
+                    });
+
                     query = match value {
                         Value::Null => query.bind(None::<String>),
                         Value::Bool(b) => query.bind(*b),
@@ -423,7 +457,12 @@ impl Sink for SqlSink {
                             if let Some(i) = n.as_i64() {
                                 query.bind(i)
                             } else if let Some(f) = n.as_f64() {
-                                query.bind(f)
+                                // Convert float to int if target type is integer
+                                if is_int_type {
+                                    query.bind(f as i64)
+                                } else {
+                                    query.bind(f)
+                                }
                             } else {
                                 query.bind(n.to_string())
                             }

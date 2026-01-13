@@ -8,6 +8,8 @@
 //!
 //! Each test uses a mock HTTP server and temp file to verify transformations.
 
+#![cfg(all(feature = "http-client", feature = "file"))]
+
 use std::time::Duration;
 
 use wiremock::matchers::{method, path};
