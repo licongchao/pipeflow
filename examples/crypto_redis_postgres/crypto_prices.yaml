@@ -98,10 +98,23 @@ pipeline:
           config:
             keep_unmapped: true
             mappings:
-              - from: "$NOW"
+              - from: "$.symbol"
+                to: "$.labels.symbol"
+              - from: "$TIMESTAMP"
                 to: "$.alert_time"
-              - from: "🚨 BTC Price Alert: ${{ $.price }}\nThreshold: $90,000 - $92,000"
+              - from: "🚨 BTC Price Alert\n<b>Price</b>: ${{ $.price }}\n<b>Threshold</b>: $90,000 - $92,000"
                 to: "$.alert_message"
+              - from: "symbol: {{ $.symbol }}"
+                to: "$.labels_text"
+              - from: "warning"
+                to: "$.severity"
+              - from: "btc_price_alert"
+                to: "$.alert_key"
+        - type: compute
+          config:
+            expression: "$.alert_time / 1000"
+            output: "$.alert_time"
+            precision: 0
 
     # ETH Price Alert: > 3200 or < 3100
     - id: eth_price_alert
@@ -130,7 +143,20 @@ pipeline:
           config:
             keep_unmapped: true
             mappings:
-              - from: "$NOW"
+              - from: "$.symbol"
+                to: "$.labels.symbol"
+              - from: "$TIMESTAMP"
                 to: "$.alert_time"
-              - from: "🚨 ETH Price Alert: ${{ $.price }}\nThreshold: $3,100 - $3,200"
+              - from: "🚨 ETH Price Alert\n<b>Price</b>: ${{ $.price }}\n<b>Threshold</b>: $3,100 - $3,200"
                 to: "$.alert_message"
+              - from: "symbol: {{ $.symbol }}"
+                to: "$.labels_text"
+              - from: "warning"
+                to: "$.severity"
+              - from: "eth_price_alert"
+                to: "$.alert_key"
+        - type: compute
+          config:
+            expression: "$.alert_time / 1000"
+            output: "$.alert_time"
+            precision: 0

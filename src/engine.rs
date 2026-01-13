@@ -184,7 +184,7 @@ impl Engine {
         // Build sinks
         for i in 0..self.config.pipeline.sinks.len() {
             let sink_config = &self.config.pipeline.sinks[i];
-            let sink = build_sink(sink_config).await?;
+            let sink = build_sink(sink_config, &self.config.system).await?;
             let id = sink_config.id.clone();
             self.sinks.insert(id, sink);
         }

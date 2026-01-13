@@ -76,7 +76,20 @@ pipeline:
           config:
             keep_unmapped: true
             mappings:
-              - from: "$NOW"
+              - from: "ETH/BTC"
+                to: "$.labels.pair"
+              - from: "$TIMESTAMP"
                 to: "$.alert_time"
-              - from: "⚠️ ETH/BTC Ratio Alert: {{ $.value }}\nETH: ${{ $.tags.eth_price }}\nBTC: ${{ $.tags.btc_price }}"
+              - from: "⚠️ ETH/BTC Ratio Alert\n<b>Ratio</b>: {{ $.value }}\n<b>ETH</b>: ${{ $.tags.eth_price }}\n<b>BTC</b>: ${{ $.tags.btc_price }}"
                 to: "$.alert_message"
+              - from: "pair: ETH/BTC"
+                to: "$.labels_text"
+              - from: "warning"
+                to: "$.severity"
+              - from: "eth_btc_alert"
+                to: "$.alert_key"
+        - type: compute
+          config:
+            expression: "$.alert_time / 1000"
+            output: "$.alert_time"
+            precision: 0

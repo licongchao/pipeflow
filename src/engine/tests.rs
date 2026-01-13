@@ -98,7 +98,8 @@ async fn test_build_blackhole_sink_succeeds() {
         sink_type: "blackhole".to_string(),
         config: serde_yaml::Value::Null,
     };
-    let result = super::build::build_sink(&sink_config).await;
+    let system = SystemConfig::default();
+    let result = super::build::build_sink(&sink_config, &system).await;
 
     assert!(result.is_ok());
     assert_eq!(result.unwrap().id(), "blackhole_test");
@@ -111,7 +112,8 @@ async fn test_build_console_sink_with_default_config() {
         sink_type: "console".to_string(),
         config: serde_yaml::Value::Null,
     };
-    let result = super::build::build_sink(&sink_config).await;
+    let system = SystemConfig::default();
+    let result = super::build::build_sink(&sink_config, &system).await;
 
     assert!(result.is_ok());
     assert_eq!(result.unwrap().id(), "console_test");
@@ -125,7 +127,8 @@ async fn test_build_file_sink_requires_path() {
         sink_type: "file".to_string(),
         config: serde_yaml::Value::Null,
     };
-    let result = super::build::build_sink(&sink_config).await;
+    let system = SystemConfig::default();
+    let result = super::build::build_sink(&sink_config, &system).await;
 
     // Should error because path is required
     assert!(result.is_err(), "File sink should require path config");

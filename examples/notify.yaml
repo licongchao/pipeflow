@@ -53,3 +53,7 @@ pipeline:
           Authorization: "Bearer token"
         body: full
         message: "[{{ $.severity }}] {{ $.name }}: {{ $.message }}"
+        silence:
+          window: 2h
+          backend: memory
+          key: "{{ $.name }}|{{ $.labels.host }}"

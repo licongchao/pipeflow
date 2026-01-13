@@ -77,5 +77,20 @@ pipeline:
           config:
             keep_unmapped: true
             mappings:
-              - from: "🚨 FNG Alert: {{ $.tag.classification }} ({{ $.value }})"
+              - from: "$TIMESTAMP"
+                to: "$.alert_time"
+              - from: "🚨 FNG Alert\n<b>Classification</b>: {{ $.tags.classification }}\n<b>Index</b>: {{ $.value }}"
                 to: "$.alert_message"
+              - from: "warning"
+                to: "$.severity"
+              - from: "fng_alert"
+                to: "$.alert_key"
+              - from: "$.tags.classification"
+                to: "$.labels.classification"
+              - from: "classification: {{ $.tags.classification }}"
+                to: "$.labels_text"
+        - type: compute
+          config:
+            expression: "$.alert_time / 1000"
+            output: "$.alert_time"
+            precision: 0

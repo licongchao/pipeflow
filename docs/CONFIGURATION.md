@@ -82,6 +82,7 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 | `to`            | —          | Recipient list                |
 | `subject`       | default    | Optional subject template     |
 | `message`       | default    | Optional message template     |
+| `silence`       | —          | Optional silence config object |
 
 #### Webhook Provider
 
@@ -94,6 +95,7 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 | `timeout`  | `30s`   | Request timeout                            |
 | `body`     | `full`  | `payload` or `full`                        |
 | `message`  | default | Optional message template (used by `full`) |
+| `silence`  | —       | Optional silence config object |
 
 #### Telegram Provider
 
@@ -107,6 +109,55 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 | `disable_web_page_preview` | —                          | Disable link previews     |
 | `timeout`                  | `30s`                      | Request timeout           |
 | `message`                  | default                    | Optional message template |
+| `silence`                  | —                          | Optional silence config object |
+
+`silence` object fields:
+
+| Field      | Default  | Description |
+| ---------- | -------- | ----------- |
+| `window`   | —        | Silence window (e.g. `2h`); optional if system defaults provide it |
+| `backend`  | `memory` | `memory` or `redis` (falls back to system default if set) |
+| `key`      | —        | Optional silence key template |
+| `redis`    | —        | Redis config when backend is `redis` |
+
+`silence.redis` fields:
+
+| Field        | Default | Description |
+| ------------ | ------- | ----------- |
+| `url`        | —       | Redis connection URL |
+| `key_prefix` | `pipeflow:notify:silence:` | Redis key prefix |
+
+## System Configuration
+
+System-level notify defaults can be configured under `system.notify.silence`. When set,
+notify sinks can override only `window` or `key`, or omit `silence` entirely to inherit
+the system defaults.
+
+```yaml
+system:
+  notify:
+    silence:
+      window: 2h
+      backend: redis
+      key: "{{ $.alert_key }}"
+      redis:
+        url: "redis://127.0.0.1:6379/0"
+        key_prefix: "pipeflow:notify:silence:"
+```
+
+Per-sink override example:
+
+```yaml
+pipeline:
+  sinks:
+    - id: notify_webhook
+      type: notify
+      config:
+        provider: webhook
+        url: "https://example.com/webhook"
+        silence:
+          key: "{{ $.name }}|{{ $.labels.host }}"
+```
 
 **Example**:
 

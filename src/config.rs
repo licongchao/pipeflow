@@ -145,6 +145,7 @@ impl Config {
             self.system.metrics_log_interval = other.system.metrics_log_interval;
         }
         self.system.sinks.merge(&other.system.sinks);
+        self.system.notify.merge(&other.system.notify);
 
         // Merge pipeline config
         self.pipeline.sources.extend(other.pipeline.sources);
@@ -218,6 +219,25 @@ impl Config {
         }
         if matches!(self.system.channel_size, Some(0)) {
             return Err(Error::config("system.channel_size must be greater than 0"));
+        }
+        if let Some(silence) = &self.system.notify.silence {
+            if let Some(window) = silence.window
+                && window.is_zero()
+            {
+                return Err(Error::config(
+                    "system.notify.silence.window must be greater than 0",
+                ));
+            }
+            if matches!(silence.backend, Some(SystemNotifySilenceBackend::Redis)) {
+                let redis = silence.redis.as_ref().ok_or_else(|| {
+                    Error::config("system.notify.silence.redis is required for redis backend")
+                })?;
+                if redis.url.trim().is_empty() {
+                    return Err(Error::config(
+                        "system.notify.silence.redis.url must be non-empty",
+                    ));
+                }
+            }
         }
 
         let mut ids: HashSet<&str> = HashSet::new();
@@ -521,6 +541,10 @@ pub struct SystemConfig {
     /// System sink configuration
     #[serde(default)]
     pub sinks: crate::sink::system::SystemSinksConfig,
+
+    /// System notify defaults
+    #[serde(default)]
+    pub notify: SystemNotifyConfig,
 }
 
 impl SystemConfig {
@@ -545,6 +569,100 @@ impl SystemConfig {
     pub fn metrics_log_interval(&self) -> Duration {
         self.metrics_log_interval.unwrap_or(Duration::from_secs(60))
     }
+}
+
+/// System-level notify configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemNotifyConfig {
+    /// Default notify silence settings
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence: Option<SystemNotifySilenceConfig>,
+}
+
+impl SystemNotifyConfig {
+    /// Merge another system notify config into this one.
+    pub fn merge(&mut self, other: &SystemNotifyConfig) {
+        if let Some(other_silence) = &other.silence {
+            if let Some(current) = &mut self.silence {
+                current.merge(other_silence);
+            } else {
+                self.silence = Some(other_silence.clone());
+            }
+        }
+    }
+}
+
+/// System-level silence configuration for notify sinks.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemNotifySilenceConfig {
+    /// Default silence window (e.g. "2h")
+    #[serde(default, with = "humantime_serde::option")]
+    pub window: Option<Duration>,
+    /// Default silence backend
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<SystemNotifySilenceBackend>,
+    /// Default silence key template
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Default redis configuration when backend is redis
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis: Option<SystemNotifySilenceRedisConfig>,
+}
+
+impl SystemNotifySilenceConfig {
+    fn merge(&mut self, other: &SystemNotifySilenceConfig) {
+        if other.window.is_some() {
+            self.window = other.window;
+        }
+        if other.backend.is_some() {
+            self.backend = other.backend;
+        }
+        if other.key.is_some() {
+            self.key = other.key.clone();
+        }
+        if let Some(other_redis) = &other.redis {
+            if let Some(current) = &mut self.redis {
+                current.merge(other_redis);
+            } else {
+                self.redis = Some(other_redis.clone());
+            }
+        }
+    }
+}
+
+/// Silence backend options for system defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SystemNotifySilenceBackend {
+    /// In-memory silence backend
+    Memory,
+    /// Redis-backed silence backend
+    Redis,
+}
+
+/// Redis settings for system notify silence defaults.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemNotifySilenceRedisConfig {
+    /// Redis connection URL
+    pub url: String,
+    /// Redis key prefix for silence keys
+    #[serde(default = "default_silence_redis_prefix")]
+    pub key_prefix: String,
+}
+
+impl SystemNotifySilenceRedisConfig {
+    fn merge(&mut self, other: &SystemNotifySilenceRedisConfig) {
+        if !other.url.trim().is_empty() {
+            self.url = other.url.clone();
+        }
+        if !other.key_prefix.trim().is_empty() {
+            self.key_prefix = other.key_prefix.clone();
+        }
+    }
+}
+
+fn default_silence_redis_prefix() -> String {
+    "pipeflow:notify:silence:".to_string()
 }
 
 /// Source configuration

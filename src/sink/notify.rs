@@ -1,12 +1,17 @@
 //! Notify sink for sending alerts via email, webhook, or Telegram.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::Mutex;
 
+#[cfg(feature = "redis")]
+use redis::aio::ConnectionManager;
+
+use crate::config::{SystemNotifySilenceBackend, SystemNotifySilenceConfig};
 use crate::error::{Error, Result};
 use crate::message::{Message, SharedMessage};
 use crate::sink::Sink;
@@ -90,6 +95,42 @@ fn default_subject(msg: &Message) -> String {
     "Pipeflow notification".to_string()
 }
 
+fn default_silence_key(msg: &Message) -> String {
+    if let Some(notify) = parse_notify(msg) {
+        let mut labels: Vec<_> = notify.labels.iter().collect();
+        labels.sort_by(|a, b| a.0.cmp(b.0));
+        let formatted = labels
+            .into_iter()
+            .map(|(k, v)| format!("{}={}", k, v))
+            .collect::<Vec<_>>()
+            .join(",");
+        return format!(
+            "{}|{}|{}|{}",
+            severity_label(notify.severity),
+            notify.name,
+            notify.message,
+            formatted
+        );
+    }
+
+    match &msg.payload {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn resolve_silence_key(template: Option<&ValueSource>, msg: &Message) -> String {
+    let resolved = template
+        .map(|s| s.resolve_to_string(msg, || default_silence_key(msg)))
+        .unwrap_or_else(|| default_silence_key(msg));
+
+    if resolved.trim().is_empty() {
+        return default_silence_key(msg);
+    }
+
+    resolved
+}
+
 fn compile_template(value: Option<String>, label: &str) -> Result<Option<ValueSource>> {
     ValueSource::compile_optional(value.as_deref())
         .map_err(|e| Error::config(format!("notify sink invalid {}: {}", label, e)))
@@ -137,6 +178,9 @@ pub struct WebhookNotifyConfig {
     /// Optional message template (used in Full payload)
     #[serde(default)]
     pub message: Option<String>,
+    /// Optional silence config
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence: Option<SilenceConfigDetail>,
 }
 
 fn default_method() -> String {
@@ -165,6 +209,9 @@ pub struct TelegramNotifyConfig {
     /// Optional message template
     #[serde(default)]
     pub message: Option<String>,
+    /// Optional silence config
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence: Option<SilenceConfigDetail>,
 }
 
 /// Email notify configuration
@@ -182,6 +229,51 @@ pub struct EmailNotifyConfig {
     /// Optional message template
     #[serde(default)]
     pub message: Option<String>,
+    /// Optional silence config
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silence: Option<SilenceConfigDetail>,
+}
+
+/// Silence configuration for a notify sink.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SilenceConfigDetail {
+    /// Silence window (e.g. "2h")
+    #[serde(default, with = "humantime_serde::option")]
+    pub window: Option<Duration>,
+    /// Silence backend override
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<SilenceBackendConfig>,
+    /// Silence key template override
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Redis settings when backend is redis
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis: Option<SilenceRedisConfig>,
+}
+
+/// Silence backend options for notify sinks.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SilenceBackendConfig {
+    /// In-memory silence backend
+    #[default]
+    Memory,
+    /// Redis-backed silence backend
+    Redis,
+}
+
+/// Redis settings for notify silence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SilenceRedisConfig {
+    /// Redis connection URL
+    pub url: String,
+    /// Redis key prefix for silence keys
+    #[serde(default = "default_silence_redis_prefix")]
+    pub key_prefix: String,
+}
+
+fn default_silence_redis_prefix() -> String {
+    "pipeflow:notify:silence:".to_string()
 }
 
 /// SMTP configuration
@@ -240,6 +332,29 @@ struct EmailBackend {
     message: Option<ValueSource>,
 }
 
+struct SilenceState {
+    window: Duration,
+    backend: SilenceBackend,
+    key_template: Option<ValueSource>,
+}
+
+enum SilenceBackend {
+    Memory(SilenceMemoryState),
+    #[cfg(feature = "redis")]
+    Redis(Box<SilenceRedisState>),
+}
+
+struct SilenceMemoryState {
+    last_sent: Mutex<HashMap<String, Instant>>,
+}
+
+#[cfg(feature = "redis")]
+struct SilenceRedisState {
+    client: redis::Client,
+    connection: Mutex<Option<ConnectionManager>>,
+    key_prefix: String,
+}
+
 enum NotifyBackend {
     Webhook(WebhookBackend),
     Telegram(TelegramBackend),
@@ -250,21 +365,193 @@ enum NotifyBackend {
 pub struct NotifySink {
     id: String,
     backend: NotifyBackend,
+    silence: Option<SilenceState>,
 }
 
 impl NotifySink {
     /// Create a new notify sink
-    pub fn new(id: impl Into<String>, config: NotifySinkConfig) -> Result<Self> {
-        let backend = match config {
-            NotifySinkConfig::Webhook(cfg) => NotifyBackend::Webhook(Self::build_webhook(cfg)?),
-            NotifySinkConfig::Telegram(cfg) => NotifyBackend::Telegram(Self::build_telegram(cfg)?),
-            NotifySinkConfig::Email(cfg) => NotifyBackend::Email(Self::build_email(cfg)?),
+    pub fn new(
+        id: impl Into<String>,
+        config: NotifySinkConfig,
+        system_notify: &crate::config::SystemNotifyConfig,
+    ) -> Result<Self> {
+        let (backend, silence) = match config {
+            NotifySinkConfig::Webhook(cfg) => {
+                let silence =
+                    Self::build_silence(cfg.silence.clone(), system_notify.silence.as_ref())?;
+                (NotifyBackend::Webhook(Self::build_webhook(cfg)?), silence)
+            }
+            NotifySinkConfig::Telegram(cfg) => {
+                let silence =
+                    Self::build_silence(cfg.silence.clone(), system_notify.silence.as_ref())?;
+                (NotifyBackend::Telegram(Self::build_telegram(cfg)?), silence)
+            }
+            NotifySinkConfig::Email(cfg) => {
+                let silence =
+                    Self::build_silence(cfg.silence.clone(), system_notify.silence.as_ref())?;
+                (NotifyBackend::Email(Self::build_email(cfg)?), silence)
+            }
         };
 
         Ok(Self {
             id: id.into(),
             backend,
+            silence,
         })
+    }
+
+    fn build_silence(
+        config: Option<SilenceConfigDetail>,
+        system: Option<&SystemNotifySilenceConfig>,
+    ) -> Result<Option<SilenceState>> {
+        let system_window = system.and_then(|s| s.window);
+        let system_backend = system.and_then(|s| s.backend);
+        let system_key = system.and_then(|s| s.key.clone());
+        #[cfg(feature = "redis")]
+        let system_redis = system.and_then(|s| s.redis.clone());
+        #[cfg(not(feature = "redis"))]
+        let _system_redis = system.and_then(|s| s.redis.clone());
+
+        let (window, backend, key, redis) = match config {
+            None => {
+                if system.is_none() {
+                    return Ok(None);
+                }
+                (system_window, None, None, None)
+            }
+            Some(detail) => (detail.window, detail.backend, detail.key, detail.redis),
+        };
+        #[cfg(not(feature = "redis"))]
+        let _ = &redis;
+
+        let window = window
+            .or(system_window)
+            .ok_or_else(|| Error::config("notify silence requires 'window' (sink or system)"))?;
+
+        if window.is_zero() {
+            return Err(Error::config(
+                "notify silence window must be greater than zero",
+            ));
+        }
+
+        let key_template = compile_template(key.or(system_key), "silence_key")?;
+
+        let backend = backend
+            .or(match system_backend {
+                Some(SystemNotifySilenceBackend::Memory) => Some(SilenceBackendConfig::Memory),
+                Some(SystemNotifySilenceBackend::Redis) => Some(SilenceBackendConfig::Redis),
+                None => None,
+            })
+            .unwrap_or(SilenceBackendConfig::Memory);
+
+        #[cfg(feature = "redis")]
+        let redis = redis.or_else(|| {
+            system_redis.map(|cfg| SilenceRedisConfig {
+                url: cfg.url,
+                key_prefix: cfg.key_prefix,
+            })
+        });
+
+        let backend = match backend {
+            SilenceBackendConfig::Memory => SilenceBackend::Memory(SilenceMemoryState {
+                last_sent: Mutex::new(HashMap::new()),
+            }),
+            SilenceBackendConfig::Redis => {
+                #[cfg(not(feature = "redis"))]
+                {
+                    return Err(Error::config(
+                        "notify silence backend 'redis' requires feature 'redis'",
+                    ));
+                }
+                #[cfg(feature = "redis")]
+                {
+                    let redis = redis.ok_or_else(|| {
+                        Error::config("notify silence redis backend requires 'redis' config")
+                    })?;
+                    if redis.url.trim().is_empty() {
+                        return Err(Error::config(
+                            "notify silence redis backend requires non-empty 'redis.url'",
+                        ));
+                    }
+                    let client = redis::Client::open(redis.url.clone()).map_err(|e| {
+                        Error::config(format!("notify silence redis invalid 'redis.url': {}", e))
+                    })?;
+                    SilenceBackend::Redis(Box::new(SilenceRedisState {
+                        client,
+                        connection: Mutex::new(None),
+                        key_prefix: redis.key_prefix,
+                    }))
+                }
+            }
+        };
+
+        Ok(Some(SilenceState {
+            window,
+            backend,
+            key_template,
+        }))
+    }
+
+    async fn should_silence(&self, msg: &Message) -> Result<bool> {
+        let Some(state) = &self.silence else {
+            return Ok(false);
+        };
+
+        let key = resolve_silence_key(state.key_template.as_ref(), msg);
+        let now = Instant::now();
+
+        match &state.backend {
+            SilenceBackend::Memory(memory) => {
+                let mut last_sent = memory.last_sent.lock().await;
+
+                if let Some(previous) = last_sent.get(&key)
+                    && now.duration_since(*previous) < state.window
+                {
+                    return Ok(true);
+                }
+
+                last_sent.retain(|_, ts| now.duration_since(*ts) < state.window);
+                last_sent.insert(key, now);
+                Ok(false)
+            }
+            #[cfg(feature = "redis")]
+            SilenceBackend::Redis(redis_state) => {
+                let mut connection_guard = redis_state.connection.lock().await;
+                if connection_guard.is_none() {
+                    let connection = ConnectionManager::new(redis_state.client.clone())
+                        .await
+                        .map_err(|e| {
+                            Error::sink(format!("notify silence redis connect failed: {}", e))
+                        })?;
+                    *connection_guard = Some(connection);
+                }
+
+                let connection = connection_guard
+                    .as_mut()
+                    .expect("connection manager must be initialized");
+
+                let key = format!("{}{}", redis_state.key_prefix, key);
+                let ttl_ms = state.window.as_millis().try_into().unwrap_or(i64::MAX);
+
+                let set_result: redis::RedisResult<Option<String>> = redis::cmd("SET")
+                    .arg(key)
+                    .arg("1")
+                    .arg("NX")
+                    .arg("PX")
+                    .arg(ttl_ms)
+                    .query_async(connection)
+                    .await;
+
+                match set_result {
+                    Ok(Some(_)) => Ok(false),
+                    Ok(None) => Ok(true),
+                    Err(err) => Err(Error::sink(format!(
+                        "notify silence redis set failed: {}",
+                        err
+                    ))),
+                }
+            }
+        }
     }
 
     fn build_webhook(cfg: WebhookNotifyConfig) -> Result<WebhookBackend> {
@@ -531,6 +818,10 @@ impl Sink for NotifySink {
     }
 
     async fn process(&self, msg: SharedMessage) -> Result<()> {
+        if self.should_silence(&msg).await? {
+            return Ok(());
+        }
+
         match &self.backend {
             NotifyBackend::Webhook(backend) => self.send_webhook(backend, &msg).await,
             NotifyBackend::Telegram(backend) => self.send_telegram(backend, &msg).await,
@@ -542,6 +833,9 @@ impl Sink for NotifySink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{
+        SystemNotifyConfig, SystemNotifySilenceBackend, SystemNotifySilenceConfig,
+    };
     use crate::message::Message;
     use serde_json::json;
 
@@ -562,6 +856,126 @@ mod tests {
         let msg = Message::new("source", json!({"k": "v"}));
         let text = default_message_text(&msg);
         assert!(text.contains("\"k\":\"v\""));
+    }
+
+    #[test]
+    fn test_default_silence_key_from_notify() {
+        let notify =
+            Notify::new("disk_full", NotifySeverity::Error, "disk 95%").with_label("host", "api-1");
+        let msg = Message::new("source", serde_json::to_value(notify).unwrap());
+        let key = default_silence_key(&msg);
+        assert!(key.contains("disk_full"));
+        assert!(key.contains("disk 95%"));
+        assert!(key.contains("host=api-1"));
+    }
+
+    #[test]
+    fn test_silence_inherits_system_defaults() {
+        let system = SystemNotifyConfig {
+            silence: Some(SystemNotifySilenceConfig {
+                window: Some(Duration::from_secs(3600)),
+                backend: Some(SystemNotifySilenceBackend::Memory),
+                key: Some("{{ $.name }}".to_string()),
+                redis: None,
+            }),
+        };
+
+        let silence = NotifySink::build_silence(None, system.silence.as_ref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(silence.window, Duration::from_secs(3600));
+
+        let msg = Message::new("source", json!({"name": "alert"}));
+        let key = resolve_silence_key(silence.key_template.as_ref(), &msg);
+        assert_eq!(key, "alert");
+    }
+
+    #[test]
+    fn test_silence_override_key_uses_system_window() {
+        let system = SystemNotifyConfig {
+            silence: Some(SystemNotifySilenceConfig {
+                window: Some(Duration::from_secs(1800)),
+                backend: Some(SystemNotifySilenceBackend::Memory),
+                key: Some("{{ $.name }}".to_string()),
+                redis: None,
+            }),
+        };
+
+        let silence = NotifySink::build_silence(
+            Some(SilenceConfigDetail {
+                window: None,
+                backend: None,
+                key: Some("{{ $.message }}".to_string()),
+                redis: None,
+            }),
+            system.silence.as_ref(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(silence.window, Duration::from_secs(1800));
+
+        let msg = Message::new("source", json!({"name": "n1", "message": "m1"}));
+        let key = resolve_silence_key(silence.key_template.as_ref(), &msg);
+        assert_eq!(key, "m1");
+    }
+
+    #[test]
+    fn test_silence_requires_window_without_system_default() {
+        let system = SystemNotifyConfig { silence: None };
+
+        let err = NotifySink::build_silence(
+            Some(SilenceConfigDetail {
+                window: None,
+                backend: None,
+                key: Some("{{ $.message }}".to_string()),
+                redis: None,
+            }),
+            system.silence.as_ref(),
+        )
+        .err()
+        .unwrap();
+        assert!(err.to_string().contains("notify silence requires 'window'"));
+    }
+
+    #[test]
+    fn test_silence_redis_requires_config() {
+        let system = SystemNotifyConfig {
+            silence: Some(SystemNotifySilenceConfig {
+                window: Some(Duration::from_secs(10)),
+                backend: Some(SystemNotifySilenceBackend::Memory),
+                key: None,
+                redis: None,
+            }),
+        };
+
+        let err = NotifySink::build_silence(
+            Some(SilenceConfigDetail {
+                window: None,
+                backend: Some(SilenceBackendConfig::Redis),
+                key: None,
+                redis: None,
+            }),
+            system.silence.as_ref(),
+        )
+        .err()
+        .unwrap();
+        let message = err.to_string();
+        if cfg!(feature = "redis") {
+            assert!(message.contains("notify silence redis backend requires 'redis' config"));
+        } else {
+            assert!(message.contains("notify silence backend 'redis' requires feature 'redis'"));
+        }
+    }
+
+    #[test]
+    fn test_resolve_silence_key_template() {
+        let notify = Notify::new("disk_full", NotifySeverity::Error, "disk 95%");
+        let msg = Message::new("source", serde_json::to_value(notify).unwrap());
+        let template = ValueSource::compile_optional(Some("{{ $.name }}"))
+            .unwrap()
+            .unwrap();
+        let key = resolve_silence_key(Some(&template), &msg);
+        assert_eq!(key, "disk_full");
     }
 
     #[test]

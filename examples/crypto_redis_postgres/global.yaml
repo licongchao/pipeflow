@@ -37,6 +37,15 @@ system:
     # Default: <dir>/system_notify.jsonl
     # notify: "data/system_notify.jsonl"
 
+  # System notify silence defaults
+  notify:
+    silence:
+      window: 2h
+      backend: redis
+      redis:
+        url: "redis://127.0.0.1:6379/0"
+        key_prefix: "pipeflow:notify:silence:"
+
 # ---------------------------------------------------------------------------
 # Sinks: Redis and PostgreSQL metrics
 # ---------------------------------------------------------------------------
@@ -88,8 +97,17 @@ pipeline:
         bot_token: "${TELEGRAM_BOT_TOKEN}"
         chat_id: "${TELEGRAM_CHAT_ID}"
         parse_mode: "HTML"
+        silence:
+          key: "{{ $.alert_key }}"
         message: |
           <b>🔔 Crypto Alert</b>
+          <i>Market signal detected</i>
+
+          <b>Severity</b>: <code>{{ $.severity }}</code>
+          <b>Labels</b>
+          <pre>{{ $.labels_text }}</pre>
+
+          <b>Alert</b>
           {{ $.alert_message }}
 
-          Time: {{ $.alert_time }}
+          <b>Time (s)</b>: <code>{{ $.alert_time }}</code>

@@ -7,6 +7,7 @@ mod common;
 use common::{SystemSourceHarness, default_test_timeout, wait_for_requests};
 use pipeflow::source::system::{Notify, NotifySeverity};
 use serde_json::Value;
+use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
@@ -125,6 +126,81 @@ pipeline:
         serde_json::from_slice(&requests[0].body).expect("Webhook body should be JSON");
     assert_eq!(body["payload"]["message"], "disk at 95%");
     assert_eq!(body["text"], "Alert: disk at 95%");
+
+    harness.shutdown(default_test_timeout()).await;
+}
+
+/// Test Redis-backed silence suppresses duplicate notifications within the window.
+#[cfg(feature = "redis")]
+#[tokio::test]
+async fn notify_silence_redis_e2e() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
+    let redis_url = match std::env::var("REDIS_URL") {
+        Ok(url) => url,
+        Err(_) => {
+            eprintln!("REDIS_URL not set; skipping redis notify silence test");
+            return;
+        }
+    };
+
+    let server = wiremock::MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/notify"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let key_prefix = format!("pipeflow:test:silence:{}:", uuid::Uuid::now_v7());
+    let yaml = format!(
+        r#"
+system:
+  notify:
+    silence:
+      window: 1s
+      backend: redis
+      key: "{{{{ $.name }}}}"
+      redis:
+        url: "{redis_url}"
+        key_prefix: "{key_prefix}"
+pipeline:
+  transforms:
+    - id: notify_passthrough
+      inputs: [source::system::notify]
+      outputs: [notify_webhook]
+      steps: []
+
+  sinks:
+    - id: notify_webhook
+      type: notify
+      config:
+        provider: webhook
+        url: "{}/notify"
+        body: full
+"#,
+        server.uri()
+    );
+
+    let harness = SystemSourceHarness::new(&yaml).await;
+    let notify = Notify::new("price_alert", NotifySeverity::Warning, "price high");
+
+    let _ = harness.channels.notify.send(notify.clone()).await;
+    wait_for_requests(&server, 1, default_test_timeout()).await;
+
+    let _ = harness.channels.notify.send(notify.clone()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let received = server
+        .received_requests()
+        .await
+        .expect("Failed to read requests")
+        .len();
+    assert_eq!(received, 1, "expected silence to suppress duplicate");
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _ = harness.channels.notify.send(notify).await;
+    wait_for_requests(&server, 2, default_test_timeout()).await;
 
     harness.shutdown(default_test_timeout()).await;
 }

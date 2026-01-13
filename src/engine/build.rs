@@ -145,7 +145,10 @@ fn build_step(config: &crate::config::StepConfig) -> Result<Box<dyn crate::trans
     }
 }
 
-pub(crate) async fn build_sink(config: &crate::config::SinkConfig) -> Result<Arc<dyn Sink>> {
+pub(crate) async fn build_sink(
+    config: &crate::config::SinkConfig,
+    system: &crate::config::SystemConfig,
+) -> Result<Arc<dyn Sink>> {
     use crate::sink::blackhole::BlackholeSink;
 
     match config.sink_type.as_str() {
@@ -210,7 +213,7 @@ pub(crate) async fn build_sink(config: &crate::config::SinkConfig) -> Result<Arc
             {
                 use crate::sink::notify::{NotifySink, NotifySinkConfig};
                 let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
-                Ok(Arc::new(NotifySink::new(&config.id, cfg)?) as Arc<dyn Sink>)
+                Ok(Arc::new(NotifySink::new(&config.id, cfg, &system.notify)?) as Arc<dyn Sink>)
             }
             #[cfg(not(feature = "notify"))]
             {
