@@ -45,6 +45,9 @@ cargo run --all-features -- run .
 
 - `metrics`: Unified metrics table with `name`/`unit`/`value`, `category` for indicator classification,
   and JSON `tags` for asset metadata (e.g., symbol, pair).
+- `system_events`: Stores system-wide events (e.g., startup, errors) with `severity`, `payload`, and `labels`.
+- `system_audits`: Logs pipeline operations (source/transform/sink activities) with `status`, `duration`, and `error` details.
+- `system_dlq`: Dead Letter Queue for failed messages, preserving `payload` and processing context (`chain_depth`, `correlation_id`).
 
 ## Collection Description
 

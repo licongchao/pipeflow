@@ -34,8 +34,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
+use crate::common::message::{Message, SharedMessage};
 use crate::error::{Error, Result};
-use crate::message::{Message, SharedMessage};
 use crate::sink::Sink;
 use crate::transform::value::ValueSource;
 

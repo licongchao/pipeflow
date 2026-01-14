@@ -3,8 +3,8 @@
 //! A Step represents a single processing stage within a multi-step transform.
 //! Each step receives messages, processes them, and outputs zero or one message.
 
+use crate::common::message::Message;
 use crate::error::Result;
-use crate::message::Message;
 
 /// Step processes messages within a transform pipeline.
 ///

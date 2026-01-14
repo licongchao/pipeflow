@@ -1,4 +1,4 @@
-//! E2E tests for system sources (DLQ, Event, Notify)
+//! E2E tests for system sources (DLQ, Event, Audit)
 
 #![cfg(feature = "file")]
 
@@ -7,8 +7,8 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
-use pipeflow::message::Message;
-use pipeflow::source::{Event, Notify, NotifySeverity};
+use pipeflow::Message;
+use pipeflow::common::types::{Audit, Event};
 
 #[tokio::test]
 async fn test_dlq_source_to_file() {
@@ -126,20 +126,20 @@ pipeline:
 }
 
 #[tokio::test]
-async fn test_notify_source_processing() {
+async fn test_audit_source_processing() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("notify_output.jsonl");
+    let output_path = temp_dir.path().join("audit_output.jsonl");
 
     let config_yaml = format!(
         r#"
 pipeline:
   transforms:
-    - id: notify_to_file
-      inputs: [source::system::notify]
-      outputs: [notify_file]
+    - id: audit_to_file
+      inputs: [source::system::audit]
+      outputs: [audit_file]
 
   sinks:
-    - id: notify_file
+    - id: audit_file
       type: file
       config:
         path: "{}"
@@ -149,16 +149,18 @@ pipeline:
 
     let harness = common::SystemSourceHarness::new(&config_yaml).await;
 
-    // Send a notification
-    let notify = Notify::new("high_cpu", NotifySeverity::Warning, "CPU usage exceeds 90%")
-        .with_label("host", "server-01");
+    // Send an audit record
+    let audit = Audit::new("test_sink", "sink", "write")
+        .with_message_id("msg-123")
+        .with_label("batch", "1")
+        .success(150);
 
     harness
         .channels
-        .notify
-        .send(notify)
+        .audit
+        .send(audit)
         .await
-        .expect("Failed to send notify");
+        .expect("Failed to send audit");
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
@@ -172,9 +174,12 @@ pipeline:
     let parsed: serde_json::Value = serde_json::from_str(line).expect("Valid JSON");
 
     let payload = &parsed["payload"];
-    assert_eq!(payload["name"], "high_cpu");
-    assert_eq!(payload["severity"], "warning");
-    assert_eq!(payload["message"], "CPU usage exceeds 90%");
+    assert_eq!(payload["node_id"], "test_sink");
+    assert_eq!(payload["node_type"], "sink");
+    assert_eq!(payload["operation"], "write");
+    assert_eq!(payload["status"], "success");
+    assert_eq!(payload["duration_ms"], 150);
+    assert_eq!(payload["message_id"], "msg-123");
 }
 
 #[tokio::test]
@@ -182,7 +187,7 @@ async fn test_all_system_sources_together() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
     let dlq_path = temp_dir.path().join("dlq.jsonl");
     let event_path = temp_dir.path().join("events.jsonl");
-    let notify_path = temp_dir.path().join("notifies.jsonl");
+    let audit_path = temp_dir.path().join("audits.jsonl");
 
     let config_yaml = format!(
         r#"
@@ -194,9 +199,9 @@ pipeline:
     - id: event_to_file
       inputs: [source::system::event]
       outputs: [event_file]
-    - id: notify_to_file
-      inputs: [source::system::notify]
-      outputs: [notify_file]
+    - id: audit_to_file
+      inputs: [source::system::audit]
+      outputs: [audit_file]
 
   sinks:
     - id: dlq_file
@@ -207,14 +212,14 @@ pipeline:
       type: file
       config:
         path: "{}"
-    - id: notify_file
+    - id: audit_file
       type: file
       config:
         path: "{}"
 "#,
         dlq_path.display(),
         event_path.display(),
-        notify_path.display()
+        audit_path.display()
     );
 
     let harness = common::SystemSourceHarness::new(&config_yaml).await;
@@ -222,16 +227,16 @@ pipeline:
     // Send one message to each channel
     let failed_msg = Message::new("src", serde_json::json!({"failed": true}));
     let event = Event::new("test", serde_json::json!({}));
-    let notify = Notify::new("test", NotifySeverity::Info, "test message");
+    let audit = Audit::new("test_node", "transform", "process").success(10);
 
     harness.channels.dlq.send(failed_msg).await.unwrap();
     harness.channels.event.send(event).await.unwrap();
-    harness.channels.notify.send(notify).await.unwrap();
+    harness.channels.audit.send(audit).await.unwrap();
 
     // Wait for all files to be populated
     common::wait_for_file_content(&dlq_path, Duration::from_secs(5)).await;
     common::wait_for_file_content(&event_path, Duration::from_secs(5)).await;
-    common::wait_for_file_content(&notify_path, Duration::from_secs(5)).await;
+    common::wait_for_file_content(&audit_path, Duration::from_secs(5)).await;
 
     harness.shutdown(Duration::from_secs(5)).await;
 
@@ -239,7 +244,7 @@ pipeline:
     for (name, path) in [
         ("DLQ", &dlq_path),
         ("Event", &event_path),
-        ("Notify", &notify_path),
+        ("Audit", &audit_path),
     ] {
         assert!(path.exists(), "{} output file should exist", name);
         let content = fs::read_to_string(path).unwrap_or_else(|_| panic!("Read {} file", name));

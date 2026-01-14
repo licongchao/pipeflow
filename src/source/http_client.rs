@@ -16,9 +16,9 @@ use reqwest::Url;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::broadcast;
 
+use crate::common::http::AuthConfig;
+use crate::common::message::{Message, SharedMessage};
 use crate::error::{Error, Result};
-use crate::http::AuthConfig;
-use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 use crate::transform::json_path::CompiledPath;
 

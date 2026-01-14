@@ -2,8 +2,8 @@
 
 use async_trait::async_trait;
 
+use crate::common::message::SharedMessage;
 use crate::error::Result;
-use crate::message::SharedMessage;
 
 pub mod blackhole;
 pub mod console;

@@ -37,14 +37,14 @@ use std::borrow::Cow;
 use tokio::sync::Mutex;
 use tracing::info;
 
+use crate::common::message::SharedMessage;
+use crate::common::sql::SqlPool;
 use crate::error::{Error, Result};
-use crate::message::SharedMessage;
 use crate::sink::Sink;
-use crate::sql_common::SqlPool;
 use crate::transform::value::ValueSource;
 
 // Re-export SqlDriver for public API
-pub use crate::sql_common::SqlDriver;
+pub use crate::common::sql::SqlDriver;
 
 fn is_ident(s: &str) -> bool {
     let mut chars = s.chars();

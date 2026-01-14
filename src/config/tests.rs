@@ -440,11 +440,7 @@ system:
   notify:
     silence:
       window: 2h
-      backend: redis
       key: "{{ $.name }}"
-      redis:
-        url: "redis://localhost:6379/0"
-        key_prefix: "base:"
 pipeline: {}
 "#,
     )
@@ -456,9 +452,6 @@ system:
   notify:
     silence:
       key: "{{ $.message }}"
-      redis:
-        url: "redis://localhost:6379/0"
-        key_prefix: "override:"
 pipeline: {}
 "#,
     )
@@ -469,43 +462,7 @@ pipeline: {}
 
     let silence = merged.system.notify.silence.as_ref().unwrap();
     assert_eq!(silence.window, Some(Duration::from_secs(7200)));
-    assert_eq!(
-        silence.backend,
-        Some(crate::config::SystemNotifySilenceBackend::Redis)
-    );
     assert_eq!(silence.key.as_deref(), Some("{{ $.message }}"));
-    let redis = silence.redis.as_ref().unwrap();
-    assert_eq!(redis.url, "redis://localhost:6379/0");
-    assert_eq!(redis.key_prefix, "override:");
-}
-
-#[test]
-fn test_validate_rejects_system_notify_silence_zero_window() {
-    let yaml = r#"
-system:
-  notify:
-    silence:
-      window: 0s
-pipeline: {}
-"#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("system.notify.silence.window"));
-}
-
-#[test]
-fn test_validate_rejects_system_notify_silence_redis_without_config() {
-    let yaml = r#"
-system:
-  notify:
-    silence:
-      window: 1h
-      backend: redis
-pipeline: {}
-"#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("system.notify.silence.redis"));
 }
 
 #[test]

@@ -44,8 +44,8 @@ use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
+use crate::common::message::{Message, SharedMessage};
 use crate::error::{Error, Result};
-use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 
 fn default_interval() -> Duration {

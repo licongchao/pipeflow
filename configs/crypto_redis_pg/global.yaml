@@ -42,10 +42,6 @@ system:
     # Silence configuration - suppress repeated alerts
     silence:
       window: 2h
-      backend: redis
-      redis:
-        url: "${REDIS_URL:-redis://127.0.0.1:6379/1}"
-        key_prefix: "pipeflow:notify:silence:"
     # Active window configuration - only send notifications during this time
     active_window:
       start: "07:00"
@@ -67,6 +63,11 @@ pipeline:
       outputs: ["pg_system_events"]
       steps: [] # Pass-through
 
+    - id: system_audit_bridge
+      inputs: ["source::system::audit"]
+      outputs: ["pg_system_audits"]
+      steps: [] # Pass-through
+
     - id: system_dlq_bridge
       inputs: ["source::system::dlq"]
       outputs: ["pg_system_dlq"]
@@ -86,20 +87,48 @@ pipeline:
         connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
         table: system_events
         columns:
-          - name: event_time
-            value: "$NOW"
-            type: timestamptz
-          - name: severity
-            value: "INFO"
-          - name: notify_name
+          - name: name
             from: "$.name"
-          - name: status
-            value: "event"
-          - name: message
-            from: "$.payload.error" # Try to extract error if present
-          - name: details
+          - name: severity
+            from: "$.severity"
+          - name: payload
             from: "$.payload"
             type: jsonb
+          - name: labels
+            from: "$.labels"
+            type: jsonb
+          - name: timestamp
+            from: "$.timestamp"
+            type: bigint
+
+    - id: pg_system_audits
+      type: sql
+      config:
+        driver: postgres
+        connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
+        table: system_audits
+        columns:
+          - name: node_id
+            from: "$.node_id"
+          - name: node_type
+            from: "$.node_type"
+          - name: operation
+            from: "$.operation"
+          - name: status
+            from: "$.status"
+          - name: message_id
+            from: "$.message_id"
+          - name: duration_ms
+            from: "$.duration_ms"
+            type: bigint
+          - name: error
+            from: "$.error"
+          - name: labels
+            from: "$.labels"
+            type: jsonb
+          - name: timestamp
+            from: "$.timestamp"
+            type: bigint
 
     - id: pg_system_dlq
       type: sql
@@ -108,18 +137,26 @@ pipeline:
         connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
         table: system_dlq
         columns:
-          - name: event_time
-            value: "$NOW"
-            type: timestamptz
-          - name: notify_name
-            value: "DLQ"
-          - name: severity
-            value: "ERROR"
-          - name: payload
-            from: "$"
+          - name: id
+            from: "$.meta.id"
+            type: uuid
+          - name: source_node
+            from: "$.meta.source_node"
+          - name: val_timestamp
+            from: "$.meta.timestamp"
+            type: bigint
+          - name: correlation_id
+            from: "$.meta.correlation_id"
+            type: uuid
+          - name: chain_depth
+            from: "$.meta.chain_depth"
+            type: integer
+          - name: tags
+            from: "$.meta.tags"
             type: jsonb
-          - name: error_message
-            value: "Message failed processing (check system_events for details)"
+          - name: payload
+            from: "$.payload"
+            type: jsonb
 
     # -------------------------------------------------------------------------
     # Application Sinks

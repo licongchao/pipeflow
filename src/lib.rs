@@ -46,29 +46,25 @@
 #![warn(clippy::all)]
 #![deny(unsafe_code)]
 
+pub mod common;
 pub mod config;
 pub mod engine;
 pub mod error;
-#[cfg(any(feature = "http-client", feature = "http-server"))]
-pub mod http;
-pub mod message;
 pub mod sink;
 pub mod source;
-#[cfg(feature = "database")]
-pub(crate) mod sql_common;
 pub mod transform;
 
 // Re-exports
+pub use common::message::{Message, MessageMeta, NodeType, SharedMessage};
 pub use engine::{MetricsSnapshot, PipelineMetrics};
 pub use error::{Error, Result};
-pub use message::{Message, MessageMeta, NodeType, SharedMessage};
 
 /// Prelude module for convenient imports
 pub mod prelude {
+    pub use crate::common::message::{Message, MessageMeta, NodeType, SharedMessage};
     pub use crate::config::Config;
     pub use crate::engine::{Engine, MetricsSnapshot, PipelineMetrics};
     pub use crate::error::{Error, Result};
-    pub use crate::message::{Message, MessageMeta, NodeType, SharedMessage};
     pub use crate::sink::Sink;
     pub use crate::source::Source;
     pub use crate::transform::Transform;

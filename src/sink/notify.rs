@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::offset::LocalResult;
@@ -13,19 +13,14 @@ use chrono::{
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::Mutex;
 
-#[cfg(feature = "redis")]
-use redis::aio::ConnectionManager;
-
+use crate::common::message::{Message, SharedMessage};
+use crate::common::types::{Notify, Severity};
 use crate::config::{
-    NotifyActiveWindowDay, SystemNotifyActiveWindowConfig, SystemNotifySilenceBackend,
-    SystemNotifySilenceConfig,
+    NotifyActiveWindowDay, SystemNotifyActiveWindowConfig, SystemNotifySilenceConfig,
 };
 use crate::error::{Error, Result};
-use crate::message::{Message, SharedMessage};
 use crate::sink::Sink;
-use crate::source::system::{Notify, NotifySeverity};
 use crate::transform::value::ValueSource;
 
 #[cfg(feature = "http-client")]
@@ -56,12 +51,13 @@ fn default_security() -> SmtpSecurity {
     SmtpSecurity::StartTls
 }
 
-fn severity_label(severity: NotifySeverity) -> &'static str {
+fn severity_label(severity: Severity) -> &'static str {
     match severity {
-        NotifySeverity::Info => "info",
-        NotifySeverity::Warning => "warning",
-        NotifySeverity::Error => "error",
-        NotifySeverity::Critical => "critical",
+        Severity::Debug => "debug",
+        Severity::Info => "info",
+        Severity::Warning => "warning",
+        Severity::Error => "error",
+        Severity::Critical => "critical",
     }
 }
 
@@ -204,7 +200,7 @@ pub enum NotifySinkConfig {
 
 /// Common fields shared by all notify config types.
 trait NotifyConfigCommon {
-    fn min_severity(&self) -> Option<NotifySeverity>;
+    fn min_severity(&self) -> Option<Severity>;
     fn active_window(&self) -> Option<&ActiveWindowConfigDetail>;
     fn silence(&self) -> Option<&SilenceConfigDetail>;
 }
@@ -241,7 +237,7 @@ pub struct WebhookNotifyConfig {
     pub message: Option<String>,
     /// Minimum severity level to send (filters lower severity notifications)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_severity: Option<NotifySeverity>,
+    pub min_severity: Option<Severity>,
     /// Optional active window config
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_window: Option<ActiveWindowConfigDetail>,
@@ -278,7 +274,7 @@ pub struct TelegramNotifyConfig {
     pub message: Option<String>,
     /// Minimum severity level to send (filters lower severity notifications)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_severity: Option<NotifySeverity>,
+    pub min_severity: Option<Severity>,
     /// Optional active window config
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_window: Option<ActiveWindowConfigDetail>,
@@ -304,7 +300,7 @@ pub struct EmailNotifyConfig {
     pub message: Option<String>,
     /// Minimum severity level to send (filters lower severity notifications)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_severity: Option<NotifySeverity>,
+    pub min_severity: Option<Severity>,
     /// Optional active window config
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_window: Option<ActiveWindowConfigDetail>,
@@ -314,7 +310,7 @@ pub struct EmailNotifyConfig {
 }
 
 impl NotifyConfigCommon for WebhookNotifyConfig {
-    fn min_severity(&self) -> Option<NotifySeverity> {
+    fn min_severity(&self) -> Option<Severity> {
         self.min_severity
     }
     fn active_window(&self) -> Option<&ActiveWindowConfigDetail> {
@@ -326,7 +322,7 @@ impl NotifyConfigCommon for WebhookNotifyConfig {
 }
 
 impl NotifyConfigCommon for TelegramNotifyConfig {
-    fn min_severity(&self) -> Option<NotifySeverity> {
+    fn min_severity(&self) -> Option<Severity> {
         self.min_severity
     }
     fn active_window(&self) -> Option<&ActiveWindowConfigDetail> {
@@ -338,7 +334,7 @@ impl NotifyConfigCommon for TelegramNotifyConfig {
 }
 
 impl NotifyConfigCommon for EmailNotifyConfig {
-    fn min_severity(&self) -> Option<NotifySeverity> {
+    fn min_severity(&self) -> Option<Severity> {
         self.min_severity
     }
     fn active_window(&self) -> Option<&ActiveWindowConfigDetail> {
@@ -355,36 +351,9 @@ pub struct SilenceConfigDetail {
     /// Silence window (e.g. "2h")
     #[serde(default, with = "humantime_serde::option")]
     pub window: Option<Duration>,
-    /// Silence backend override
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backend: Option<SilenceBackendConfig>,
     /// Silence key template override
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// Redis settings when backend is redis
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redis: Option<SilenceRedisConfig>,
-}
-
-/// Silence backend options for notify sinks.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SilenceBackendConfig {
-    /// In-memory silence backend
-    #[default]
-    Memory,
-    /// Redis-backed silence backend
-    Redis,
-}
-
-/// Redis settings for notify silence.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SilenceRedisConfig {
-    /// Redis connection URL
-    pub url: String,
-    /// Redis key prefix for silence keys
-    #[serde(default = "default_silence_redis_prefix")]
-    pub key_prefix: String,
 }
 
 /// Active window configuration for a notify sink.
@@ -404,11 +373,7 @@ pub struct ActiveWindowConfigDetail {
     pub days: Option<Vec<NotifyActiveWindowDay>>,
     /// Severity threshold to bypass the active window
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bypass_severity: Option<NotifySeverity>,
-}
-
-fn default_silence_redis_prefix() -> String {
-    "pipeflow:notify:silence:".to_string()
+    pub bypass_severity: Option<Severity>,
 }
 
 fn parse_active_window_time(label: &str, value: &str) -> Result<NaiveTime> {
@@ -441,12 +406,13 @@ fn parse_active_window_timezone(
     Ok(ActiveWindowTimeZone::Named(tz))
 }
 
-fn severity_rank(severity: NotifySeverity) -> u8 {
+fn severity_rank(severity: Severity) -> u8 {
     match severity {
-        NotifySeverity::Info => 0,
-        NotifySeverity::Warning => 1,
-        NotifySeverity::Error => 2,
-        NotifySeverity::Critical => 3,
+        Severity::Debug => 0,
+        Severity::Info => 1,
+        Severity::Warning => 2,
+        Severity::Error => 3,
+        Severity::Critical => 4,
     }
 }
 
@@ -508,7 +474,7 @@ struct EmailBackend {
 
 struct SilenceState {
     window: Duration,
-    backend: SilenceBackend,
+    data_dir: std::path::PathBuf,
     key_template: Option<ValueSource>,
 }
 
@@ -517,7 +483,7 @@ struct ActiveWindowState {
     end: NaiveTime,
     timezone: ActiveWindowTimeZone,
     days: Option<HashSet<Weekday>>,
-    bypass_severity: Option<NotifySeverity>,
+    bypass_severity: Option<Severity>,
 }
 
 enum ActiveWindowTimeZone {
@@ -537,23 +503,6 @@ enum ActiveWindowDecision {
     Delay(Duration),
 }
 
-enum SilenceBackend {
-    Memory(SilenceMemoryState),
-    #[cfg(feature = "redis")]
-    Redis(Box<SilenceRedisState>),
-}
-
-struct SilenceMemoryState {
-    last_sent: Mutex<HashMap<String, Instant>>,
-}
-
-#[cfg(feature = "redis")]
-struct SilenceRedisState {
-    client: redis::Client,
-    connection: Mutex<Option<ConnectionManager>>,
-    key_prefix: String,
-}
-
 enum NotifyBackend {
     Webhook(WebhookBackend),
     Telegram(TelegramBackend),
@@ -565,7 +514,7 @@ struct NotifySinkInner {
     backend: NotifyBackend,
     silence: Option<SilenceState>,
     active_window: Option<ActiveWindowState>,
-    min_severity: Option<NotifySeverity>,
+    min_severity: Option<Severity>,
 }
 
 /// Notify sink implementation
@@ -584,13 +533,17 @@ impl NotifySink {
         fn build_common(
             cfg: &impl NotifyConfigCommon,
             system_notify: &crate::config::SystemNotifyConfig,
+            data_dir: &str,
         ) -> Result<(
             Option<SilenceState>,
             Option<ActiveWindowState>,
-            Option<NotifySeverity>,
+            Option<Severity>,
         )> {
-            let silence =
-                NotifySink::build_silence(cfg.silence().cloned(), system_notify.silence.as_ref())?;
+            let silence = NotifySink::build_silence(
+                cfg.silence().cloned(),
+                system_notify.silence.as_ref(),
+                data_dir,
+            )?;
             let active_window = NotifySink::build_active_window(
                 cfg.active_window().cloned(),
                 system_notify.active_window.as_ref(),
@@ -598,9 +551,12 @@ impl NotifySink {
             Ok((silence, active_window, cfg.min_severity()))
         }
 
+        let data_dir = "./data"; // Default fallback
+
         let (backend, silence, active_window, min_severity) = match config {
             NotifySinkConfig::Webhook(cfg) => {
-                let (silence, active_window, min_severity) = build_common(&cfg, system_notify)?;
+                let (silence, active_window, min_severity) =
+                    build_common(&cfg, system_notify, data_dir)?;
                 (
                     NotifyBackend::Webhook(Self::build_webhook(cfg)?),
                     silence,
@@ -609,7 +565,8 @@ impl NotifySink {
                 )
             }
             NotifySinkConfig::Telegram(cfg) => {
-                let (silence, active_window, min_severity) = build_common(&cfg, system_notify)?;
+                let (silence, active_window, min_severity) =
+                    build_common(&cfg, system_notify, data_dir)?;
                 (
                     NotifyBackend::Telegram(Self::build_telegram(cfg)?),
                     silence,
@@ -618,7 +575,8 @@ impl NotifySink {
                 )
             }
             NotifySinkConfig::Email(cfg) => {
-                let (silence, active_window, min_severity) = build_common(&cfg, system_notify)?;
+                let (silence, active_window, min_severity) =
+                    build_common(&cfg, system_notify, data_dir)?;
                 (
                     NotifyBackend::Email(Self::build_email(cfg)?),
                     silence,
@@ -644,26 +602,20 @@ impl NotifySink {
     fn build_silence(
         config: Option<SilenceConfigDetail>,
         system: Option<&SystemNotifySilenceConfig>,
+        data_dir: &str,
     ) -> Result<Option<SilenceState>> {
         let system_window = system.and_then(|s| s.window);
-        let system_backend = system.and_then(|s| s.backend);
         let system_key = system.and_then(|s| s.key.clone());
-        #[cfg(feature = "redis")]
-        let system_redis = system.and_then(|s| s.redis.clone());
-        #[cfg(not(feature = "redis"))]
-        let _system_redis = system.and_then(|s| s.redis.clone());
 
-        let (window, backend, key, redis) = match config {
+        let (window, key) = match config {
             None => {
                 if system.is_none() {
                     return Ok(None);
                 }
-                (system_window, None, None, None)
+                (system_window, None)
             }
-            Some(detail) => (detail.window, detail.backend, detail.key, detail.redis),
+            Some(detail) => (detail.window, detail.key),
         };
-        #[cfg(not(feature = "redis"))]
-        let _ = &redis;
 
         let window = window
             .or(system_window)
@@ -676,59 +628,19 @@ impl NotifySink {
         }
 
         let key_template = compile_template(key.or(system_key), "silence_key")?;
+        let silence_dir = std::path::Path::new(data_dir).join("silence");
 
-        let backend = backend
-            .or(match system_backend {
-                Some(SystemNotifySilenceBackend::Memory) => Some(SilenceBackendConfig::Memory),
-                Some(SystemNotifySilenceBackend::Redis) => Some(SilenceBackendConfig::Redis),
-                None => None,
-            })
-            .unwrap_or(SilenceBackendConfig::Memory);
-
-        #[cfg(feature = "redis")]
-        let redis = redis.or_else(|| {
-            system_redis.map(|cfg| SilenceRedisConfig {
-                url: cfg.url,
-                key_prefix: cfg.key_prefix,
-            })
-        });
-
-        let backend = match backend {
-            SilenceBackendConfig::Memory => SilenceBackend::Memory(SilenceMemoryState {
-                last_sent: Mutex::new(HashMap::new()),
-            }),
-            SilenceBackendConfig::Redis => {
-                #[cfg(not(feature = "redis"))]
-                {
-                    return Err(Error::config(
-                        "notify silence backend 'redis' requires feature 'redis'",
-                    ));
-                }
-                #[cfg(feature = "redis")]
-                {
-                    let redis = redis.ok_or_else(|| {
-                        Error::config("notify silence redis backend requires 'redis' config")
-                    })?;
-                    if redis.url.trim().is_empty() {
-                        return Err(Error::config(
-                            "notify silence redis backend requires non-empty 'redis.url'",
-                        ));
-                    }
-                    let client = redis::Client::open(redis.url.clone()).map_err(|e| {
-                        Error::config(format!("notify silence redis invalid 'redis.url': {}", e))
-                    })?;
-                    SilenceBackend::Redis(Box::new(SilenceRedisState {
-                        client,
-                        connection: Mutex::new(None),
-                        key_prefix: redis.key_prefix,
-                    }))
-                }
-            }
-        };
+        // Ensure silence directory exists
+        if let Err(e) = std::fs::create_dir_all(&silence_dir) {
+            return Err(Error::config(format!(
+                "Failed to create silence directory '{:?}': {}",
+                silence_dir, e
+            )));
+        }
 
         Ok(Some(SilenceState {
             window,
-            backend,
+            data_dir: silence_dir,
             key_template,
         }))
     }
@@ -1199,60 +1111,47 @@ impl NotifySinkInner {
         };
 
         let key = resolve_silence_key(state.key_template.as_ref(), msg);
-        let now = Instant::now();
 
-        match &state.backend {
-            SilenceBackend::Memory(memory) => {
-                let mut last_sent = memory.last_sent.lock().await;
+        // Use SHA256 hash of key for filename to avoid filesystem issues with special chars
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(key.as_bytes());
+        let hash = hex::encode(hasher.finalize());
+        let path = state.data_dir.join(format!("{}.silence", hash));
 
-                if let Some(previous) = last_sent.get(&key)
-                    && now.duration_since(*previous) < state.window
-                {
-                    return Ok(true);
+        // Check if file exists and is within window
+        if path.exists()
+            && let Ok(metadata) = std::fs::metadata(&path)
+            && let Ok(modified) = metadata.modified()
+        {
+            // Calculate elapsed time carefully
+            let elapsed = match modified.elapsed() {
+                Ok(duration) => duration,
+                Err(_) => {
+                    // Start time is in the future
+                    return Ok(false);
                 }
-
-                last_sent.retain(|_, ts| now.duration_since(*ts) < state.window);
-                last_sent.insert(key, now);
-                Ok(false)
-            }
-            #[cfg(feature = "redis")]
-            SilenceBackend::Redis(redis_state) => {
-                let mut connection_guard = redis_state.connection.lock().await;
-                if connection_guard.is_none() {
-                    let connection = ConnectionManager::new(redis_state.client.clone())
-                        .await
-                        .map_err(|e| {
-                            Error::sink(format!("notify silence redis connect failed: {}", e))
-                        })?;
-                    *connection_guard = Some(connection);
-                }
-
-                let connection = connection_guard
-                    .as_mut()
-                    .expect("connection manager must be initialized");
-
-                let key = format!("{}{}", redis_state.key_prefix, key);
-                let ttl_ms = state.window.as_millis().try_into().unwrap_or(i64::MAX);
-
-                let set_result: redis::RedisResult<Option<String>> = redis::cmd("SET")
-                    .arg(key)
-                    .arg("1")
-                    .arg("NX")
-                    .arg("PX")
-                    .arg(ttl_ms)
-                    .query_async(connection)
-                    .await;
-
-                match set_result {
-                    Ok(Some(_)) => Ok(false),
-                    Ok(None) => Ok(true),
-                    Err(err) => Err(Error::sink(format!(
-                        "notify silence redis set failed: {}",
-                        err
-                    ))),
-                }
+            };
+            if elapsed < state.window {
+                return Ok(true);
             }
         }
+
+        // If we are here, we are not silenced (or window expired).
+        // Update the silence record (touch file)
+
+        // We write the key content to the file for debugging purposes
+        if let Err(e) = std::fs::write(&path, &key) {
+            tracing::warn!(
+                sink_id = %self.id,
+                error = %e,
+                path = ?path,
+                "Failed to write silence record"
+            );
+            // We don't block sending if silence write fails, but we warn
+        }
+
+        Ok(false)
     }
 
     async fn dispatch(&self, msg: SharedMessage) -> Result<()> {
@@ -1283,7 +1182,7 @@ impl Sink for NotifySink {
         if let Some(min_severity) = self.inner.min_severity {
             let msg_severity = parse_notify(&msg)
                 .map(|n| n.severity)
-                .unwrap_or(NotifySeverity::Info);
+                .unwrap_or(Severity::Info);
             if severity_rank(msg_severity) < severity_rank(min_severity) {
                 tracing::info!(
                     sink_id = %self.inner.id,
@@ -1314,10 +1213,8 @@ impl Sink for NotifySink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        SystemNotifyConfig, SystemNotifySilenceBackend, SystemNotifySilenceConfig,
-    };
-    use crate::message::Message;
+    use crate::common::message::Message;
+    use crate::config::{SystemNotifyConfig, SystemNotifySilenceConfig};
     use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
     use chrono_tz::UTC;
     use serde_json::json;
@@ -1325,8 +1222,8 @@ mod tests {
 
     #[test]
     fn test_default_message_text_from_notify() {
-        let notify = Notify::new("cpu_high", NotifySeverity::Warning, "CPU > 90%")
-            .with_label("host", "api-1");
+        let notify =
+            Notify::new("cpu_high", Severity::Warning, "CPU > 90%").with_label("host", "api-1");
         let msg = Message::new("source", serde_json::to_value(notify).unwrap());
 
         let text = default_message_text(&msg);
@@ -1345,7 +1242,7 @@ mod tests {
     #[test]
     fn test_default_silence_key_from_notify() {
         let notify =
-            Notify::new("disk_full", NotifySeverity::Error, "disk 95%").with_label("host", "api-1");
+            Notify::new("disk_full", Severity::Error, "disk 95%").with_label("host", "api-1");
         let msg = Message::new("source", serde_json::to_value(notify).unwrap());
         let key = default_silence_key(&msg);
         assert!(key.contains("disk_full"));
@@ -1358,14 +1255,12 @@ mod tests {
         let system = SystemNotifyConfig {
             silence: Some(SystemNotifySilenceConfig {
                 window: Some(Duration::from_secs(3600)),
-                backend: Some(SystemNotifySilenceBackend::Memory),
                 key: Some("{{ $.name }}".to_string()),
-                redis: None,
             }),
             ..Default::default()
         };
 
-        let silence = NotifySink::build_silence(None, system.silence.as_ref())
+        let silence = NotifySink::build_silence(None, system.silence.as_ref(), "./data")
             .unwrap()
             .unwrap();
         assert_eq!(silence.window, Duration::from_secs(3600));
@@ -1380,9 +1275,7 @@ mod tests {
         let system = SystemNotifyConfig {
             silence: Some(SystemNotifySilenceConfig {
                 window: Some(Duration::from_secs(1800)),
-                backend: Some(SystemNotifySilenceBackend::Memory),
                 key: Some("{{ $.name }}".to_string()),
-                redis: None,
             }),
             ..Default::default()
         };
@@ -1390,11 +1283,10 @@ mod tests {
         let silence = NotifySink::build_silence(
             Some(SilenceConfigDetail {
                 window: None,
-                backend: None,
                 key: Some("{{ $.message }}".to_string()),
-                redis: None,
             }),
             system.silence.as_ref(),
+            "./data",
         )
         .unwrap()
         .unwrap();
@@ -1412,11 +1304,10 @@ mod tests {
         let err = NotifySink::build_silence(
             Some(SilenceConfigDetail {
                 window: None,
-                backend: None,
                 key: Some("{{ $.message }}".to_string()),
-                redis: None,
             }),
             system.silence.as_ref(),
+            "./data",
         )
         .err()
         .unwrap();
@@ -1424,39 +1315,8 @@ mod tests {
     }
 
     #[test]
-    fn test_silence_redis_requires_config() {
-        let system = SystemNotifyConfig {
-            silence: Some(SystemNotifySilenceConfig {
-                window: Some(Duration::from_secs(10)),
-                backend: Some(SystemNotifySilenceBackend::Memory),
-                key: None,
-                redis: None,
-            }),
-            ..Default::default()
-        };
-
-        let err = NotifySink::build_silence(
-            Some(SilenceConfigDetail {
-                window: None,
-                backend: Some(SilenceBackendConfig::Redis),
-                key: None,
-                redis: None,
-            }),
-            system.silence.as_ref(),
-        )
-        .err()
-        .unwrap();
-        let message = err.to_string();
-        if cfg!(feature = "redis") {
-            assert!(message.contains("notify silence redis backend requires 'redis' config"));
-        } else {
-            assert!(message.contains("notify silence backend 'redis' requires feature 'redis'"));
-        }
-    }
-
-    #[test]
     fn test_resolve_silence_key_template() {
-        let notify = Notify::new("disk_full", NotifySeverity::Error, "disk 95%");
+        let notify = Notify::new("disk_full", Severity::Error, "disk 95%");
         let msg = Message::new("source", serde_json::to_value(notify).unwrap());
         let template = ValueSource::compile_optional(Some("{{ $.name }}"))
             .unwrap()
@@ -1540,38 +1400,38 @@ mod tests {
             end: NaiveTime::from_hms_opt(22, 0, 0).unwrap(),
             timezone: ActiveWindowTimeZone::Named(UTC),
             days: None,
-            bypass_severity: Some(NotifySeverity::Error),
+            bypass_severity: Some(Severity::Error),
         };
 
-        let notify = Notify::new("test", NotifySeverity::Critical, "critical");
+        let notify = Notify::new("test", Severity::Critical, "critical");
         let msg = Message::new("source", serde_json::to_value(notify).unwrap());
         assert!(window.should_bypass(&msg));
     }
 
     #[test]
     fn test_severity_rank_ordering() {
-        assert!(severity_rank(NotifySeverity::Info) < severity_rank(NotifySeverity::Warning));
-        assert!(severity_rank(NotifySeverity::Warning) < severity_rank(NotifySeverity::Error));
-        assert!(severity_rank(NotifySeverity::Error) < severity_rank(NotifySeverity::Critical));
+        assert!(severity_rank(Severity::Info) < severity_rank(Severity::Warning));
+        assert!(severity_rank(Severity::Warning) < severity_rank(Severity::Error));
+        assert!(severity_rank(Severity::Error) < severity_rank(Severity::Critical));
     }
 
     #[test]
     fn test_min_severity_filtering_logic() {
         // info < warning (should be filtered)
-        let min = NotifySeverity::Warning;
-        let msg = NotifySeverity::Info;
+        let min = Severity::Warning;
+        let msg = Severity::Info;
         assert!(severity_rank(msg) < severity_rank(min));
 
         // warning >= warning (should pass)
-        let msg = NotifySeverity::Warning;
+        let msg = Severity::Warning;
         assert!(severity_rank(msg) >= severity_rank(min));
 
         // error >= warning (should pass)
-        let msg = NotifySeverity::Error;
+        let msg = Severity::Error;
         assert!(severity_rank(msg) >= severity_rank(min));
 
         // critical >= warning (should pass)
-        let msg = NotifySeverity::Critical;
+        let msg = Severity::Critical;
         assert!(severity_rank(msg) >= severity_rank(min));
     }
 }

@@ -12,8 +12,8 @@ use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
+use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
-use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// Built-in system sink ID for Dead Letter Queue output
@@ -22,11 +22,11 @@ pub const DLQ_SINK_ID: &str = "sink::system::dlq";
 /// Built-in system sink ID for event output
 pub const EVENT_SINK_ID: &str = "sink::system::event";
 
-/// Built-in system sink ID for notify output
-pub const NOTIFY_SINK_ID: &str = "sink::system::notify";
+/// Built-in system sink ID for audit output
+pub const AUDIT_SINK_ID: &str = "sink::system::audit";
 
 /// All valid system sink IDs
-pub const VALID_SYSTEM_SINK_IDS: &[&str] = &[DLQ_SINK_ID, EVENT_SINK_ID, NOTIFY_SINK_ID];
+pub const VALID_SYSTEM_SINK_IDS: &[&str] = &[DLQ_SINK_ID, EVENT_SINK_ID, AUDIT_SINK_ID];
 
 /// Check if an ID is a valid system sink ID
 pub fn is_valid_system_sink_id(id: &str) -> bool {
@@ -45,9 +45,9 @@ pub struct SystemSinksConfig {
     /// Override path for event sink
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<PathBuf>,
-    /// Override path for notify sink
+    /// Override path for audit sink
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notify: Option<PathBuf>,
+    pub audit: Option<PathBuf>,
 }
 
 impl SystemSinksConfig {
@@ -62,8 +62,8 @@ impl SystemSinksConfig {
         if other.event.is_some() {
             self.event = other.event.clone();
         }
-        if other.notify.is_some() {
-            self.notify = other.notify.clone();
+        if other.audit.is_some() {
+            self.audit = other.audit.clone();
         }
     }
 
@@ -71,7 +71,7 @@ impl SystemSinksConfig {
         match id {
             DLQ_SINK_ID => self.dlq.clone(),
             EVENT_SINK_ID => self.event.clone(),
-            NOTIFY_SINK_ID => self.notify.clone(),
+            AUDIT_SINK_ID => self.audit.clone(),
             _ => None,
         }
     }
@@ -87,7 +87,7 @@ fn default_filename_for(id: &str) -> Result<&'static str> {
     match id {
         DLQ_SINK_ID => Ok("system_dlq.jsonl"),
         EVENT_SINK_ID => Ok("system_event.jsonl"),
-        NOTIFY_SINK_ID => Ok("system_notify.jsonl"),
+        AUDIT_SINK_ID => Ok("system_audit.jsonl"),
         _ => Err(Error::config(format!("Unknown system sink id '{}'", id))),
     }
 }

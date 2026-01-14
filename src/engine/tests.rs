@@ -174,7 +174,7 @@ pipeline:
     assert!(node_channels.contains_key("src2"));
     assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
     assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::NOTIFY_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::AUDIT_SOURCE_ID));
     assert!(node_channels.contains_key("t1"));
 }
 
@@ -208,7 +208,7 @@ pipeline:
     assert!(node_channels.contains_key("src1"));
     assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
     assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::NOTIFY_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::AUDIT_SOURCE_ID));
     assert!(node_channels.contains_key("t1"));
 }
 
@@ -251,7 +251,7 @@ pipeline:
     assert!(node_channels.contains_key("src2"));
     assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
     assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::NOTIFY_SOURCE_ID));
+    assert!(node_channels.contains_key(crate::source::system::AUDIT_SOURCE_ID));
     assert!(node_channels.contains_key("t1"));
 }
 

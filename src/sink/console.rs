@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use crate::common::message::SharedMessage;
 use crate::error::Result;
-use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// Output format for the console sink
@@ -126,7 +126,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_process_message() {
-        use crate::message::Message;
+        use crate::common::message::Message;
         use std::sync::Arc;
 
         let sink = ConsoleSink::new("test", ConsoleSinkConfig::default());

@@ -10,8 +10,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::Mutex;
 use tracing::info;
 
+use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
-use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// Output format for the file sink
@@ -369,7 +369,7 @@ fn format_value(value: &serde_json::Value, separator: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Message;
+    use crate::common::message::Message;
     use std::sync::Arc;
 
     #[test]

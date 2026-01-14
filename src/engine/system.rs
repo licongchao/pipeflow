@@ -3,14 +3,13 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
+use crate::common::message::Message;
+use crate::common::types::{Audit, Event, Severity};
 use crate::config::SystemConfig;
 use crate::error::{Error, Result};
-use crate::message::Message;
 use crate::sink::Sink;
 use crate::source::Source;
-use crate::source::system::{
-    DLQ_SOURCE_ID, EVENT_SOURCE_ID, Event, NOTIFY_SOURCE_ID, Notify, NotifySeverity,
-};
+use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
 
 use super::PipelineMetrics;
 
@@ -33,8 +32,8 @@ pub struct SystemChannels {
     pub dlq: mpsc::Sender<Message>,
     /// Sender for system events - receives structured error/event data.
     pub event: mpsc::Sender<Event>,
-    /// Sender for notifications - receives user-facing alerts.
-    pub notify: mpsc::Sender<Notify>,
+    /// Sender for audit records - receives operation audit data.
+    pub audit: mpsc::Sender<Audit>,
 }
 
 /// Route a processing error to system channels (Event + DLQ).
@@ -63,7 +62,7 @@ pub async fn route_error_to_system(
     }
 }
 
-/// Route a buffer overflow event to system channels (Event + Notify).
+/// Route a buffer overflow event to system channels (Event with Critical severity).
 pub async fn route_overflow_to_system(
     channels: &SystemChannels,
     node_id: &str,
@@ -77,25 +76,16 @@ pub async fn route_overflow_to_system(
             "node_type": node_type,
             "dropped_count": dropped_count,
         }),
-    );
+    )
+    .with_severity(Severity::Critical);
     let _ = channels.event.send(event).await;
-
-    let notify = Notify::new(
-        "buffer_overflow",
-        NotifySeverity::Warning,
-        format!(
-            "{} messages dropped at {} {}",
-            dropped_count, node_type, node_id
-        ),
-    );
-    let _ = channels.notify.send(notify).await;
 }
 
 pub fn build_system_source(
     source_id: &str,
     pending_system_receivers: &mut HashMap<String, Box<dyn std::any::Any + Send>>,
 ) -> Result<Arc<dyn Source>> {
-    use crate::source::system::{DlqSource, EventSource, NotifySource, is_valid_system_source_id};
+    use crate::source::system::{AuditSource, DlqSource, EventSource, is_valid_system_source_id};
     use tokio::sync::mpsc::Receiver;
 
     if !is_valid_system_source_id(source_id) {
@@ -125,11 +115,11 @@ pub fn build_system_source(
                 .map_err(|_| Error::config("Failed to downcast Event receiver"))?;
             Ok(Arc::new(EventSource::new(*rx)) as Arc<dyn Source>)
         }
-        NOTIFY_SOURCE_ID => {
+        AUDIT_SOURCE_ID => {
             let rx = receiver
-                .downcast::<Receiver<Notify>>()
-                .map_err(|_| Error::config("Failed to downcast Notify receiver"))?;
-            Ok(Arc::new(NotifySource::new(*rx)) as Arc<dyn Source>)
+                .downcast::<Receiver<Audit>>()
+                .map_err(|_| Error::config("Failed to downcast Audit receiver"))?;
+            Ok(Arc::new(AuditSource::new(*rx)) as Arc<dyn Source>)
         }
         _ => Err(Error::config(format!(
             "Unknown system source ID: {}",

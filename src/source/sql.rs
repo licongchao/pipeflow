@@ -60,13 +60,13 @@ use tokio::sync::broadcast;
 use tracing::debug;
 use uuid::Uuid;
 
+use crate::common::message::{Message, SharedMessage};
+use crate::common::sql::SqlPool;
 use crate::error::{Error, Result};
-use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
-use crate::sql_common::SqlPool;
 
 // Re-export SqlDriver for public API
-pub use crate::sql_common::SqlDriver;
+pub use crate::common::sql::SqlDriver;
 
 /// Configuration for SQL source
 #[derive(Debug, Clone, Serialize, Deserialize)]

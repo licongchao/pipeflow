@@ -14,8 +14,8 @@ use tokio::fs::File;
 use tokio::io::{AsyncBufReadExt, AsyncSeekExt, BufReader};
 use tokio::sync::broadcast;
 
+use crate::common::message::{Message, SharedMessage};
 use crate::error::{Error, Result};
-use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 
 /// Configuration for the file source

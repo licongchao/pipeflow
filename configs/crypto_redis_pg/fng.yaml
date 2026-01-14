@@ -35,8 +35,6 @@ pipeline:
           config:
             keep_unmapped: false
             mappings:
-              - from: "360s"
-                to: "$.ttl"
               - from: "fng"
                 to: "$.name"
               - from: "index"

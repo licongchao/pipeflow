@@ -5,8 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::common::message::Message;
 use crate::error::{Error, Result};
-use crate::message::Message;
 use crate::transform::json_path;
 use crate::transform::step::Step;
 

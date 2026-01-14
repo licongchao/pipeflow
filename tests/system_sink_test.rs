@@ -4,9 +4,9 @@ mod common;
 
 use std::time::Duration;
 
+use pipeflow::common::types::{Audit, Event};
 use pipeflow::config::Config;
 use pipeflow::engine::Engine;
-use pipeflow::source::{Event, Notify, NotifySeverity};
 
 #[tokio::test]
 async fn test_system_event_sink_writes_default_file() {
@@ -52,9 +52,9 @@ pipeline: {{}}
 }
 
 #[tokio::test]
-async fn test_system_notify_sink_writes_default_file() {
+async fn test_system_audit_sink_writes_default_file() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("system_notify.jsonl");
+    let output_path = temp_dir.path().join("system_audit.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
@@ -83,13 +83,15 @@ pipeline: {{}}
             .await;
     });
 
-    let notify = Notify::new("test_notify", NotifySeverity::Info, "Test notification");
-    channels.notify.send(notify).await.expect("Send notify");
+    let audit = Audit::new("test_sink", "sink", "write")
+        .with_message_id("msg-test")
+        .success(50);
+    channels.audit.send(audit).await.expect("Send audit");
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(Duration::from_secs(5), engine_handle).await;
 
-    assert!(!file_content.is_empty(), "Notify file should not be empty");
+    assert!(!file_content.is_empty(), "Audit file should not be empty");
 }

@@ -14,8 +14,8 @@ pub mod window;
 
 use async_trait::async_trait;
 
+use crate::common::message::Message;
 use crate::error::Result;
-use crate::message::Message;
 
 /// Transform processes messages from upstream and emits to downstream
 #[async_trait]

@@ -9,8 +9,8 @@ use serde_json::Value;
 use std::env;
 use std::sync::OnceLock;
 
+use crate::common::message::Message;
 use crate::error::{Error, Result};
-use crate::message::Message;
 
 use super::json_path::CompiledPath;
 

@@ -12,19 +12,32 @@ CREATE TABLE IF NOT EXISTS metrics (
 
 CREATE TABLE IF NOT EXISTS system_events (
   id BIGSERIAL PRIMARY KEY,
-  event_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  name TEXT NOT NULL,
   severity TEXT NOT NULL,
-  notify_name TEXT NOT NULL,
+  payload JSONB NOT NULL,
+  labels JSONB NOT NULL DEFAULT '{}',
+  timestamp BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS system_audits (
+  id BIGSERIAL PRIMARY KEY,
+  node_id TEXT NOT NULL,
+  node_type TEXT NOT NULL,
+  operation TEXT NOT NULL,
   status TEXT NOT NULL,
-  message TEXT,
-  details JSONB
+  message_id TEXT,
+  duration_ms BIGINT NOT NULL,
+  error TEXT,
+  labels JSONB NOT NULL DEFAULT '{}',
+  timestamp BIGINT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS system_dlq (
-  id BIGSERIAL PRIMARY KEY,
-  event_time TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  notify_name TEXT,
-  severity TEXT,
-  payload JSONB NOT NULL,
-  error_message TEXT NOT NULL
+  id UUID PRIMARY KEY,
+  source_node TEXT NOT NULL,
+  val_timestamp BIGINT NOT NULL,
+  correlation_id UUID,
+  chain_depth INTEGER NOT NULL,
+  tags JSONB NOT NULL DEFAULT '{}',
+  payload JSONB NOT NULL
 );

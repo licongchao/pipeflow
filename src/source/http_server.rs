@@ -16,9 +16,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use reqwest::header::HeaderName;
 use tokio::sync::broadcast;
 
+use crate::common::http::AuthConfig;
+use crate::common::message::{Message, SharedMessage};
 use crate::error::{Error, Result};
-use crate::http::AuthConfig;
-use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 
 /// Configuration for the HTTP server source.

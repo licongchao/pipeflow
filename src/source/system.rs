@@ -3,18 +3,18 @@
 //! System sources use built-in IDs that correspond to specific data structures:
 //! - `dlq`: Dead Letter Queue source, receives failed messages
 //! - `event`: Event source, receives system events
-//! - `notify`: Notify source, receives notification messages
+//! - `audit`: Audit source, receives operation audit records
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::Receiver;
 
+use crate::common::message::{Message, SharedMessage};
+use crate::common::types::{Audit, Event};
 use crate::error::Result;
-use crate::message::{Message, SharedMessage};
 use crate::source::{MessageSender, Source};
 
 // ============================================================================
@@ -27,11 +27,11 @@ pub const DLQ_SOURCE_ID: &str = "source::system::dlq";
 /// Built-in system source ID for events
 pub const EVENT_SOURCE_ID: &str = "source::system::event";
 
-/// Built-in system source ID for notifications
-pub const NOTIFY_SOURCE_ID: &str = "source::system::notify";
+/// Built-in system source ID for audit records
+pub const AUDIT_SOURCE_ID: &str = "source::system::audit";
 
 /// All valid system source IDs
-pub const VALID_SYSTEM_SOURCE_IDS: &[&str] = &[DLQ_SOURCE_ID, EVENT_SOURCE_ID, NOTIFY_SOURCE_ID];
+pub const VALID_SYSTEM_SOURCE_IDS: &[&str] = &[DLQ_SOURCE_ID, EVENT_SOURCE_ID, AUDIT_SOURCE_ID];
 
 /// Check if an ID is a valid system source ID
 pub fn is_valid_system_source_id(id: &str) -> bool {
@@ -39,100 +39,7 @@ pub fn is_valid_system_source_id(id: &str) -> bool {
 }
 
 // ============================================================================
-// Event data structure
-// ============================================================================
-
-/// System event data
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Event {
-    /// Event name/type
-    pub name: String,
-    /// Event payload
-    pub payload: serde_json::Value,
-    /// Event labels/tags
-    #[serde(default)]
-    pub labels: HashMap<String, String>,
-    /// Timestamp in milliseconds
-    pub timestamp: i64,
-}
-
-impl Event {
-    /// Create a new event
-    pub fn new(name: impl Into<String>, payload: serde_json::Value) -> Self {
-        Self {
-            name: name.into(),
-            payload,
-            labels: HashMap::new(),
-            timestamp: chrono::Utc::now().timestamp_millis(),
-        }
-    }
-
-    /// Add a label to the event
-    pub fn with_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.labels.insert(key.into(), value.into());
-        self
-    }
-}
-
-// ============================================================================
-// Notify data structure
-// ============================================================================
-
-/// Notify severity level
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum NotifySeverity {
-    /// Informational notification
-    Info,
-    /// Warning notification
-    Warning,
-    /// Error notification
-    Error,
-    /// Critical notification
-    Critical,
-}
-
-/// System notify data
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Notify {
-    /// Notification name/type
-    pub name: String,
-    /// Notification severity
-    pub severity: NotifySeverity,
-    /// Notification message
-    pub message: String,
-    /// Notification labels/tags
-    #[serde(default)]
-    pub labels: HashMap<String, String>,
-    /// Timestamp in milliseconds
-    pub timestamp: i64,
-}
-
-impl Notify {
-    /// Create a new notification
-    pub fn new(
-        name: impl Into<String>,
-        severity: NotifySeverity,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            severity,
-            message: message.into(),
-            labels: HashMap::new(),
-            timestamp: chrono::Utc::now().timestamp_millis(),
-        }
-    }
-
-    /// Add a label to the notification
-    pub fn with_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.labels.insert(key.into(), value.into());
-        self
-    }
-}
-
-// ============================================================================
-// Generic System Source - shared implementation for DLQ, Event, Notify
+// Generic System Source - shared implementation for DLQ, Event, Audit
 // ============================================================================
 
 /// Generic system source that receives messages from an mpsc channel.
@@ -256,23 +163,23 @@ impl Source for EventSource {
 }
 
 // ============================================================================
-// Notify Source - receives system notifications
+// Audit Source - receives audit records
 // ============================================================================
 
-/// System source that receives Notify messages from the notify channel
-pub struct NotifySource(SystemSource<Notify>);
+/// System source that receives Audit messages from the audit channel
+pub struct AuditSource(SystemSource<Audit>);
 
-impl NotifySource {
-    /// Create a new notify source with the given receiver
-    pub fn new(receiver: Receiver<Notify>) -> Self {
-        Self(SystemSource::new(NOTIFY_SOURCE_ID, "Notify", receiver))
+impl AuditSource {
+    /// Create a new audit source with the given receiver
+    pub fn new(receiver: Receiver<Audit>) -> Self {
+        Self(SystemSource::new(AUDIT_SOURCE_ID, "Audit", receiver))
     }
 }
 
 #[async_trait]
-impl Source for NotifySource {
+impl Source for AuditSource {
     fn id(&self) -> &str {
-        NOTIFY_SOURCE_ID
+        AUDIT_SOURCE_ID
     }
 
     async fn run(&self, sender: MessageSender, shutdown: broadcast::Receiver<()>) -> Result<()> {
@@ -288,7 +195,7 @@ mod tests {
     fn test_is_valid_system_source_id() {
         assert!(is_valid_system_source_id(DLQ_SOURCE_ID));
         assert!(is_valid_system_source_id(EVENT_SOURCE_ID));
-        assert!(is_valid_system_source_id(NOTIFY_SOURCE_ID));
+        assert!(is_valid_system_source_id(AUDIT_SOURCE_ID));
     }
 
     #[test]
@@ -296,73 +203,5 @@ mod tests {
         assert!(!is_valid_system_source_id("unknown"));
         assert!(!is_valid_system_source_id("system::unknown"));
         assert!(!is_valid_system_source_id(""));
-    }
-
-    #[test]
-    fn test_event_new() {
-        let event = Event::new("test_event", serde_json::json!({"value": 42}));
-
-        assert_eq!(event.name, "test_event");
-        assert_eq!(event.payload["value"], 42);
-        assert!(event.labels.is_empty());
-        assert!(event.timestamp > 0);
-    }
-
-    #[test]
-    fn test_event_with_label() {
-        let event = Event::new("evt", serde_json::json!({}))
-            .with_label("key1", "val1")
-            .with_label("key2", "val2");
-
-        assert_eq!(event.labels.get("key1"), Some(&"val1".to_string()));
-        assert_eq!(event.labels.get("key2"), Some(&"val2".to_string()));
-    }
-
-    #[test]
-    fn test_notify_new() {
-        let notify = Notify::new("cpu_high", NotifySeverity::Warning, "CPU usage > 90%");
-
-        assert_eq!(notify.name, "cpu_high");
-        assert_eq!(notify.severity, NotifySeverity::Warning);
-        assert_eq!(notify.message, "CPU usage > 90%");
-        assert!(notify.labels.is_empty());
-    }
-
-    #[test]
-    fn test_notify_with_label() {
-        let notify = Notify::new("test", NotifySeverity::Info, "msg").with_label("host", "server1");
-
-        assert_eq!(notify.labels.get("host"), Some(&"server1".to_string()));
-    }
-
-    #[test]
-    fn test_notify_severity_serde() {
-        let json = serde_json::to_string(&NotifySeverity::Critical).unwrap();
-        assert_eq!(json, "\"critical\"");
-
-        let severity: NotifySeverity = serde_json::from_str("\"warning\"").unwrap();
-        assert_eq!(severity, NotifySeverity::Warning);
-    }
-
-    #[test]
-    fn test_event_serialization() {
-        let event = Event::new("test", serde_json::json!({"x": 1})).with_label("env", "prod");
-
-        let json = serde_json::to_string(&event).unwrap();
-        let parsed: Event = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(parsed.name, "test");
-        assert_eq!(parsed.labels.get("env"), Some(&"prod".to_string()));
-    }
-
-    #[test]
-    fn test_notify_serialization() {
-        let notify = Notify::new("test", NotifySeverity::Error, "error msg");
-
-        let json = serde_json::to_string(&notify).unwrap();
-        let parsed: Notify = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(parsed.name, "test");
-        assert_eq!(parsed.severity, NotifySeverity::Error);
     }
 }

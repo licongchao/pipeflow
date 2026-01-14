@@ -4,8 +4,8 @@
 
 use async_trait::async_trait;
 
+use crate::common::message::SharedMessage;
 use crate::error::Result;
-use crate::message::SharedMessage;
 use crate::sink::Sink;
 
 /// Blackhole sink that silently discards all messages
@@ -35,7 +35,7 @@ impl Sink for BlackholeSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Message;
+    use crate::common::message::Message;
     use serde_json::json;
     use std::sync::Arc;
 

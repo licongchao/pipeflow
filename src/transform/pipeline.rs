@@ -5,8 +5,8 @@
 
 use async_trait::async_trait;
 
+use crate::common::message::Message;
 use crate::error::Result;
-use crate::message::Message;
 use crate::transform::Transform;
 use crate::transform::step::Step;
 

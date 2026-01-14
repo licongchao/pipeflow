@@ -235,6 +235,20 @@ Notes:
   `http_client.url`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
 - If you use directory-based configs, `config show` displays the merged + normalized result.
 
+## Distributed & High Availability
+
+**Pipeflow is stand-alone by design.**
+
+To keep the architecture simple and robust (KISS principle), Pipeflow does not implement
+complex distributed coordination protocols (like Raft or Paxos).
+
+- **Persistence**: State (like silence records) is stored on the local filesystem (`./data` by default).
+  We have removed complex distributed backends like Redis for silence to favor simplicity and filesystem atomicity.
+- **Scaling**: We recommend **Manual Sharding**. Deploy multiple independent instances,
+  each handling a different subset of configuration files.
+- **High Availability**: Use detailed health checks (e.g., K8s liveness probes) to restart failed instances.
+  If you need shared state across instances (e.g., shared silence), mount a shared volume (NFS/EFS) to the `data_dir`.
+
 ## Documentation
 
 See [docs/DESIGN.md](docs/DESIGN.md) for detailed design documentation.

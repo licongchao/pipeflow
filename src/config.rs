@@ -222,24 +222,13 @@ impl Config {
         if matches!(self.system.channel_size, Some(0)) {
             return Err(Error::config("system.channel_size must be greater than 0"));
         }
-        if let Some(silence) = &self.system.notify.silence {
-            if let Some(window) = silence.window
-                && window.is_zero()
-            {
-                return Err(Error::config(
-                    "system.notify.silence.window must be greater than 0",
-                ));
-            }
-            if matches!(silence.backend, Some(SystemNotifySilenceBackend::Redis)) {
-                let redis = silence.redis.as_ref().ok_or_else(|| {
-                    Error::config("system.notify.silence.redis is required for redis backend")
-                })?;
-                if redis.url.trim().is_empty() {
-                    return Err(Error::config(
-                        "system.notify.silence.redis.url must be non-empty",
-                    ));
-                }
-            }
+        if let Some(silence) = &self.system.notify.silence
+            && let Some(window) = silence.window
+            && window.is_zero()
+        {
+            return Err(Error::config(
+                "system.notify.silence.window must be greater than 0",
+            ));
         }
         if let Some(active_window) = &self.system.notify.active_window {
             validate_notify_active_window("system.notify.active_window", active_window)?;
@@ -542,6 +531,11 @@ pub struct SystemConfig {
         with = "humantime_serde::option"
     )]
     pub metrics_log_interval: Option<Duration>,
+    /// Base directory for persistent data storage (default: "./data").
+    ///
+    /// The default value is `None` so directory-based config merging can distinguish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
 
     /// System sink configuration
     #[serde(default)]
@@ -573,6 +567,13 @@ impl SystemConfig {
     /// Get metrics logging interval with fallback to default
     pub fn metrics_log_interval(&self) -> Duration {
         self.metrics_log_interval.unwrap_or(Duration::from_secs(60))
+    }
+
+    /// Get data directory with fallback to default
+    pub fn data_dir(&self) -> String {
+        self.data_dir
+            .clone()
+            .unwrap_or_else(|| "./data".to_string())
     }
 }
 
@@ -659,7 +660,7 @@ pub struct SystemNotifyActiveWindowConfig {
     pub days: Option<Vec<NotifyActiveWindowDay>>,
     /// Severity threshold to bypass the active window
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bypass_severity: Option<crate::source::system::NotifySeverity>,
+    pub bypass_severity: Option<crate::common::types::Severity>,
 }
 
 impl SystemNotifyActiveWindowConfig {
@@ -688,15 +689,9 @@ pub struct SystemNotifySilenceConfig {
     /// Default silence window (e.g. "2h")
     #[serde(default, with = "humantime_serde::option")]
     pub window: Option<Duration>,
-    /// Default silence backend
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backend: Option<SystemNotifySilenceBackend>,
     /// Default silence key template
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
-    /// Default redis configuration when backend is redis
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redis: Option<SystemNotifySilenceRedisConfig>,
 }
 
 impl SystemNotifySilenceConfig {
@@ -704,55 +699,10 @@ impl SystemNotifySilenceConfig {
         if other.window.is_some() {
             self.window = other.window;
         }
-        if other.backend.is_some() {
-            self.backend = other.backend;
-        }
         if other.key.is_some() {
             self.key = other.key.clone();
         }
-        if let Some(other_redis) = &other.redis {
-            if let Some(current) = &mut self.redis {
-                current.merge(other_redis);
-            } else {
-                self.redis = Some(other_redis.clone());
-            }
-        }
     }
-}
-
-/// Silence backend options for system defaults.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SystemNotifySilenceBackend {
-    /// In-memory silence backend
-    Memory,
-    /// Redis-backed silence backend
-    Redis,
-}
-
-/// Redis settings for system notify silence defaults.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SystemNotifySilenceRedisConfig {
-    /// Redis connection URL
-    pub url: String,
-    /// Redis key prefix for silence keys
-    #[serde(default = "default_silence_redis_prefix")]
-    pub key_prefix: String,
-}
-
-impl SystemNotifySilenceRedisConfig {
-    fn merge(&mut self, other: &SystemNotifySilenceRedisConfig) {
-        if !other.url.trim().is_empty() {
-            self.url = other.url.clone();
-        }
-        if !other.key_prefix.trim().is_empty() {
-            self.key_prefix = other.key_prefix.clone();
-        }
-    }
-}
-
-fn default_silence_redis_prefix() -> String {
-    "pipeflow:notify:silence:".to_string()
 }
 
 fn validate_notify_active_window(

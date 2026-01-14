@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::json;
 
 #[cfg(feature = "redis")]
-use pipeflow::message::Message;
+use pipeflow::Message;
 #[cfg(feature = "redis")]
 use pipeflow::sink::Sink;
 #[cfg(feature = "redis")]

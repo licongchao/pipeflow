@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::common::message::Message;
 use crate::error::{Error, Result};
-use crate::message::Message;
 use crate::transform::step::Step;
 
 /// Window step configuration

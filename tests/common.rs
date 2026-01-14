@@ -230,7 +230,7 @@ pub async fn wait_for_requests(server: &wiremock::MockServer, count: usize, time
     );
 }
 
-/// Test harness for system sources (DLQ, Event, Notify).
+/// Test harness for system sources (DLQ, Event, Audit).
 ///
 /// Provides a simplified way to test pipelines with system sources by handling
 /// engine setup, channel access, and graceful shutdown.

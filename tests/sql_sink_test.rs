@@ -2,9 +2,9 @@
 
 //! Integration tests for SQL sink
 
+use pipeflow::common::types::Event;
 use pipeflow::config::Config;
 use pipeflow::engine::Engine;
-use pipeflow::source::Event;
 use std::time::Duration;
 
 mod common;

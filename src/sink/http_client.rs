@@ -36,9 +36,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
 
+use crate::common::http::AuthConfig;
+use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
-use crate::http::AuthConfig;
-use crate::message::SharedMessage;
 use crate::sink::Sink;
 use crate::transform::value::ValueSource;
 
@@ -368,7 +368,7 @@ impl Sink for HttpClientSink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::Message;
+    use crate::common::message::Message;
     use futures::FutureExt;
     use serde_json::json;
     use std::sync::Arc;
