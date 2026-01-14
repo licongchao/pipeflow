@@ -6,6 +6,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::env;
 use std::sync::OnceLock;
 
 use crate::error::{Error, Result};
@@ -16,8 +17,10 @@ use super::json_path::CompiledPath;
 /// Built-in variables available in mappings
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinVar {
-    /// Current timestamp (ISO 8601 format)
+    /// Current timestamp (ISO 8601 format with second precision)
     Now,
+    /// Current date (YYYY-MM-DD format)
+    Date,
     /// UUIDv7 (time-ordered)
     Uuid,
     /// Unix timestamp (milliseconds since epoch)
@@ -33,6 +36,7 @@ impl BuiltinVar {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "$NOW" => Some(Self::Now),
+            "$DATE" => Some(Self::Date),
             "$UUID" => Some(Self::Uuid),
             "$TIMESTAMP" => Some(Self::Timestamp),
             "$SOURCE_ID" => Some(Self::SourceId),
@@ -44,7 +48,13 @@ impl BuiltinVar {
     /// Evaluate the variable to produce a JSON value
     pub fn evaluate(&self, msg: &Message) -> Value {
         match self {
-            Self::Now => Value::String(chrono::Utc::now().to_rfc3339()),
+            // Format with seconds precision only (no fractional seconds)
+            Self::Now => Value::String(
+                chrono::Utc::now()
+                    .format("%Y-%m-%dT%H:%M:%S%:z")
+                    .to_string(),
+            ),
+            Self::Date => Value::String(chrono::Utc::now().format("%Y-%m-%d").to_string()),
             Self::Uuid => Value::String(uuid::Uuid::now_v7().to_string()),
             Self::Timestamp => Value::Number(chrono::Utc::now().timestamp_millis().into()),
             Self::SourceId => Value::String(msg.meta.source_node.clone()),
@@ -53,15 +63,88 @@ impl BuiltinVar {
     }
 }
 
+/// Message metadata field accessor
+///
+/// Provides access to message metadata fields via `$META.field` syntax.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaField {
+    /// Message ID (UUID string)
+    Id,
+    /// Unix timestamp in milliseconds
+    Timestamp,
+    /// Source node ID
+    SourceNode,
+    /// Correlation ID (UUID string, null if unset)
+    CorrelationId,
+    /// Chain depth counter
+    ChainDepth,
+    /// Tag value from tags map
+    Tag(String),
+}
+
+impl MetaField {
+    /// Parse a metadata path (e.g., "source_node", "tags.my_key") into a MetaField
+    ///
+    /// The input should be the path after `$META.` prefix.
+    pub fn parse(path: &str) -> Option<Self> {
+        match path {
+            "id" => Some(Self::Id),
+            "timestamp" => Some(Self::Timestamp),
+            "source_node" => Some(Self::SourceNode),
+            "correlation_id" => Some(Self::CorrelationId),
+            "chain_depth" => Some(Self::ChainDepth),
+            s if s.starts_with("tags.") => {
+                let key = s.strip_prefix("tags.")?;
+                if key.is_empty() {
+                    None
+                } else {
+                    Some(Self::Tag(key.to_string()))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluate the metadata field to produce a JSON value
+    pub fn evaluate(&self, msg: &Message) -> Value {
+        match self {
+            Self::Id => Value::String(msg.meta.id.to_string()),
+            Self::Timestamp => Value::Number(msg.meta.timestamp.into()),
+            Self::SourceNode => Value::String(msg.meta.source_node.clone()),
+            Self::CorrelationId => msg
+                .meta
+                .correlation_id
+                .map(|id| Value::String(id.to_string()))
+                .unwrap_or(Value::Null),
+            Self::ChainDepth => Value::Number(msg.meta.chain_depth.into()),
+            Self::Tag(key) => msg
+                .meta
+                .tags
+                .get(key)
+                .map(|v| Value::String(v.clone()))
+                .unwrap_or(Value::Null),
+        }
+    }
+
+    /// Returns true if this field may be missing (returns null)
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Self::CorrelationId | Self::Tag(_))
+    }
+}
+
 /// Part of a template string
 #[derive(Debug, Clone)]
 pub enum TemplatePart {
     /// Literal text
     Literal(String),
-    /// JSONPath extraction
+    /// JSONPath extraction from payload
     Path(CompiledPath),
-    /// Built-in variable
+    /// Built-in variable ($NOW, $UUID, etc.)
     Variable(BuiltinVar),
+    /// Environment variable (resolved at compile time)
+    EnvVar(Value),
+    /// Message metadata field ($META.field)
+    MetaField(MetaField),
 }
 
 /// Source for a mapped value
@@ -69,12 +152,22 @@ pub enum TemplatePart {
 pub enum ValueSource {
     /// Static JSON value
     Static(Value),
-    /// Built-in variable
+    /// Built-in variable ($NOW, $UUID, etc.)
     Variable(BuiltinVar),
     /// JSONPath extraction from payload
     JsonPath(CompiledPath),
     /// Template with interpolation
     Template(Vec<TemplatePart>),
+    /// Environment variable (resolved at compile time)
+    /// Stores the resolved value directly for efficiency.
+    EnvVar {
+        /// Original variable name (for debugging/display)
+        name: String,
+        /// Pre-resolved value
+        value: Value,
+    },
+    /// Message metadata field ($META.field)
+    MetaField(MetaField),
 }
 
 impl ValueSource {
@@ -82,8 +175,13 @@ impl ValueSource {
     ///
     /// JSONPath and Template sources return null when the field is missing,
     /// which typically means "skip this mapping" rather than "set to null".
+    /// MetaField returns null for optional fields (correlation_id, tags).
     pub fn should_skip_null(&self) -> bool {
-        matches!(self, Self::JsonPath(_) | Self::Template(_))
+        match self {
+            Self::JsonPath(_) | Self::Template(_) => true,
+            Self::MetaField(field) => field.is_optional(),
+            _ => false,
+        }
     }
 
     /// Compile a value source from `from` and `value` config fields
@@ -91,7 +189,10 @@ impl ValueSource {
     /// Logic:
     /// - If `value` is present: check for variable syntax, else use as static
     /// - If `from` is present:
-    ///   - Starts with `$` (not `{{`) → JSONPath or Variable
+    ///   - `$ENV:VAR` or `$ENV:VAR:-default` → EnvVar (resolved at compile time)
+    ///   - `$META.field` → MetaField
+    ///   - `$NOW`, `$UUID`, etc. → Variable
+    ///   - `$.path` → JSONPath
     ///   - Contains `{{` → Template
     ///   - Else → Static string
     pub fn compile(from: Option<&str>, value: Option<&Value>) -> Result<Self> {
@@ -109,15 +210,34 @@ impl ValueSource {
             return Ok(Self::Static(val.clone()));
         }
 
-        let from_str = from.unwrap();
+        let from_str = from.unwrap().trim();
 
         // Check for simple variable (e.g., "$UUID" without template syntax)
-        if let Some(var) = BuiltinVar::parse(from_str.trim()) {
+        if let Some(var) = BuiltinVar::parse(from_str) {
             return Ok(Self::Variable(var));
         }
 
-        // Check for JSONPath (starts with $ but not a known variable and no template)
-        if from_str.trim().starts_with('$') && !from_str.contains("{{") {
+        // Check for environment variable: "$ENV:VAR" or "$ENV:VAR:-default"
+        if from_str.starts_with("$ENV:") {
+            let (name, value) = Self::parse_env_var(from_str)?;
+            return Ok(Self::EnvVar { name, value });
+        }
+
+        // Check for metadata field: "$META.field"
+        if from_str.starts_with("$META.") {
+            let path = from_str.strip_prefix("$META.").unwrap();
+            let field = MetaField::parse(path).ok_or_else(|| {
+                Error::config(format!(
+                    "Invalid metadata field: '{}'. Valid fields: id, timestamp, source_node, \
+                     correlation_id, chain_depth, tags.<key>",
+                    path
+                ))
+            })?;
+            return Ok(Self::MetaField(field));
+        }
+
+        // Check for JSONPath (starts with $ but not a known prefix and no template)
+        if from_str.starts_with('$') && !from_str.contains("{{") {
             return Ok(Self::JsonPath(CompiledPath::compile(from_str)?));
         }
 
@@ -128,6 +248,44 @@ impl ValueSource {
 
         // Plain static string
         Ok(Self::Static(Value::String(from_str.to_string())))
+    }
+
+    /// Parse environment variable syntax: "$ENV:VAR" or "$ENV:VAR:-default"
+    ///
+    /// Returns (var_name, resolved_value).
+    fn parse_env_var(s: &str) -> Result<(String, Value)> {
+        let rest = s.strip_prefix("$ENV:").unwrap();
+
+        // Check for default value syntax: VAR:-default
+        let (var_name, default) = if let Some(idx) = rest.find(":-") {
+            let name = &rest[..idx];
+            let default = &rest[idx + 2..];
+            (name, Some(default))
+        } else {
+            (rest, None)
+        };
+
+        if var_name.is_empty() {
+            return Err(Error::config(
+                "Environment variable name cannot be empty (e.g., '$ENV:MY_VAR')",
+            ));
+        }
+
+        // Resolve environment variable at compile time
+        match env::var(var_name) {
+            Ok(val) => Ok((var_name.to_string(), Value::String(val))),
+            Err(_) => {
+                if let Some(default_val) = default {
+                    Ok((var_name.to_string(), Value::String(default_val.to_string())))
+                } else {
+                    Err(Error::config(format!(
+                        "Environment variable '{}' is not set and no default provided. \
+                         Use '$ENV:{}:-default' syntax to provide a default value.",
+                        var_name, var_name
+                    )))
+                }
+            }
+        }
     }
 
     /// Compile a template string into parts
@@ -153,12 +311,9 @@ impl ValueSource {
                 ));
             }
 
-            // Check if inner is a variable or path
-            if let Some(var) = BuiltinVar::parse(inner) {
-                parts.push(TemplatePart::Variable(var));
-            } else {
-                parts.push(TemplatePart::Path(CompiledPath::compile(inner)?));
-            }
+            // Parse the inner expression
+            let part = Self::compile_template_part(inner)?;
+            parts.push(part);
 
             last_end = full_match.end();
         }
@@ -171,12 +326,44 @@ impl ValueSource {
         Ok(parts)
     }
 
+    /// Compile a single template expression (inside {{ }})
+    fn compile_template_part(inner: &str) -> Result<TemplatePart> {
+        // Check for built-in variable ($NOW, $UUID, etc.)
+        if let Some(var) = BuiltinVar::parse(inner) {
+            return Ok(TemplatePart::Variable(var));
+        }
+
+        // Check for environment variable ($ENV:VAR or $ENV:VAR:-default)
+        if inner.starts_with("$ENV:") {
+            let (_, value) = Self::parse_env_var(inner)?;
+            return Ok(TemplatePart::EnvVar(value));
+        }
+
+        // Check for metadata field ($META.field)
+        if inner.starts_with("$META.") {
+            let path = inner.strip_prefix("$META.").unwrap();
+            let field = MetaField::parse(path).ok_or_else(|| {
+                Error::config(format!(
+                    "Invalid metadata field in template: '{}'. Valid fields: id, timestamp, \
+                     source_node, correlation_id, chain_depth, tags.<key>",
+                    path
+                ))
+            })?;
+            return Ok(TemplatePart::MetaField(field));
+        }
+
+        // Default: JSONPath expression
+        Ok(TemplatePart::Path(CompiledPath::compile(inner)?))
+    }
+
     /// Resolve the value source to a concrete JSON value
     pub fn resolve(&self, msg: &Message) -> Value {
         match self {
             Self::Static(val) => val.clone(),
             Self::Variable(var) => var.evaluate(msg),
             Self::JsonPath(path) => path.extract(&msg.payload).cloned().unwrap_or(Value::Null),
+            Self::EnvVar { value, .. } => value.clone(),
+            Self::MetaField(field) => field.evaluate(msg),
             Self::Template(parts) => {
                 let mut result = String::new();
                 let mut all_found = true;
@@ -186,6 +373,17 @@ impl ValueSource {
                         TemplatePart::Literal(s) => result.push_str(s),
                         TemplatePart::Variable(var) => {
                             append_value_as_string(&mut result, &var.evaluate(msg));
+                        }
+                        TemplatePart::EnvVar(val) => {
+                            append_value_as_string(&mut result, val);
+                        }
+                        TemplatePart::MetaField(field) => {
+                            let val = field.evaluate(msg);
+                            if val.is_null() && field.is_optional() {
+                                all_found = false;
+                            } else {
+                                append_value_as_string(&mut result, &val);
+                            }
                         }
                         TemplatePart::Path(path) => {
                             if let Some(val) = path.extract(&msg.payload) {
@@ -294,6 +492,7 @@ mod tests {
     #[test]
     fn test_builtin_var_parse() {
         assert_eq!(BuiltinVar::parse("$NOW"), Some(BuiltinVar::Now));
+        assert_eq!(BuiltinVar::parse("$DATE"), Some(BuiltinVar::Date));
         assert_eq!(BuiltinVar::parse("$UUID"), Some(BuiltinVar::Uuid));
         assert_eq!(BuiltinVar::parse("$TIMESTAMP"), Some(BuiltinVar::Timestamp));
         assert_eq!(BuiltinVar::parse("$SOURCE_ID"), Some(BuiltinVar::SourceId));
@@ -308,6 +507,11 @@ mod tests {
 
         let now = BuiltinVar::Now.evaluate(&msg);
         assert!(now.as_str().unwrap().contains("T")); // ISO 8601
+
+        let date = BuiltinVar::Date.evaluate(&msg);
+        let date_str = date.as_str().unwrap();
+        assert_eq!(date_str.len(), 10); // YYYY-MM-DD format
+        assert!(date_str.contains("-"));
 
         let uuid = BuiltinVar::Uuid.evaluate(&msg);
         assert_eq!(uuid.as_str().unwrap().len(), 36); // UUID format
@@ -364,5 +568,151 @@ mod tests {
         let msg = make_msg(json!({}));
         let result = source.resolve(&msg);
         assert!(result.as_str().unwrap().contains("T"));
+    }
+
+    // ========== MetaField Tests ==========
+
+    #[test]
+    fn test_meta_field_parse() {
+        assert_eq!(MetaField::parse("id"), Some(MetaField::Id));
+        assert_eq!(MetaField::parse("timestamp"), Some(MetaField::Timestamp));
+        assert_eq!(MetaField::parse("source_node"), Some(MetaField::SourceNode));
+        assert_eq!(
+            MetaField::parse("correlation_id"),
+            Some(MetaField::CorrelationId)
+        );
+        assert_eq!(MetaField::parse("chain_depth"), Some(MetaField::ChainDepth));
+        assert_eq!(
+            MetaField::parse("tags.my_key"),
+            Some(MetaField::Tag("my_key".to_string()))
+        );
+
+        // Invalid fields
+        assert_eq!(MetaField::parse("invalid"), None);
+        assert_eq!(MetaField::parse("tags."), None);
+        assert_eq!(MetaField::parse("tags"), None);
+    }
+
+    #[test]
+    fn test_meta_field_evaluate() {
+        let msg = make_msg(json!({})).with_tag("my_tag", "tag_value");
+
+        // Test all meta fields
+        let id = MetaField::Id.evaluate(&msg);
+        assert_eq!(id.as_str().unwrap().len(), 36); // UUID format
+
+        let ts = MetaField::Timestamp.evaluate(&msg);
+        assert!(ts.as_i64().unwrap() > 0);
+
+        let source = MetaField::SourceNode.evaluate(&msg);
+        assert_eq!(source.as_str().unwrap(), "test_source");
+
+        let corr = MetaField::CorrelationId.evaluate(&msg);
+        assert_eq!(corr, Value::Null); // Not set
+
+        let depth = MetaField::ChainDepth.evaluate(&msg);
+        assert_eq!(depth, json!(0));
+
+        let tag = MetaField::Tag("my_tag".to_string()).evaluate(&msg);
+        assert_eq!(tag, json!("tag_value"));
+
+        let missing_tag = MetaField::Tag("missing".to_string()).evaluate(&msg);
+        assert_eq!(missing_tag, Value::Null);
+    }
+
+    #[test]
+    fn test_value_source_meta_field() {
+        // Test $META.source_node
+        let source = ValueSource::compile(Some("$META.source_node"), None).unwrap();
+        let msg = make_msg(json!({}));
+        assert_eq!(source.resolve(&msg), json!("test_source"));
+
+        // Test $META.tags.key (replaces $TAG:key)
+        let source = ValueSource::compile(Some("$META.tags.my_tag"), None).unwrap();
+        let msg = make_msg(json!({})).with_tag("my_tag", "tag_value");
+        assert_eq!(source.resolve(&msg), json!("tag_value"));
+
+        // Test missing tag
+        let msg_missing = make_msg(json!({}));
+        assert_eq!(source.resolve(&msg_missing), Value::Null);
+    }
+
+    #[test]
+    fn test_meta_field_in_template() {
+        let source = ValueSource::compile(Some("Source: {{ $META.source_node }}"), None).unwrap();
+        let msg = make_msg(json!({}));
+        assert_eq!(source.resolve(&msg), json!("Source: test_source"));
+    }
+
+    // ========== EnvVar Tests ==========
+
+    #[test]
+    fn test_env_var_with_default() {
+        // Use a non-existent env var with default
+        let source =
+            ValueSource::compile(Some("$ENV:PIPEFLOW_TEST_MISSING:-default_val"), None).unwrap();
+        let msg = make_msg(json!({}));
+        assert_eq!(source.resolve(&msg), json!("default_val"));
+    }
+
+    #[test]
+    fn test_env_var_existing() {
+        // Test with PATH which is always set on Unix/Windows
+        let source = ValueSource::compile(Some("$ENV:PATH"), None).unwrap();
+        let msg = make_msg(json!({}));
+        let result = source.resolve(&msg);
+        // PATH should be a non-empty string
+        assert!(!result.as_str().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_env_var_missing_no_default() {
+        // Should fail if env var is missing and no default
+        let result = ValueSource::compile(Some("$ENV:PIPEFLOW_DEFINITELY_NOT_SET_12345"), None);
+        assert!(result.is_err());
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("PIPEFLOW_DEFINITELY_NOT_SET_12345"));
+    }
+
+    #[test]
+    fn test_env_var_in_template() {
+        let source =
+            ValueSource::compile(Some("Env: {{ $ENV:PIPEFLOW_TEST_TPL:-fallback }}"), None)
+                .unwrap();
+        let msg = make_msg(json!({}));
+        assert_eq!(source.resolve(&msg), json!("Env: fallback"));
+    }
+
+    // ========== should_skip_null Tests ==========
+
+    #[test]
+    fn test_should_skip_null() {
+        // Static and Variable never skip
+        let static_src = ValueSource::compile(None, Some(&json!("hello"))).unwrap();
+        assert!(!static_src.should_skip_null());
+
+        let var_src = ValueSource::compile(Some("$UUID"), None).unwrap();
+        assert!(!var_src.should_skip_null());
+
+        // EnvVar never skips (resolved at compile time)
+        let env_src = ValueSource::compile(Some("$ENV:TEST_SKIP:-default"), None).unwrap();
+        assert!(!env_src.should_skip_null());
+
+        // JsonPath and Template always skip
+        let path_src = ValueSource::compile(Some("$.missing"), None).unwrap();
+        assert!(path_src.should_skip_null());
+
+        let tpl_src = ValueSource::compile(Some("Hello {{ $.name }}"), None).unwrap();
+        assert!(tpl_src.should_skip_null());
+
+        // MetaField: only optional fields skip
+        let meta_source_node = ValueSource::compile(Some("$META.source_node"), None).unwrap();
+        assert!(!meta_source_node.should_skip_null());
+
+        let meta_corr = ValueSource::compile(Some("$META.correlation_id"), None).unwrap();
+        assert!(meta_corr.should_skip_null()); // Optional
+
+        let meta_tag = ValueSource::compile(Some("$META.tags.key"), None).unwrap();
+        assert!(meta_tag.should_skip_null()); // Optional
     }
 }

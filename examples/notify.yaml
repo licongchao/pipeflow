@@ -10,6 +10,15 @@
 #
 # =============================================================================
 
+system:
+  notify:
+    active_window:
+      start: "08:00"
+      end: "22:00"
+      timezone: "Asia/Shanghai"
+      days: ["mon", "tue", "wed", "thu", "fri"]
+      bypass_severity: error
+
 pipeline:
   transforms:
     - id: notify_passthrough

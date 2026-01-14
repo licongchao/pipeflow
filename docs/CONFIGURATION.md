@@ -4,38 +4,73 @@ This document provides detailed configuration parameters for pipeflow nodes.
 
 ## Variable Syntax
 
-Pipeflow supports three distinct types of variable syntax, processed at different stages:
+Pipeflow supports multiple variable syntaxes, processed at different stages:
 
-| Syntax Type               | Format    | Processed At | Description                                                                            |
-| :------------------------ | :-------- | :----------- | :------------------------------------------------------------------------------------- |
-| **Environment Variables** | `${VAR}`  | Config Load  | Replaced with OS environment variable values. Supports defaults via `${VAR:-default}`. |
-| **Built-in Variables**    | `$VAR`    | Runtime      | Dynamic values injected by the engine (e.g. `$UUID`, `$NOW`).                          |
-| **JSONPath**              | `$.field` | Runtime      | Extracts data from the message payload or metadata.                                    |
+| Syntax Type               | Format        | Processed At | Description                                                       |
+| :------------------------ | :------------ | :----------- | :---------------------------------------------------------------- |
+| **Environment Variables** | `${VAR}`      | Config Load  | Replaced with OS environment variable values in any config field. |
+| **Value Env Variables**   | `$ENV:VAR`    | Compile Time | Environment variables in value expressions (transforms/sinks).    |
+| **Message Metadata**      | `$META.field` | Runtime      | Access message metadata fields in value expressions.              |
+| **Built-in Variables**    | `$VAR`        | Runtime      | Dynamic values injected by the engine (e.g. `$UUID`, `$NOW`).     |
+| **JSONPath**              | `$.field`     | Runtime      | Extracts data from the message payload.                           |
 
 ### 1. Environment Variables (`${...}`)
 
-Used for credentials and configuration values.
+Used for credentials and configuration values in any config field.
 
 - **Syntax**: `${VAR_NAME}` or `${VAR_NAME:-default}`
-- **Scope**: Configuration values only.
+- **Scope**: Any configuration value (URLs, credentials, paths, etc.)
+- **Processed**: Before YAML parsing
 - **Example**: `url: "${API_URL}"`
 
-### 2. Built-in Variables (`$...`)
+### 2. Value Environment Variables (`$ENV:...`)
+
+Used in value expressions (transform remap mappings, sink column values) to access environment variables.
+
+- **Syntax**: `$ENV:VAR_NAME` or `$ENV:VAR_NAME:-default`
+- **Scope**: Value expressions only (`from` field in mappings/columns)
+- **Processed**: When pipeline is compiled (value is resolved once at startup)
+- **Examples**:
+  - `from: "$ENV:DEPLOYMENT_ENV"` → Use env var value
+  - `from: "$ENV:LOG_LEVEL:-info"` → Use default if not set
+  - `from: "Env: {{ $ENV:APP_NAME:-unknown }}"` → In templates
+
+### 3. Message Metadata (`$META...`)
+
+Used in value expressions to access message metadata fields.
+
+- **Syntax**: `$META.field_name` or `$META.tags.key`
+- **Scope**: Value expressions only
+- **Available fields**:
+  - `$META.id` → Message UUID (string)
+  - `$META.timestamp` → Unix timestamp in milliseconds (number)
+  - `$META.source_node` → Source node ID (string)
+  - `$META.correlation_id` → Correlation UUID if set (string or null)
+  - `$META.chain_depth` → Processing chain depth (number)
+  - `$META.tags.{key}` → Custom tag value (string or null)
+- **Examples**:
+  - `from: "$META.source_node"` → Get source node ID
+  - `from: "Source: {{ $META.source_node }}"` → In templates
+
+### 4. Built-in Variables (`$...`)
 
 Used in transforms and sinks to access system-generated values.
 
 - **Syntax**: `$VAR_NAME` (no braces)
 - **Examples**:
-  - `$UUID`: Unique message ID
-  - `$NOW`: Current timestamp (ISO8601)
+  - `$UUID`: Unique message ID (UUIDv7)
+  - `$NOW`: Current timestamp (ISO8601, second precision)
+  - `$DATE`: Current date (`YYYY-MM-DD`)
+  - `$TIMESTAMP`: Unix timestamp (milliseconds)
   - `$SOURCE_ID`: Source identifier
+  - `$MSG_ID`: Message identifier
 
-### 3. JSONPath (`$. ...`)
+### 5. JSONPath (`$. ...`)
 
-Used to extract data from the message.
+Used to extract data from the message payload.
 
 - **Syntax**: `$.path.to.field` or `$['path']['to']['field']`
-- **Examples**: `$.payload.user.id`, `$.meta.topic`
+- **Examples**: `$.user.id`, `$.items[0].name`
 
 ## Sink Configuration
 
@@ -70,68 +105,89 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 
 #### Email Provider
 
-| Parameter       | Default    | Description                   |
-| --------------- | ---------- | ----------------------------- |
-| `provider`      | —          | `email`                       |
-| `smtp.server`   | —          | SMTP server hostname          |
-| `smtp.port`     | provider   | SMTP port (optional)          |
-| `smtp.username` | —          | SMTP auth username (optional) |
-| `smtp.password` | —          | SMTP auth password (optional) |
-| `smtp.security` | `starttls` | `starttls` or `none`          |
-| `from`          | —          | From address                  |
-| `to`            | —          | Recipient list                |
-| `subject`       | default    | Optional subject template     |
-| `message`       | default    | Optional message template     |
-| `silence`       | —          | Optional silence config object |
+| Parameter       | Default    | Description                                                    |
+| --------------- | ---------- | -------------------------------------------------------------- |
+| `provider`      | —          | `email`                                                        |
+| `smtp.server`   | —          | SMTP server hostname                                           |
+| `smtp.port`     | provider   | SMTP port (optional)                                           |
+| `smtp.username` | —          | SMTP auth username (optional)                                  |
+| `smtp.password` | —          | SMTP auth password (optional)                                  |
+| `smtp.security` | `starttls` | `starttls` or `none`                                           |
+| `from`          | —          | From address                                                   |
+| `to`            | —          | Recipient list                                                 |
+| `subject`       | default    | Optional subject template                                      |
+| `message`       | default    | Optional message template                                      |
+| `min_severity`  | —          | Minimum severity to send (`info`/`warning`/`error`/`critical`) |
+| `active_window` | —          | Optional active window config object                           |
+| `silence`       | —          | Optional silence config object                                 |
 
 #### Webhook Provider
 
-| Parameter  | Default | Description                                |
-| ---------- | ------- | ------------------------------------------ |
-| `provider` | —       | `webhook`                                  |
-| `url`      | —       | Target URL                                 |
-| `method`   | `POST`  | `POST`, `PUT`, `PATCH`                     |
-| `headers`  | `{}`    | Optional request headers                   |
-| `timeout`  | `30s`   | Request timeout                            |
-| `body`     | `full`  | `payload` or `full`                        |
-| `message`  | default | Optional message template (used by `full`) |
-| `silence`  | —       | Optional silence config object |
+| Parameter       | Default | Description                                                    |
+| --------------- | ------- | -------------------------------------------------------------- |
+| `provider`      | —       | `webhook`                                                      |
+| `url`           | —       | Target URL                                                     |
+| `method`        | `POST`  | `POST`, `PUT`, `PATCH`                                         |
+| `headers`       | `{}`    | Optional request headers                                       |
+| `timeout`       | `30s`   | Request timeout                                                |
+| `body`          | `full`  | `payload` or `full`                                            |
+| `message`       | default | Optional message template (used by `full`)                     |
+| `min_severity`  | —       | Minimum severity to send (`info`/`warning`/`error`/`critical`) |
+| `active_window` | —       | Optional active window config object                           |
+| `silence`       | —       | Optional silence config object                                 |
 
 #### Telegram Provider
 
-| Parameter                  | Default                    | Description               |
-| -------------------------- | -------------------------- | ------------------------- |
-| `provider`                 | —                          | `telegram`                |
-| `bot_token`                | —                          | Bot token                 |
-| `chat_id`                  | —                          | Chat ID                   |
-| `api_base_url`             | `https://api.telegram.org` | API base URL (optional)   |
-| `parse_mode`               | —                          | `MarkdownV2` or `HTML`    |
-| `disable_web_page_preview` | —                          | Disable link previews     |
-| `timeout`                  | `30s`                      | Request timeout           |
-| `message`                  | default                    | Optional message template |
-| `silence`                  | —                          | Optional silence config object |
+| Parameter                  | Default                    | Description                                                    |
+| -------------------------- | -------------------------- | -------------------------------------------------------------- |
+| `provider`                 | —                          | `telegram`                                                     |
+| `bot_token`                | —                          | Bot token                                                      |
+| `chat_id`                  | —                          | Chat ID                                                        |
+| `api_base_url`             | `https://api.telegram.org` | API base URL (optional)                                        |
+| `parse_mode`               | —                          | `MarkdownV2` or `HTML`                                         |
+| `disable_web_page_preview` | —                          | Disable link previews                                          |
+| `timeout`                  | `30s`                      | Request timeout                                                |
+| `message`                  | default                    | Optional message template                                      |
+| `min_severity`             | —                          | Minimum severity to send (`info`/`warning`/`error`/`critical`) |
+| `active_window`            | —                          | Optional active window config object                           |
+| `silence`                  | —                          | Optional silence config object                                 |
 
 `silence` object fields:
 
-| Field      | Default  | Description |
-| ---------- | -------- | ----------- |
-| `window`   | —        | Silence window (e.g. `2h`); optional if system defaults provide it |
-| `backend`  | `memory` | `memory` or `redis` (falls back to system default if set) |
-| `key`      | —        | Optional silence key template |
-| `redis`    | —        | Redis config when backend is `redis` |
+| Field     | Default  | Description                                                        |
+| --------- | -------- | ------------------------------------------------------------------ |
+| `window`  | —        | Silence window (e.g. `2h`); optional if system defaults provide it |
+| `backend` | `memory` | `memory` or `redis` (falls back to system default if set)          |
+| `key`     | —        | Optional silence key template                                      |
+| `redis`   | —        | Redis config when backend is `redis`                               |
 
 `silence.redis` fields:
 
-| Field        | Default | Description |
-| ------------ | ------- | ----------- |
-| `url`        | —       | Redis connection URL |
-| `key_prefix` | `pipeflow:notify:silence:` | Redis key prefix |
+| Field        | Default                    | Description          |
+| ------------ | -------------------------- | -------------------- |
+| `url`        | —                          | Redis connection URL |
+| `key_prefix` | `pipeflow:notify:silence:` | Redis key prefix     |
+
+`active_window` object fields:
+
+| Field             | Default | Description                                                               |
+| ----------------- | ------- | ------------------------------------------------------------------------- |
+| `start`           | —       | Window start time (`HH:MM`)                                               |
+| `end`             | —       | Window end time (`HH:MM`)                                                 |
+| `timezone`        | local   | IANA timezone (e.g. `Asia/Shanghai`)                                      |
+| `days`            | all     | Active days (`mon`..`sun`)                                                |
+| `bypass_severity` | —       | Severity threshold to bypass window (`info`/`warning`/`error`/`critical`) |
+
+When `active_window` is set, notifications outside the window are delayed until the next
+window start. If `bypass_severity` is set and the notification severity meets or exceeds
+it, the alert is sent immediately even outside the window.
+`start` and `end` must not be equal.
 
 ## System Configuration
 
-System-level notify defaults can be configured under `system.notify.silence`. When set,
-notify sinks can override only `window` or `key`, or omit `silence` entirely to inherit
-the system defaults.
+System-level notify defaults can be configured under `system.notify.silence` and
+`system.notify.active_window`. When set, notify sinks can override specific fields or
+omit these blocks to inherit the system defaults.
 
 ```yaml
 system:
@@ -143,6 +199,12 @@ system:
       redis:
         url: "redis://127.0.0.1:6379/0"
         key_prefix: "pipeflow:notify:silence:"
+    active_window:
+      start: "08:00"
+      end: "22:00"
+      timezone: "Asia/Shanghai"
+      days: ["mon", "tue", "wed", "thu", "fri"]
+      bypass_severity: error
 ```
 
 Per-sink override example:

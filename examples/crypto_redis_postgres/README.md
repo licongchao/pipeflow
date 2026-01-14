@@ -39,18 +39,19 @@ cargo run --all-features -- run examples/crypto_redis_postgres/
 
 ## Redis Key Conventions
 
-- Latest prices (by coin): `crypto:price:BTC` / `crypto:price:ETH` / `crypto:price:SOL` (TTL: 120s)
-- ETH/BTC ratio: `crypto:price:ETH/BTC` (TTL: 120s)
-- Latest Fear & Greed Index: `crypto:fng:latest` (TTL: 6m)
+- Latest prices (by coin): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)
+- ETH/BTC ratio: `crypto:ETH/BTC` (TTL: 120s)
+- Latest Fear & Greed Index: `crypto:fear_greed_index` (TTL: 6m)
 
 ## Database Table Description
 
-- `metrics`: Unified metrics table with `name`/`unit`/`value` and JSON `tags` for asset metadata (e.g., symbol, pair).
+- `metrics`: Unified metrics table with `name`/`unit`/`value`, JSON `tags` for asset metadata (e.g., symbol, pair),
+  and `pipeline_source` to track which transform node generated the data (using `$META.source_node`).
 
 ## Collection Description
 
 - Prices: Fetches BTC/ETH/SOL every 60 seconds.
-- Fear & Greed Index: Uses cron `*/3 * * * *` to fetch every 3 minutes.
+- Fear & Greed Index: Uses cron `0/20 * * * *` to fetch every 20 minutes.
 - ETH/BTC Ratio: Calculated from Redis prices every 60 seconds.
 
 ## Alerts Description
@@ -62,9 +63,50 @@ cargo run --all-features -- run examples/crypto_redis_postgres/
   - Ratio < 0.034
   - Ratio > 0.042
 
+## Active Window Configuration
+
+The example configures an active window for notifications in `global.yaml`:
+
+| Parameter         | Value                       | Description                       |
+| ----------------- | --------------------------- | --------------------------------- |
+| `start`           | `07:00`                     | Window start time                 |
+| `end`             | `23:00`                     | Window end time                   |
+| `timezone`        | `Asia/Shanghai`             | IANA timezone                     |
+| `days`            | `[mon, tue, wed, thu, fri]` | Active days (weekdays only)       |
+| `bypass_severity` | `critical`                  | Critical alerts bypass the window |
+
+Notifications outside the window are delayed until the next window start.
+Critical alerts are sent immediately regardless of the window.
+
+## Severity Filtering
+
+The `telegram_alert` sink uses `min_severity` to filter notifications:
+
+```yaml
+min_severity: warning # Only send warning level and above
+```
+
+Severity levels (low to high): `info` → `warning` → `error` → `critical`
+
+Notifications below the threshold are dropped with an info log.
+
 ## Environment Variables
 
-To use the alerting features, you must set the following environment variables:
+| Variable             | Default                                                | Description                 |
+| -------------------- | ------------------------------------------------------ | --------------------------- |
+| `REDIS_URL`          | `redis://127.0.0.1:6379/0`                             | Redis connection URL        |
+| `POSTGRES_URL`       | `postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow` | PostgreSQL connection URL   |
+| `TELEGRAM_BOT_TOKEN` | —                                                      | Required for alerts         |
+| `TELEGRAM_CHAT_ID`   | —                                                      | Telegram chat ID for alerts |
 
-- `TELEGRAM_BOT_TOKEN`: Not required for the basic pipeline, but needed if alerts are enabled.
-- `TELEGRAM_CHAT_ID`: The chat ID to send alerts to.
+## Variable Syntax Examples
+
+This example demonstrates multiple variable syntaxes:
+
+| Syntax            | Example                                  | Description                        |
+| ----------------- | ---------------------------------------- | ---------------------------------- |
+| `${VAR:-default}` | `${REDIS_URL:-redis://127.0.0.1:6379/0}` | Config-time env var with default   |
+| `$META.field`     | `$META.source_node`                      | Access message metadata at runtime |
+| `$VAR`            | `$NOW`, `$TIMESTAMP`                     | Built-in variables                 |
+| `$.path`          | `$.data[0].symbol`                       | JSONPath for payload extraction    |
+| `{{ }}`           | `crypto:{{ $.name }}`                    | Template interpolation             |

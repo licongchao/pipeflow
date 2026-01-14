@@ -37,43 +37,44 @@ system:
     # Default: <dir>/system_notify.jsonl
     # notify: "data/system_notify.jsonl"
 
-  # System notify silence defaults
+  # System notify defaults
   notify:
+    # Silence configuration - suppress repeated alerts
     silence:
       window: 2h
       backend: redis
       redis:
-        url: "redis://127.0.0.1:6379/0"
+        url: "${REDIS_URL:-redis://127.0.0.1:6379/1}"
         key_prefix: "pipeflow:notify:silence:"
+    # Active window configuration - only send notifications during this time
+    active_window:
+      start: "07:00"
+      end: "23:00"
+      timezone: "Asia/Shanghai"
+      days: [mon, tue, wed, thu, fri]
+      bypass_severity: critical # Critical alerts bypass the window
 
 # ---------------------------------------------------------------------------
 # Sinks: Redis and PostgreSQL metrics
 # ---------------------------------------------------------------------------
 pipeline:
   sinks:
-    - id: redis_prices
+    - id: redis_metrics
       type: redis
       config:
-        url: "redis://127.0.0.1:6379/0"
-        ttl: "120s"
+        url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
+        ttl:
+          from: "{{ $.META.tags.interval }}"
+          default: "24h"
         key:
-          from: "crypto:price:{{ $.name }}"
-        value:
-          from: "$"
-    - id: redis_fng
-      type: redis
-      config:
-        url: "redis://127.0.0.1:6379/0"
-        ttl: "6m"
-        key:
-          value: "crypto:fng:latest"
+          from: "crypto:{{ $.name }}"
         value:
           from: "$"
     - id: pg_metrics
       type: sql
       config:
         driver: postgres
-        connection: "postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow"
+        connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
         table: metrics
         columns:
           - name: name
@@ -84,12 +85,17 @@ pipeline:
             from: "$.value"
           - name: source
             from: "$.source"
-          - name: timestamp
+          - name: metric_timestamp
             from: "$.timestamp"
             type: bigint
+          - name: crawl_time
+            value: "$NOW"
+            type: timestamptz
           - name: tags
             from: "$.tags"
             type: jsonb
+          - name: pipeline_source
+            from: "$META.source_node"
     - id: telegram_alert
       type: notify
       config:
@@ -97,17 +103,14 @@ pipeline:
         bot_token: "${TELEGRAM_BOT_TOKEN}"
         chat_id: "${TELEGRAM_CHAT_ID}"
         parse_mode: "HTML"
+        min_severity: warning # Only send warning level and above
         silence:
-          key: "{{ $.alert_key }}"
+          key: "{{ $.name }}"
         message: |
           <b>🔔 Crypto Alert</b>
-          <i>Market signal detected</i>
 
           <b>Severity</b>: <code>{{ $.severity }}</code>
-          <b>Labels</b>
-          <pre>{{ $.labels_text }}</pre>
 
-          <b>Alert</b>
-          {{ $.alert_message }}
+          {{ $.message }}
 
-          <b>Time (s)</b>: <code>{{ $.alert_time }}</code>
+          <b>Time</b>: <code>{{ $.alert_time }}</code>

@@ -204,3 +204,65 @@ pipeline:
 
     harness.shutdown(default_test_timeout()).await;
 }
+
+/// Test active_window bypass_severity allows high-severity alerts through immediately.
+#[tokio::test]
+async fn notify_active_window_bypass_severity_e2e() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
+    let server = wiremock::MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/notify"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    // Configure active_window with a window that is never active (00:00-00:01)
+    // but bypass_severity=warning so Warning+ alerts go through immediately
+    let yaml = format!(
+        r#"
+system:
+  notify:
+    active_window:
+      start: "00:00"
+      end: "00:01"
+      bypass_severity: warning
+pipeline:
+  transforms:
+    - id: notify_passthrough
+      inputs: [source::system::notify]
+      outputs: [notify_webhook]
+      steps: []
+
+  sinks:
+    - id: notify_webhook
+      type: notify
+      config:
+        provider: webhook
+        url: "{}/notify"
+        body: full
+"#,
+        server.uri()
+    );
+
+    let harness = SystemSourceHarness::new(&yaml).await;
+
+    // Send a Warning-level alert (should bypass the window)
+    let notify = Notify::new("test_alert", NotifySeverity::Warning, "bypass test");
+    let _ = harness.channels.notify.send(notify).await;
+
+    wait_for_requests(&server, 1, default_test_timeout()).await;
+    let requests = server
+        .received_requests()
+        .await
+        .expect("Failed to read requests");
+    assert_eq!(
+        requests.len(),
+        1,
+        "Warning alert should bypass the active window"
+    );
+
+    harness.shutdown(default_test_timeout()).await;
+}

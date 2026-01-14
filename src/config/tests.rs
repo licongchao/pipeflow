@@ -509,6 +509,36 @@ pipeline: {}
 }
 
 #[test]
+fn test_validate_rejects_system_notify_active_window_missing_end() {
+    let yaml = r#"
+system:
+  notify:
+    active_window:
+      start: "08:00"
+pipeline: {}
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let err = config.validate().unwrap_err().to_string();
+    assert!(err.contains("system.notify.active_window.end"));
+}
+
+#[test]
+fn test_validate_rejects_system_notify_active_window_invalid_timezone() {
+    let yaml = r#"
+system:
+  notify:
+    active_window:
+      start: "08:00"
+      end: "22:00"
+      timezone: "Not/AZone"
+pipeline: {}
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    let err = config.validate().unwrap_err().to_string();
+    assert!(err.contains("system.notify.active_window.timezone"));
+}
+
+#[test]
 fn test_source_config_output_buffer_size() {
     let yaml = r#"
 pipeline:

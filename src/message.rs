@@ -60,6 +60,12 @@ impl Message {
             payload,
         }
     }
+
+    /// Add a tag to the message metadata (builder pattern)
+    pub fn with_tag(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.meta = self.meta.with_tag(key, value);
+        self
+    }
 }
 
 impl MessageMeta {

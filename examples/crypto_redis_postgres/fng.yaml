@@ -2,11 +2,11 @@
 # Fear & Greed Index Pipeline
 # =============================================================================
 #
-# Fetches the Crypto Fear & Greed Index from alternative.me every 3 minutes.
-# - Writes normalized FNG data to Redis (TTL 6m)
+# Fetches the Crypto Fear & Greed Index from alternative.me every 20 minutes.
+# - Writes normalized FNG data to Redis
 # - Writes FNG metric to PostgreSQL metrics table
 #
-# Redis key: crypto:fng:latest
+# Redis key: crypto:fear_greed_index
 #
 pipeline:
   # ---------------------------------------------------------------------------
@@ -17,7 +17,7 @@ pipeline:
       type: http_client
       config:
         url: "https://api.alternative.me/fng/"
-        schedule: "*/3 * * * *"
+        schedule: "*/20 * * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null
@@ -29,12 +29,14 @@ pipeline:
     # Normalize for metrics
     - id: normalize_fng_metric
       inputs: [fng_api]
-      outputs: [pg_metrics, redis_fng]
+      outputs: [pg_metrics, redis_metrics]
       steps:
         - type: remap
           config:
             keep_unmapped: false
             mappings:
+              - from: "360s"
+                to: "$.ttl"
               - from: "fear_greed_index"
                 to: "$.name"
               - from: "index"
@@ -47,14 +49,17 @@ pipeline:
                 to: "$.source"
               - from: "$.data[0].value_classification"
                 to: "$.tags.classification"
+              - from: "$META.source_node"
+                to: "$.tags.node"
         # Parse value and timestamp from string to number (FNG API returns them as strings)
         - type: compute
           config:
             expression: "$.value + 0"
             output: "$.value"
+        # Convert timestamp from seconds to milliseconds (FNG API returns seconds, price APIs use ms)
         - type: compute
           config:
-            expression: "$.timestamp + 0"
+            expression: "$.timestamp * 1000"
             output: "$.timestamp"
 
     # FNG Alert: Filter for extreme values
@@ -77,20 +82,13 @@ pipeline:
           config:
             keep_unmapped: true
             mappings:
-              - from: "$TIMESTAMP"
+              - from: "$NOW"
                 to: "$.alert_time"
+              - from: "$TIMESTAMP"
+                to: "$.timestamp"
               - from: "🚨 FNG Alert\n<b>Classification</b>: {{ $.tags.classification }}\n<b>Index</b>: {{ $.value }}"
-                to: "$.alert_message"
+                to: "$.message"
               - from: "warning"
                 to: "$.severity"
-              - from: "fng_alert"
-                to: "$.alert_key"
-              - from: "$.tags.classification"
-                to: "$.labels.classification"
-              - from: "classification: {{ $.tags.classification }}"
-                to: "$.labels_text"
-        - type: compute
-          config:
-            expression: "$.alert_time / 1000"
-            output: "$.alert_time"
-            precision: 0
+              - from: "fng"
+                to: "$.name"

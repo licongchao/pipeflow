@@ -356,6 +356,12 @@ pub struct HttpClientSource {
     expect_body: Option<CompiledExpectBody>,
 }
 
+/// Check if a host refers to loopback (localhost or 127.0.0.1/::1).
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 impl HttpClientSource {
     /// Create a new HTTP client source
     pub fn new(id: impl Into<String>, config: HttpClientConfig) -> Result<Self> {
@@ -370,15 +376,7 @@ impl HttpClientSource {
         //
         // We only bypass proxies for loopback destinations; non-loopback URLs keep
         // default proxy behavior.
-        let bypass_proxy = parsed_url
-            .host_str()
-            .map(|host| {
-                if host.eq_ignore_ascii_case("localhost") {
-                    return true;
-                }
-                host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-            })
-            .unwrap_or(false);
+        let bypass_proxy = parsed_url.host_str().is_some_and(is_loopback_host);
 
         let mut builder = Client::builder().timeout(Duration::from_secs(30));
         if cfg!(test) || bypass_proxy {
@@ -517,7 +515,24 @@ impl HttpClientSource {
     async fn fetch_and_send(&self, sender: &MessageSender) -> bool {
         match self.fetch().await {
             Ok(payload) => {
-                let message: SharedMessage = Arc::new(Message::new(&self.id, payload));
+                let message: SharedMessage = Arc::new(
+                    Message::new(&self.id, payload)
+                        .with_tag(
+                            "interval",
+                            if self.schedule.is_some() {
+                                "".to_string()
+                            } else {
+                                humantime::format_duration(self.config.interval).to_string()
+                            },
+                        )
+                        .with_tag(
+                            "schedule",
+                            self.schedule
+                                .as_ref()
+                                .map(|s| s.to_string())
+                                .unwrap_or_default(),
+                        ),
+                );
                 if sender.send(message).is_err() {
                     // `broadcast::Sender::send` fails when there are no active receivers.
                     // In this engine, that typically means the pipeline has no sinks wired
@@ -551,13 +566,32 @@ impl Source for HttpClientSource {
         sender: MessageSender,
         mut shutdown: broadcast::Receiver<()>,
     ) -> Result<()> {
-        tracing::info!(
-            source_id = %self.id,
-            url = %self.config.url,
-            interval = ?self.config.interval,
-            schedule = ?self.config.schedule,
-            "HTTP client source started"
-        );
+        // Warn if both schedule and interval are configured
+        if self.schedule.is_some() {
+            tracing::info!(
+                source_id = %self.id,
+                url = %self.config.url,
+                schedule = ?self.config.schedule,
+                "HTTP client source started with schedule"
+            );
+
+            // interval is always present (has default), so we only warn if user explicitly
+            // set a non-default interval alongside schedule
+            if self.config.interval != Duration::from_secs(60) {
+                tracing::warn!(
+                    source_id = %self.id,
+                    interval = ?self.config.interval,
+                    "Both 'schedule' and 'interval' configured; 'interval' will be ignored, using 'schedule'"
+                );
+            }
+        } else {
+            tracing::info!(
+                source_id = %self.id,
+                url = %self.config.url,
+                interval = ?self.config.interval,
+                "HTTP client source started with interval"
+            );
+        }
 
         if let Some(ref schedule) = self.schedule {
             loop {
@@ -1523,5 +1557,54 @@ mod tests {
             source.headers.get(reqwest::header::ACCEPT).unwrap(),
             "application/xml"
         );
+    }
+    #[tokio::test]
+    async fn test_schedule_interval_tag() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        Mock::given(method("GET"))
+            .and(path("/data"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "value": 1
+            })))
+            .mount(&mock_server)
+            .await;
+
+        // Case 1: With schedule (interval tag should be empty)
+        let config_scheduled = HttpClientConfig {
+            url: format!("{}/data", mock_server.uri()),
+            schedule: Some("0 0 * * *".to_string()),
+            ..Default::default()
+        };
+        let source_scheduled = HttpClientSource::new("test_scheduled", config_scheduled).unwrap();
+        let (tx, mut rx) = broadcast::channel(1);
+        let sender = MessageSender::new(tx, None);
+
+        // Force a fetch
+        source_scheduled.fetch_and_send(&sender).await;
+        let msg = rx.recv().await.unwrap();
+        assert_eq!(msg.meta.tags.get("interval").map(|s| s.as_str()), Some(""));
+        assert!(!msg.meta.tags.get("schedule").unwrap().is_empty());
+
+        // Case 2: Without schedule (interval tag should be populated)
+        let config_interval = HttpClientConfig {
+            url: format!("{}/data", mock_server.uri()),
+            interval: Duration::from_secs(60),
+            ..Default::default()
+        };
+        let source_interval = HttpClientSource::new("test_interval", config_interval).unwrap();
+        let (tx2, mut rx2) = broadcast::channel(1);
+        let sender2 = MessageSender::new(tx2, None);
+
+        // Force a fetch
+        source_interval.fetch_and_send(&sender2).await;
+        let msg2 = rx2.recv().await.unwrap();
+        assert_eq!(
+            msg2.meta.tags.get("interval").map(|s| s.as_str()),
+            Some("1m")
+        );
+        assert_eq!(msg2.meta.tags.get("schedule").map(|s| s.as_str()), Some(""));
     }
 }

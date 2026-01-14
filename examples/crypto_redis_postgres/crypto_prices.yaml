@@ -6,7 +6,7 @@
 # - Writes normalized price data to Redis (TTL 120s)
 # - Writes price metrics to PostgreSQL metrics table
 #
-# Redis keys: crypto:price:BTC, crypto:price:ETH, crypto:price:SOL
+# Redis keys: crypto:BTC, crypto:ETH, crypto:SOL
 #
 pipeline:
   # ---------------------------------------------------------------------------
@@ -47,7 +47,7 @@ pipeline:
     # Normalize for PostgreSQL metrics: price_usd
     - id: normalize_price_metric_usd
       inputs: [btc_api, eth_api, sol_api]
-      outputs: [pg_metrics, redis_prices]
+      outputs: [pg_metrics, redis_metrics]
       steps:
         - type: remap
           config:
@@ -67,11 +67,13 @@ pipeline:
                 to: "$.tags.symbol"
               - from: "$.data[0].name"
                 to: "$.tags.name"
+              - from: "$META.source_node"
+                to: "$.tags.node"
 
     # -------------------------------------------------------------------------
     # Price Alerts
     # -------------------------------------------------------------------------
-    # BTC Price Alert: > 92000 or < 90000
+    # BTC Price Alert: > 95000 or < 90000
     - id: btc_price_alert
       inputs: [btc_api]
       outputs: [telegram_alert]
@@ -90,7 +92,7 @@ pipeline:
             conditions:
               - field: "$.price"
                 operator: gt
-                value: 92000
+                value: 95000
               - field: "$.price"
                 operator: lt
                 value: 90000
@@ -98,25 +100,18 @@ pipeline:
           config:
             keep_unmapped: true
             mappings:
-              - from: "$.symbol"
-                to: "$.labels.symbol"
-              - from: "$TIMESTAMP"
+              - from: "$NOW"
                 to: "$.alert_time"
-              - from: "🚨 BTC Price Alert\n<b>Price</b>: ${{ $.price }}\n<b>Threshold</b>: $90,000 - $92,000"
-                to: "$.alert_message"
-              - from: "symbol: {{ $.symbol }}"
-                to: "$.labels_text"
+              - from: "$TIMESTAMP"
+                to: "$.timestamp"
+              - from: "🚨 Price Alert: {{ $.symbol }}\n<b>Current Price</b>: ${{ $.price }}\n<b>Threshold Range</b>: $90,000 - $95,000"
+                to: "$.message"
               - from: "warning"
                 to: "$.severity"
-              - from: "btc_price_alert"
-                to: "$.alert_key"
-        - type: compute
-          config:
-            expression: "$.alert_time / 1000"
-            output: "$.alert_time"
-            precision: 0
+              - from: "btc_price"
+                to: "$.name"
 
-    # ETH Price Alert: > 3200 or < 3100
+    # ETH Price Alert: > 3300 or < 3000
     - id: eth_price_alert
       inputs: [eth_api]
       outputs: [telegram_alert]
@@ -135,28 +130,21 @@ pipeline:
             conditions:
               - field: "$.price"
                 operator: gt
-                value: 3200
+                value: 3300
               - field: "$.price"
                 operator: lt
-                value: 3100
+                value: 3000
         - type: remap
           config:
             keep_unmapped: true
             mappings:
-              - from: "$.symbol"
-                to: "$.labels.symbol"
-              - from: "$TIMESTAMP"
+              - from: "$NOW"
                 to: "$.alert_time"
-              - from: "🚨 ETH Price Alert\n<b>Price</b>: ${{ $.price }}\n<b>Threshold</b>: $3,100 - $3,200"
-                to: "$.alert_message"
-              - from: "symbol: {{ $.symbol }}"
-                to: "$.labels_text"
+              - from: "$TIMESTAMP"
+                to: "$.timestamp"
+              - from: "🚨 Price Alert: {{ $.symbol }}\n<b>Current Price</b>: ${{ $.price }}\n<b>Threshold Range</b>: $3,000 - $3,300"
+                to: "$.message"
               - from: "warning"
                 to: "$.severity"
-              - from: "eth_price_alert"
-                to: "$.alert_key"
-        - type: compute
-          config:
-            expression: "$.alert_time / 1000"
-            output: "$.alert_time"
-            precision: 0
+              - from: "eth_price"
+                to: "$.name"

@@ -1,5 +1,7 @@
 //! Configuration parsing
 
+use chrono::NaiveTime;
+use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -238,6 +240,9 @@ impl Config {
                     ));
                 }
             }
+        }
+        if let Some(active_window) = &self.system.notify.active_window {
+            validate_notify_active_window("system.notify.active_window", active_window)?;
         }
 
         let mut ids: HashSet<&str> = HashSet::new();
@@ -577,6 +582,9 @@ pub struct SystemNotifyConfig {
     /// Default notify silence settings
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silence: Option<SystemNotifySilenceConfig>,
+    /// Default notify active window settings
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_window: Option<SystemNotifyActiveWindowConfig>,
 }
 
 impl SystemNotifyConfig {
@@ -588,6 +596,88 @@ impl SystemNotifyConfig {
             } else {
                 self.silence = Some(other_silence.clone());
             }
+        }
+        if let Some(other_window) = &other.active_window {
+            if let Some(current) = &mut self.active_window {
+                current.merge(other_window);
+            } else {
+                self.active_window = Some(other_window.clone());
+            }
+        }
+    }
+}
+
+/// Days of week for notify active window configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotifyActiveWindowDay {
+    /// Monday.
+    Mon,
+    /// Tuesday.
+    Tue,
+    /// Wednesday.
+    Wed,
+    /// Thursday.
+    Thu,
+    /// Friday.
+    Fri,
+    /// Saturday.
+    Sat,
+    /// Sunday.
+    Sun,
+}
+
+impl NotifyActiveWindowDay {
+    /// Convert to chrono weekday.
+    pub fn weekday(self) -> chrono::Weekday {
+        match self {
+            NotifyActiveWindowDay::Mon => chrono::Weekday::Mon,
+            NotifyActiveWindowDay::Tue => chrono::Weekday::Tue,
+            NotifyActiveWindowDay::Wed => chrono::Weekday::Wed,
+            NotifyActiveWindowDay::Thu => chrono::Weekday::Thu,
+            NotifyActiveWindowDay::Fri => chrono::Weekday::Fri,
+            NotifyActiveWindowDay::Sat => chrono::Weekday::Sat,
+            NotifyActiveWindowDay::Sun => chrono::Weekday::Sun,
+        }
+    }
+}
+
+/// System-level active window configuration for notify sinks.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemNotifyActiveWindowConfig {
+    /// Window start time (HH:MM)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
+    /// Window end time (HH:MM)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
+    /// Optional timezone (IANA name, e.g. Asia/Shanghai)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    /// Optional active days list (defaults to all days)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<Vec<NotifyActiveWindowDay>>,
+    /// Severity threshold to bypass the active window
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_severity: Option<crate::source::system::NotifySeverity>,
+}
+
+impl SystemNotifyActiveWindowConfig {
+    fn merge(&mut self, other: &SystemNotifyActiveWindowConfig) {
+        if other.start.is_some() {
+            self.start = other.start.clone();
+        }
+        if other.end.is_some() {
+            self.end = other.end.clone();
+        }
+        if other.timezone.is_some() {
+            self.timezone = other.timezone.clone();
+        }
+        if other.days.is_some() {
+            self.days = other.days.clone();
+        }
+        if other.bypass_severity.is_some() {
+            self.bypass_severity = other.bypass_severity;
         }
     }
 }
@@ -663,6 +753,69 @@ impl SystemNotifySilenceRedisConfig {
 
 fn default_silence_redis_prefix() -> String {
     "pipeflow:notify:silence:".to_string()
+}
+
+fn validate_notify_active_window(
+    label: &str,
+    config: &SystemNotifyActiveWindowConfig,
+) -> Result<()> {
+    let start = config.start.as_deref().ok_or_else(|| {
+        Error::config(format!(
+            "{}.start is required when active_window is set",
+            label
+        ))
+    })?;
+    let end = config.end.as_deref().ok_or_else(|| {
+        Error::config(format!(
+            "{}.end is required when active_window is set",
+            label
+        ))
+    })?;
+
+    let start_time = parse_notify_active_window_time(&format!("{}.start", label), start)?;
+    let end_time = parse_notify_active_window_time(&format!("{}.end", label), end)?;
+    if start_time == end_time {
+        return Err(Error::config(format!(
+            "{}.start and {}.end must not be equal",
+            label, label
+        )));
+    }
+
+    if let Some(tz) = config.timezone.as_deref() {
+        if tz.trim().is_empty() {
+            return Err(Error::config(format!(
+                "{}.timezone must be non-empty",
+                label
+            )));
+        }
+        tz.parse::<Tz>().map_err(|e| {
+            Error::config(format!(
+                "{}.timezone has invalid value '{}': {}",
+                label, tz, e
+            ))
+        })?;
+    }
+
+    if let Some(days) = config.days.as_ref()
+        && days.is_empty()
+    {
+        return Err(Error::config(format!("{}.days must not be empty", label)));
+    }
+
+    Ok(())
+}
+
+fn parse_notify_active_window_time(label: &str, value: &str) -> Result<NaiveTime> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(Error::config(format!("{} must be non-empty", label)));
+    }
+    NaiveTime::parse_from_str(trimmed, "%H:%M").map_err(|e| {
+        Error::config(format!(
+            "{} must be in HH:MM format (got '{}'): {}",
+            label, value, e
+        ))
+    })
 }
 
 /// Source configuration

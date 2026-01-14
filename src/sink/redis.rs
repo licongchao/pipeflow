@@ -67,6 +67,26 @@ impl RedisValueConfig {
     }
 }
 
+/// Configuration for Redis key TTL (Time To Live).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RedisTtlConfig {
+    /// Static string duration (e.g. "60s")
+    Static(String),
+    /// Dynamic configuration object
+    Dynamic(RedisTtlOptions),
+}
+
+/// Options for dynamic TTL configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedisTtlOptions {
+    /// Source field path or template string
+    pub from: String,
+    /// Default duration if value is missing/empty (e.g. "60s")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+}
+
 /// Redis sink configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RedisSinkConfig {
@@ -86,13 +106,10 @@ pub struct RedisSinkConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<RedisValueConfig>,
 
-    /// Optional TTL for SETEX (e.g. "30s", "5m")
-    #[serde(
-        default,
-        with = "humantime_serde::option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub ttl: Option<Duration>,
+    /// Optional TTL for SETEX
+    /// Can be a static string (e.g. "30s") or a dynamic object
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<RedisTtlConfig>,
 }
 
 impl RedisSinkConfig {
@@ -116,12 +133,79 @@ impl RedisSinkConfig {
             ));
         }
 
-        if let Some(ttl) = self.ttl
-            && ttl.as_secs() == 0
-        {
-            return Err(Error::config("redis sink requires 'ttl' to be at least 1s"));
+        // Validate TTL config if present
+        if let Some(ttl_config) = &self.ttl {
+            match ttl_config {
+                RedisTtlConfig::Static(s) => {
+                    let d = humantime::parse_duration(s).map_err(|e| {
+                        Error::config(format!("redis sink has invalid 'ttl': {}", e))
+                    })?;
+                    if d.as_secs() == 0 {
+                        return Err(Error::config("redis sink requires 'ttl' to be at least 1s"));
+                    }
+                }
+                RedisTtlConfig::Dynamic(opts) => {
+                    if opts.from.trim().is_empty() {
+                        return Err(Error::config(
+                            "redis sink 'ttl.from' cannot be empty in dynamic mode",
+                        ));
+                    }
+                    if let Some(def) = &opts.default {
+                        let d = humantime::parse_duration(def).map_err(|e| {
+                            Error::config(format!("redis sink has invalid 'ttl.default': {}", e))
+                        })?;
+                        if d.as_secs() == 0 {
+                            return Err(Error::config(
+                                "redis sink requires 'ttl.default' to be at least 1s",
+                            ));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
+    }
+}
+
+/// Pre-compiled TTL configuration
+struct CompiledTtl {
+    source: ValueSource,
+    default: Option<Duration>,
+}
+
+impl CompiledTtl {
+    fn resolve(&self, msg: &SharedMessage) -> Result<Option<Duration>> {
+        let value = self.source.resolve(msg.as_ref());
+
+        // Handle null/empty by checking default
+        if (value.is_null() && self.source.should_skip_null())
+            || (value.is_string() && value.as_str().unwrap().trim().is_empty())
+        {
+            return Ok(self.default);
+        }
+
+        let s = if let Some(s) = value.as_str() {
+            s
+        } else {
+            return Err(Error::sink(format!(
+                "TTL resolved to non-string value: {}",
+                value
+            )));
+        };
+
+        // If explicitly empty string returned, respect default
+        if s.trim().is_empty() {
+            return Ok(self.default);
+        }
+
+        let d = humantime::parse_duration(s)
+            .map_err(|e| Error::sink(format!("Failed to parse TTL duration '{}': {}", s, e)))?;
+
+        if d.as_secs() == 0 {
+            return Err(Error::sink("TTL must be at least 1s"));
+        }
+
+        Ok(Some(d))
     }
 }
 
@@ -131,7 +215,7 @@ pub struct RedisSink {
     key: Option<ValueSource>,
     value: Option<ValueSource>,
     items: Option<ValueSource>,
-    ttl: Option<Duration>,
+    ttl: Option<CompiledTtl>,
     connection: Mutex<ConnectionManager>,
 }
 
@@ -142,20 +226,28 @@ impl RedisSink {
         let mut config = config;
         config.validate_and_normalize()?;
 
-        let key = if let Some(k) = config.key {
-            Some(k.compile()?)
-        } else {
-            None
-        };
+        let key = config.key.map(|k| k.compile()).transpose()?;
+        let value = config.value.map(|v| v.compile()).transpose()?;
+        let items = config.items.map(|i| i.compile()).transpose()?;
 
-        let value = if let Some(v) = config.value {
-            Some(v.compile()?)
-        } else {
-            None
-        };
-
-        let items = if let Some(i) = config.items {
-            Some(i.compile()?)
+        let ttl = if let Some(ttl_config) = config.ttl {
+            match ttl_config {
+                RedisTtlConfig::Static(s) => {
+                    // We already validated this in normalize
+                    let d = humantime::parse_duration(&s).unwrap();
+                    Some(CompiledTtl {
+                        source: ValueSource::Static(Value::String(s)),
+                        default: Some(d),
+                    })
+                }
+                RedisTtlConfig::Dynamic(opts) => {
+                    let source = ValueSource::compile(Some(&opts.from), None)?;
+                    let default = opts
+                        .default
+                        .map(|def| humantime::parse_duration(&def).unwrap());
+                    Some(CompiledTtl { source, default })
+                }
+            }
         } else {
             None
         };
@@ -171,7 +263,7 @@ impl RedisSink {
             key,
             value,
             items,
-            ttl: config.ttl,
+            ttl,
             connection: Mutex::new(connection),
         })
     }
@@ -218,6 +310,13 @@ impl Sink for RedisSink {
         let msg_ref = msg.as_ref();
         let mut conn = self.connection.lock().await;
 
+        // Resolve TTL once per message
+        let ttl_duration = if let Some(ttl_compiler) = &self.ttl {
+            ttl_compiler.resolve(&msg)?
+        } else {
+            None
+        };
+
         if let Some(items_source) = &self.items {
             // Batch Mode
             let items_val = items_source.resolve(msg_ref);
@@ -229,8 +328,8 @@ impl Sink for RedisSink {
                 return Ok(());
             }
 
-            if let Some(ttl) = self.ttl {
-                // Pipeline with SETEX (TTL validated in validate_and_normalize)
+            if let Some(ttl) = ttl_duration {
+                // Pipeline with SETEX
                 let ttl_secs = ttl.as_secs();
                 let mut pipe = redis::pipe();
                 for (k, v) in items_obj {
@@ -257,8 +356,7 @@ impl Sink for RedisSink {
             let key = Self::resolve_string(key_source, msg_ref, "key", false)?;
             let value = Self::resolve_string(value_source, msg_ref, "value", true)?;
 
-            if let Some(ttl) = self.ttl {
-                // TTL validated in validate_and_normalize
+            if let Some(ttl) = ttl_duration {
                 let _: () = conn
                     .set_ex(key, value, ttl.as_secs())
                     .await
@@ -307,7 +405,7 @@ mod tests {
                 from: Some("$".into()),
                 value: None,
             }),
-            ttl: Some(Duration::from_secs(60)),
+            ttl: Some(RedisTtlConfig::Static("60s".to_string())),
         };
         config.validate_and_normalize().unwrap();
     }
@@ -355,10 +453,31 @@ mod tests {
                 from: Some("$".into()),
                 value: None,
             }),
-            ttl: Some(Duration::from_secs(0)),
+            ttl: Some(RedisTtlConfig::Static("0s".to_string())),
         };
 
         let err = config.validate_and_normalize().unwrap_err();
         assert!(err.to_string().contains("redis sink requires 'ttl'"));
+    }
+
+    #[test]
+    fn test_redis_sink_config_dynamic_ttl_valid() {
+        let mut config = RedisSinkConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some(RedisValueConfig {
+                from: Some("k".into()),
+                value: None,
+            }),
+            value: Some(RedisValueConfig {
+                from: Some("v".into()),
+                value: None,
+            }),
+            items: None,
+            ttl: Some(RedisTtlConfig::Dynamic(RedisTtlOptions {
+                from: "{{ $.ttl }}".into(),
+                default: Some("60s".into()),
+            })),
+        };
+        config.validate_and_normalize().unwrap();
     }
 }

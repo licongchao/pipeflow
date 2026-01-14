@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS metrics (
   unit TEXT NOT NULL,
   value NUMERIC(24, 8) NOT NULL,
   source TEXT NOT NULL,
-  timestamp BIGINT,
-  tags JSONB
+  crawl_time TIMESTAMPTZ,
+  metric_timestamp BIGINT,
+  tags JSONB,
+  pipeline_source TEXT
 );

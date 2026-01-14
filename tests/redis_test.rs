@@ -11,7 +11,7 @@ use pipeflow::message::Message;
 #[cfg(feature = "redis")]
 use pipeflow::sink::Sink;
 #[cfg(feature = "redis")]
-use pipeflow::sink::redis::{RedisSink, RedisSinkConfig, RedisValueConfig};
+use pipeflow::sink::redis::{RedisSink, RedisSinkConfig, RedisTtlConfig, RedisValueConfig};
 #[cfg(feature = "redis")]
 use pipeflow::source::redis::RedisSourceConfig;
 #[cfg(feature = "redis")]
@@ -46,7 +46,7 @@ async fn test_redis_sink_source_roundtrip() -> anyhow::Result<()> {
             value: None,
         }),
         items: None,
-        ttl: Some(Duration::from_secs(30)),
+        ttl: Some(RedisTtlConfig::Static("30s".to_string())),
     };
 
     let sink = RedisSink::new("redis_sink", sink_config).await?;

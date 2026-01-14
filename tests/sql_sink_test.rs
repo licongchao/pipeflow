@@ -281,8 +281,8 @@ pipeline:
             .expect("Row should exist after first insert");
     pool.close().await;
 
-    // Ensure time moves forward for updated_at
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // Ensure time moves forward for updated_at (need >1s since $NOW is second-precision)
+    tokio::time::sleep(Duration::from_millis(1100)).await;
 
     // Second run: UPSERT (update should NOT change created_at)
     run_once(&yaml).await;
