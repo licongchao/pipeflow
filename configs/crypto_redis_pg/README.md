@@ -20,21 +20,19 @@ Pipeline configuration files are organized by data flow:
 ## Start Dependencies
 
 ```bash
-docker compose -f examples/crypto_redis_postgres/docker-compose.yml up -d
+docker compose -f docker-compose.yml up -d
 ```
 
 ## Create Tables
 
 ```bash
-PGPASSWORD=pipeflow psql \
-  -h 127.0.0.1 -U pipeflow -d pipeflow \
-  -f examples/crypto_redis_postgres/schema.sql
+PGPASSWORD=pipeflow psql -h 127.0.0.1 -U pipeflow -d pipeflow -f schema.sql
 ```
 
 ## Run Pipeline
 
 ```bash
-cargo run --all-features -- run examples/crypto_redis_postgres/
+cargo run --all-features -- run .
 ```
 
 ## Redis Key Conventions
@@ -45,8 +43,8 @@ cargo run --all-features -- run examples/crypto_redis_postgres/
 
 ## Database Table Description
 
-- `metrics`: Unified metrics table with `name`/`unit`/`value`, JSON `tags` for asset metadata (e.g., symbol, pair),
-  and `pipeline_source` to track which transform node generated the data (using `$META.source_node`).
+- `metrics`: Unified metrics table with `name`/`unit`/`value`, `category` for indicator classification,
+  and JSON `tags` for asset metadata (e.g., symbol, pair).
 
 ## Collection Description
 

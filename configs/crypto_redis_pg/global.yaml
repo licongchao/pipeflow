@@ -58,7 +58,72 @@ system:
 # Sinks: Redis and PostgreSQL metrics
 # ---------------------------------------------------------------------------
 pipeline:
+  # ---------------------------------------------------------------------------
+  # Transforms: System Bridges
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: system_event_bridge
+      inputs: ["source::system::event"]
+      outputs: ["pg_system_events"]
+      steps: [] # Pass-through
+
+    - id: system_dlq_bridge
+      inputs: ["source::system::dlq"]
+      outputs: ["pg_system_dlq"]
+      steps: [] # Pass-through
+
+  # ---------------------------------------------------------------------------
+  # Sinks: System and Metrics
+  # ---------------------------------------------------------------------------
   sinks:
+    # -------------------------------------------------------------------------
+    # System Sinks (Postgres)
+    # -------------------------------------------------------------------------
+    - id: pg_system_events
+      type: sql
+      config:
+        driver: postgres
+        connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
+        table: system_events
+        columns:
+          - name: event_time
+            value: "$NOW"
+            type: timestamptz
+          - name: severity
+            value: "INFO"
+          - name: notify_name
+            from: "$.name"
+          - name: status
+            value: "event"
+          - name: message
+            from: "$.payload.error" # Try to extract error if present
+          - name: details
+            from: "$.payload"
+            type: jsonb
+
+    - id: pg_system_dlq
+      type: sql
+      config:
+        driver: postgres
+        connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
+        table: system_dlq
+        columns:
+          - name: event_time
+            value: "$NOW"
+            type: timestamptz
+          - name: notify_name
+            value: "DLQ"
+          - name: severity
+            value: "ERROR"
+          - name: payload
+            from: "$"
+            type: jsonb
+          - name: error_message
+            value: "Message failed processing (check system_events for details)"
+
+    # -------------------------------------------------------------------------
+    # Application Sinks
+    # -------------------------------------------------------------------------
     - id: redis_metrics
       type: redis
       config:
@@ -83,6 +148,8 @@ pipeline:
             from: "$.unit"
           - name: value
             from: "$.value"
+          - name: category
+            from: "$.category"
           - name: source
             from: "$.source"
           - name: metric_timestamp
@@ -94,8 +161,7 @@ pipeline:
           - name: tags
             from: "$.tags"
             type: jsonb
-          - name: pipeline_source
-            from: "$META.source_node"
+
     - id: telegram_alert
       type: notify
       config:

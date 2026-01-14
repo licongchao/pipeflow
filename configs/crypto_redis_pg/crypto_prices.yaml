@@ -61,6 +61,8 @@ pipeline:
                 to: "$.value"
               - from: "$TIMESTAMP"
                 to: "$.timestamp"
+              - from: "crypto_price"
+                to: "$.category"
               - from: "alternative.me"
                 to: "$.source"
               - from: "$.data[0].symbol"

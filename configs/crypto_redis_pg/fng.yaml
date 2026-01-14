@@ -37,7 +37,7 @@ pipeline:
             mappings:
               - from: "360s"
                 to: "$.ttl"
-              - from: "fear_greed_index"
+              - from: "fng"
                 to: "$.name"
               - from: "index"
                 to: "$.unit"
@@ -45,6 +45,8 @@ pipeline:
                 to: "$.value"
               - from: "$.data[0].timestamp"
                 to: "$.timestamp"
+              - from: "fng"
+                to: "$.category"
               - from: "alternative.me"
                 to: "$.source"
               - from: "$.data[0].value_classification"
