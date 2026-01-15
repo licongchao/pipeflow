@@ -20,12 +20,14 @@ Source → Transform → Sink
 - **内置节点**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
+- **管理 API**: 可选的 HTTP API，用于健康检查和指标监控 (`/health`, `/metrics`)
 - **CLI 工具**: `run` (运行), `config validate` (校验), `config show` (查看), `config graph` (图示)
 
 ## 特性标志 (Feature Flags)
 
 Pipeflow 使用 Cargo features 来管理可选依赖。
 
+- `api`: 启用管理 API 服务器。
 - `http-client` (默认): 启用 `http_client` Source 和 Sink。
 - `http-server`: 启用 `http_server` Source。
 - `database`: 启用 `sql` Source 和 Sink。
@@ -59,6 +61,11 @@ cargo add pipeflow
 
 ```yaml
 system:
+  # 管理 API 配置 (可选)
+  api:
+    enabled: true
+    port: 8000
+
   # output_buffer_size: Source/Transform 的广播通道容量 (默认: 1024)
   output_buffer_size: 1024
 

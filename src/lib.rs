@@ -46,6 +46,8 @@
 #![warn(clippy::all)]
 #![deny(unsafe_code)]
 
+#[cfg(feature = "api")]
+pub mod api;
 pub mod common;
 pub mod config;
 pub mod engine;

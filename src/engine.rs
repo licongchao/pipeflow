@@ -906,6 +906,17 @@ impl Engine {
             }
         };
 
+        // Spawn API server
+        #[cfg(feature = "api")]
+        let api_server = if self.config.system.api.enabled() {
+            Some(crate::api::start(
+                self.config.system.api.clone(),
+                Arc::clone(&self.metrics),
+            ))
+        } else {
+            None
+        };
+
         tracing::info!(
             sources = self.sources.len(),
             transforms = self.transforms.len(),
@@ -977,6 +988,11 @@ impl Engine {
 
         // Stop metrics logging
         metrics_logger.abort();
+
+        #[cfg(feature = "api")]
+        if let Some(handle) = api_server {
+            handle.abort();
+        }
 
         // Drop all senders to close channels and unblock receivers
         drop(node_channels);

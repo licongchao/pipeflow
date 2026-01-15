@@ -148,6 +148,7 @@ impl Config {
         }
         self.system.sinks.merge(&other.system.sinks);
         self.system.notify.merge(&other.system.notify);
+        self.system.api.merge(&other.system.api);
 
         // Merge pipeline config
         self.pipeline.sources.extend(other.pipeline.sources);
@@ -544,6 +545,10 @@ pub struct SystemConfig {
     /// System notify defaults
     #[serde(default)]
     pub notify: SystemNotifyConfig,
+
+    /// API server configuration
+    #[serde(default)]
+    pub api: SystemApiConfig,
 }
 
 impl SystemConfig {
@@ -574,6 +579,39 @@ impl SystemConfig {
         self.data_dir
             .clone()
             .unwrap_or_else(|| "./data".to_string())
+    }
+}
+
+/// System API server configuration
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemApiConfig {
+    /// Enable API server (default: false)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// API server port (default: 8000)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+impl SystemApiConfig {
+    /// Get API server enabled status (default: false)
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(false)
+    }
+
+    /// Get API server port with fallback to default (8000)
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or(8000)
+    }
+
+    /// Merge another system API config into this one.
+    pub fn merge(&mut self, other: &SystemApiConfig) {
+        if other.enabled.is_some() {
+            self.enabled = other.enabled;
+        }
+        if other.port.is_some() {
+            self.port = other.port;
+        }
     }
 }
 
@@ -827,5 +865,18 @@ pub struct SinkConfig {
     pub config: serde_yaml::Value,
 }
 
-#[cfg(test)]
-mod tests;
+#[test]
+fn test_system_api_config_merge() {
+    let mut base = SystemApiConfig::default();
+    assert!(!base.enabled());
+    assert_eq!(base.port(), 8000);
+
+    let other = SystemApiConfig {
+        enabled: Some(true),
+        port: Some(9090),
+    };
+
+    base.merge(&other);
+    assert!(base.enabled());
+    assert_eq!(base.port(), 9090);
+}

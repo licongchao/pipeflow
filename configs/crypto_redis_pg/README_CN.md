@@ -36,6 +36,13 @@ PGPASSWORD=pipeflow psql -h 127.0.0.1 -U pipeflow -d pipeflow -f schema.sql
 cargo run --all-features -- run .
 ```
 
+## 管理 API (Management API)
+
+管理 API 已启用，监听端口 8000。
+
+- 健康检查: `http://localhost:8000/health`
+- 指标监控: `http://localhost:8000/metrics`
+
 ## Redis 键命名约定
 
 - 最新价格 (按币种): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)

@@ -20,12 +20,14 @@ Source → Transform → Sink
 - **Built-in Nodes**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
+- **Management API**: Optional HTTP API for health checks and metrics (`/health`, `/metrics`)
 - **CLI**: `run`, `config validate`, `config show`, `config graph`
 
 ## Feature Flags
 
 Pipeflow uses Cargo features to keep optional dependencies behind flags.
 
+- `api`: Enables the management API server.
 - `http-client` (default): Enables the `http_client` source and sink.
 - `http-server`: Enables the `http_server` source.
 - `database`: Enables `sql` source and sink.
@@ -60,6 +62,11 @@ Create a pipeline configuration file `pipeline.yaml`:
 
 ```yaml
 system:
+  # Management API configuration (optional)
+  api:
+    enabled: true
+    port: 8000
+
   # output_buffer_size: broadcast channel capacity for sources/transforms (default: 1024)
   output_buffer_size: 1024
 

@@ -1,6 +1,11 @@
 # This file contains all default system configuration values.
 # You can safely ignore or delete this file if you don't need to override these defaults.
 system:
+  # Management API configuration (optional)
+  api:
+    enabled: true
+    port: 8000
+
   # Output buffer size for broadcast channels
   # Default: 1024
   output_buffer_size: 1024

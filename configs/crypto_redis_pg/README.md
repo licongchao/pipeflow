@@ -37,6 +37,13 @@ PGPASSWORD=pipeflow psql -h 127.0.0.1 -U pipeflow -d pipeflow -f schema.sql
 cargo run --all-features -- run .
 ```
 
+## Management API
+
+The management API is enabled on port 8000.
+
+- Health Check: `http://localhost:8000/health`
+- Metrics: `http://localhost:8000/metrics`
+
 ## Redis Key Conventions
 
 - Latest prices (by coin): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)

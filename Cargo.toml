@@ -66,9 +66,10 @@ humantime = "2.3.0"
 
 [features]
 default = ["http-client", "file", "notify"]
-full = ["http-client", "http-server", "database", "file", "redis", "notify"]
+full = ["http-client", "http-server", "database", "file", "redis", "notify", "api"]
 
 # Sources
+api = ["dep:axum"]
 http-client = ["dep:reqwest", "dep:cron"]
 http-server = ["dep:axum", "dep:reqwest"]
 database = ["dep:sqlx", "dep:cron"]
