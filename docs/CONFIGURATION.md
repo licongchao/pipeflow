@@ -1,5 +1,7 @@
 # Configuration Reference
 
+[中文](CONFIGURATION_CN.md)
+
 This document provides detailed configuration parameters for pipeflow nodes.
 
 ## Variable Syntax
@@ -71,6 +73,31 @@ Used to extract data from the message payload.
 
 - **Syntax**: `$.path.to.field` or `$['path']['to']['field']`
 - **Examples**: `$.user.id`, `$.items[0].name`
+
+## Transform Configuration
+
+### Compute Step
+
+| Parameter    | Default | Description                                                                |
+| ------------ | ------- | -------------------------------------------------------------------------- |
+| `expression` | —       | Math expression (supports `+`, `-`, `*`, `/`, `( )`, values, and JSONPath) |
+| `output`     | —       | JSONPath to write result to                                                |
+| `precision`  | —       | Optional decimal places to round to                                        |
+
+### Hash Step
+
+| Parameter  | Default | Description      |
+| ---------- | ------- | ---------------- |
+| `mappings` | —       | List of mappings |
+
+`mappings` item fields:
+
+| Field   | Default | Description                             |
+| ------- | ------- | --------------------------------------- |
+| `algo`  | —       | Hash algorithm: `md5`, `sha1`, `sha256` |
+| `from`  | —       | Source field JSONPath or template       |
+| `value` | —       | Static value (alternative to `from`)    |
+| `to`    | —       | Target field JSONPath                   |
 
 ## Sink Configuration
 

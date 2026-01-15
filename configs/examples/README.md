@@ -1,5 +1,7 @@
 # Pipeline Examples
 
+[中文文档](README_CN.md)
+
 This directory contains example pipeline configurations demonstrating pipeflow features.
 
 ## Examples by Complexity
@@ -26,9 +28,9 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ### Advanced / Real-World
 
-| File                         | Description                                                                       |
-| ---------------------------- | --------------------------------------------------------------------------------- |
-| `crypto_redis_postgres/`     | Real-world crypto metrics pipeline to Redis and Postgres with tagged metrics.    |
+| File                     | Description                                                                   |
+| ------------------------ | ----------------------------------------------------------------------------- |
+| `crypto_redis_postgres/` | Real-world crypto metrics pipeline to Redis and Postgres with tagged metrics. |
 
 ## How to Run
 

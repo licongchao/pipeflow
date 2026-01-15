@@ -1,5 +1,7 @@
 # pipeflow Design Document
 
+[中文](DESIGN_CN.md)
+
 ## Overview
 
 pipeflow is a lightweight, configuration-driven data pipeline framework for Rust.
@@ -182,11 +184,13 @@ System sources are implicit and do not need to be declared in configuration.
 Transforms use a multi-step pipeline architecture. Each transform contains zero or more
 steps that execute sequentially.
 
-| Step Type | Description              | I/O Ratio | Status      |
-| --------- | ------------------------ | --------- | ----------- |
-| `filter`  | Conditional filtering    | 1:0/1     | Implemented |
-| `remap`   | Field mapping            | 1:1       | Implemented |
-| `window`  | Window-based aggregation | n:1       | Implemented |
+| Step Type | Description               | I/O Ratio | Status      |
+| --------- | ------------------------- | --------- | ----------- |
+| `filter`  | Conditional filtering     | 1:0/1     | Implemented |
+| `remap`   | Field mapping             | 1:1       | Implemented |
+| `window`  | Window-based aggregation  | n:1       | Implemented |
+| `compute` | Math expression eval      | 1:1       | Implemented |
+| `hash`    | Generate deterministic ID | 1:1       | Implemented |
 
 **Configuration Example**:
 

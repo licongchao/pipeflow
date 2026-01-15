@@ -1,5 +1,7 @@
 # Real World Example: Crypto Information Collection
 
+[中文文档](README_CN.md)
+
 This directory provides a complete real-world scenario example: using alternative.me to fetch the latest BTC/ETH/SOL
 prices and writing them to Redis, while also persisting normalized metrics to PostgreSQL; additionally, it fetches
 the Fear & Greed Index, writes it to Redis, and stores it as a metric record.

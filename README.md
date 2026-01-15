@@ -4,6 +4,8 @@
 [![Documentation](https://docs.rs/pipeflow/badge.svg)](https://docs.rs/pipeflow)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+[中文文档](README_CN.md)
+
 A lightweight, configuration-driven data pipeline framework for Rust.
 
 ```text
@@ -18,7 +20,7 @@ Source → Transform → Sink
 - **Built-in Nodes**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
-- **CLI**: `run`, `config validate`, `config show`
+- **CLI**: `run`, `config validate`, `config show`, `config graph`
 
 ## Feature Flags
 
@@ -145,11 +147,13 @@ You can consume a system source in your pipeline by referencing it in a transfor
 
 ### Transforms
 
-| Type     | Description            | I/O   | Status      |
-| -------- | ---------------------- | ----- | ----------- |
-| `remap`  | Field mapping (step)   | 1:1   | Implemented |
-| `filter` | Conditional filtering  | 1:0/1 | Implemented |
-| `window` | Time/count aggregation | n:1   | Implemented |
+| Type      | Description            | I/O   | Status      |
+| --------- | ---------------------- | ----- | ----------- |
+| `remap`   | Field mapping (step)   | 1:1   | Implemented |
+| `filter`  | Conditional filtering  | 1:0/1 | Implemented |
+| `window`  | Time/count aggregation | n:1   | Implemented |
+| `compute` | Math expression eval   | 1:1   | Implemented |
+| `hash`    | Generate hash IDs      | 1:1   | Implemented |
 
 ### Sinks
 
