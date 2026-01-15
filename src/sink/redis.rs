@@ -36,7 +36,7 @@ use tokio::sync::Mutex;
 
 use crate::common::message::{Message, SharedMessage};
 use crate::error::{Error, Result};
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
 
 /// Convert a JSON value to string, preserving string values directly
@@ -306,7 +306,7 @@ impl Sink for RedisSink {
         &self.id
     }
 
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         let msg_ref = msg.as_ref();
         let mut conn = self.connection.lock().await;
 
@@ -325,7 +325,7 @@ impl Sink for RedisSink {
                 .ok_or_else(|| Error::sink("redis sink 'items' must resolve to a JSON object"))?;
 
             if items_obj.is_empty() {
-                return Ok(());
+                return Ok(SinkDecision::default());
             }
 
             if let Some(ttl) = ttl_duration {
@@ -369,7 +369,7 @@ impl Sink for RedisSink {
             }
         }
 
-        Ok(())
+        Ok(SinkDecision::default())
     }
 }
 

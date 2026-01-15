@@ -40,7 +40,7 @@ use tracing::info;
 use crate::common::message::SharedMessage;
 use crate::common::sql::SqlPool;
 use crate::error::{Error, Result};
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
 
 // Re-export SqlDriver for public API
@@ -319,7 +319,7 @@ impl Sink for SqlSink {
     }
 
     #[tracing::instrument(skip(self, msg), fields(sink_id = %self.id, table = %self.table))]
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         // Extract values for all columns using shared ValueSource
         let values: Vec<Value> = self
             .columns
@@ -485,7 +485,7 @@ impl Sink for SqlSink {
             "Inserted row"
         );
 
-        Ok(())
+        Ok(SinkDecision::default())
     }
 }
 

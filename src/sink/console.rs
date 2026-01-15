@@ -14,7 +14,7 @@ use tracing::info;
 
 use crate::common::message::SharedMessage;
 use crate::error::Result;
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 
 /// Output format for the console sink
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,7 +58,7 @@ impl Sink for ConsoleSink {
         &self.id
     }
 
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         let output = match self.config.format {
             OutputFormat::Pretty => {
                 serde_json::to_string_pretty(msg.as_ref()).unwrap_or_else(|_| format!("{:?}", msg))
@@ -76,7 +76,7 @@ impl Sink for ConsoleSink {
         };
 
         println!("{}", output);
-        Ok(())
+        Ok(SinkDecision::default())
     }
 }
 

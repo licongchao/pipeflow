@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 
 /// Built-in system sink ID for Dead Letter Queue output
 pub const DLQ_SINK_ID: &str = "sink::system::dlq";
@@ -151,7 +151,7 @@ impl Sink for SystemSink {
         &self.id
     }
 
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         let json = serde_json::to_string(&*msg).map_err(|e| {
             Error::sink(format!(
                 "System sink '{}' failed to serialize message: {}",
@@ -162,6 +162,6 @@ impl Sink for SystemSink {
         let mut file = self.file.lock().await;
         file.write_all(json.as_bytes()).await?;
         file.write_all(b"\n").await?;
-        Ok(())
+        Ok(SinkDecision::default())
     }
 }

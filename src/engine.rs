@@ -251,6 +251,16 @@ impl Engine {
             .collect()
     }
 
+    /// Build a lookup map from sink ID to sink config for O(1) access.
+    fn build_sink_config_map(&self) -> HashMap<&str, &crate::config::SinkConfig> {
+        self.config
+            .pipeline
+            .sinks
+            .iter()
+            .map(|cfg| (cfg.id.as_str(), cfg))
+            .collect()
+    }
+
     /// Create broadcast channels for all nodes (sources and transforms) that can emit messages.
     /// Uses broadcast channels for fan-out to multiple downstream nodes.
     /// SharedMessage (Arc<Message>) ensures efficient cloning during broadcast.
@@ -297,6 +307,7 @@ impl Engine {
         system_channels: Option<SystemChannels>,
     ) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::new();
+        let source_config_map = self.build_source_config_map();
 
         for (source_id, source) in &self.sources {
             // INVARIANT: create_node_channels() creates a channel for every source in self.sources
@@ -310,13 +321,22 @@ impl Engine {
 
             // Add audit hook if system channels are available
             // Skip audit hooks for system sources to avoid feedback loops
+            // Lookup operation type from config (default to "emit" if not found, e.g. system sources)
             let is_system_source = crate::source::system::is_valid_system_source_id(source_id);
             if !is_system_source && let Some(ref channels) = system_channels {
                 let audit_sender = channels.audit.clone();
                 let source_id_for_audit = source_id.clone();
                 let metrics_for_audit = Arc::clone(&self.metrics);
+
+                // Determine operation name from source type
+                let operation = source_config_map
+                    .get(source_id.as_str())
+                    .map(|cfg| cfg.source_type.as_str())
+                    .unwrap_or("source")
+                    .to_string();
+
                 let audit_hook: AuditHook = Arc::new(move |message_id: &str| {
-                    let audit = Audit::new(&source_id_for_audit, "source", "emit")
+                    let audit = Audit::new(&source_id_for_audit, "source", &operation)
                         .with_message_id(message_id)
                         .success(0); // Source emit doesn't have meaningful duration
                     // Use try_send to avoid blocking in sync context
@@ -415,6 +435,14 @@ impl Engine {
             let channels = system_channels.clone();
             let metrics = Arc::clone(&metrics);
 
+            // Pre-calculate step list for audit labels
+            let step_list = transform_config
+                .steps
+                .iter()
+                .map(|s| s.step_type.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+
             // Check if this transform consumes system sources to prevent feedback loops
             // Computed outside the async block to avoid lifetime issues
             let consumes_system = transform_config.inputs.iter().any(|id| {
@@ -446,10 +474,14 @@ impl Engine {
 
                                     // Send audit record for successful processing (only if not a system transform)
                                     if !consumes_system && let Some(ref ch) = channels {
-                                        let audit =
-                                            Audit::new(&transform_id_clone, "transform", "process")
-                                                .with_message_id(&message_id)
-                                                .success(duration_ms);
+                                        let mut audit = Audit::new(
+                                            &transform_id_clone,
+                                            "transform",
+                                            "transform",
+                                        )
+                                        .with_message_id(&message_id)
+                                        .success(duration_ms);
+                                        audit.labels.insert("steps".to_string(), step_list.clone());
                                         let _ = ch.audit.send(audit).await;
                                     }
 
@@ -477,10 +509,14 @@ impl Engine {
 
                                     if let Some(ref ch) = channels {
                                         // Send audit record for failed processing
-                                        let audit =
-                                            Audit::new(&transform_id_clone, "transform", "process")
-                                                .with_message_id(&message_id)
-                                                .failure(duration_ms, &error_msg);
+                                        let mut audit = Audit::new(
+                                            &transform_id_clone,
+                                            "transform",
+                                            "transform",
+                                        )
+                                        .with_message_id(&message_id)
+                                        .failure(duration_ms, &error_msg);
+                                        audit.labels.insert("steps".to_string(), step_list.clone());
                                         let _ = ch.audit.send(audit).await;
 
                                         route_error_to_system(
@@ -580,6 +616,7 @@ impl Engine {
 
         let sink_input_map = self.build_sink_input_map();
         let transform_config_map = self.build_transform_config_map();
+        let sink_config_map = self.build_sink_config_map();
 
         // Helper to check upstream dependencies
         let check_system_dependencies = |sink_id: &str| -> (bool, bool, bool) {
@@ -668,6 +705,13 @@ impl Engine {
             let dlq_sender = system_channels.clone();
             let metrics = Arc::clone(&metrics);
 
+            // Determine operation name from sink type
+            let operation = sink_config_map
+                .get(sink_id.as_str())
+                .map(|cfg| cfg.sink_type.as_str())
+                .unwrap_or("sink")
+                .to_string();
+
             // Spawn sink task with merged streams - no forwarder overhead
             let handle = tokio::spawn(async move {
                 tracing::info!(sink_id = %sink_id_clone, inputs = connected_inputs, "Sink task started");
@@ -686,82 +730,92 @@ impl Engine {
                             let message_id = msg.meta.id.to_string();
                             let start = Instant::now();
 
-                            if let Err(e) = sink.process(msg.clone()).await {
-                                let duration_ms = start.elapsed().as_millis() as u64;
-                                let error_msg = e.to_string();
+                            match sink.process(msg.clone()).await {
+                                Err(e) => {
+                                    let duration_ms = start.elapsed().as_millis() as u64;
+                                    let error_msg = e.to_string();
 
-                                tracing::error!(
-                                    sink_id = %sink_id_clone,
-                                    error = %e,
-                                    "Sink failed to process message"
-                                );
-                                metrics.record_error();
+                                    tracing::error!(
+                                        sink_id = %sink_id_clone,
+                                        error = %e,
+                                        "Sink failed to process message"
+                                    );
+                                    metrics.record_error();
 
-                                if let Some(ref channels) = dlq_sender {
-                                    // Send audit record for failed write (only if not an audit sink)
-                                    if !consumes_audit {
-                                        let audit = Audit::new(&sink_id_clone, "sink", "write")
-                                            .with_message_id(&message_id)
-                                            .failure(duration_ms, &error_msg);
-                                        let _ = channels.audit.send(audit).await;
-                                    }
+                                    if let Some(ref channels) = dlq_sender {
+                                        // Send audit record for failed write (only if not an audit sink)
+                                        if !consumes_audit {
+                                            let audit =
+                                                Audit::new(&sink_id_clone, "sink", &operation)
+                                                    .with_message_id(&message_id)
+                                                    .failure(duration_ms, &error_msg);
+                                            let _ = channels.audit.send(audit).await;
+                                        }
 
-                                    // Manually inline route_error_to_system logic to support granular suppression
-                                    // If consumes_event, suppress Event generation
-                                    if !consumes_event {
-                                        let event = Event::new(
-                                            "sink_error",
-                                            serde_json::json!({
-                                                "node_id": sink_id_clone,
-                                                "node_type": "sink",
-                                                "error": error_msg,
-                                                "message_id": msg.meta.id.to_string(),
-                                            }),
-                                        );
-                                        let _ = channels.event.send(event).await;
-                                    }
+                                        // Manually inline route_error_to_system logic to support granular suppression
+                                        // If consumes_event, suppress Event generation
+                                        if !consumes_event {
+                                            let event = Event::new(
+                                                "sink_error",
+                                                serde_json::json!({
+                                                    "node_id": sink_id_clone,
+                                                    "node_type": "sink",
+                                                    "error": error_msg,
+                                                    "message_id": msg.meta.id.to_string(),
+                                                }),
+                                            );
+                                            let _ = channels.event.send(event).await;
+                                        }
 
-                                    // If consumes_dlq, suppress DLQ routing
-                                    if !consumes_dlq {
-                                        // Use helper from system module but we might need to make it public or duplicate logic
-                                        // Since route_error_to_system is async and uses internal helpers, duplication is safer here
-                                        // or we just call the helper but we can't easily suppress partial parts.
-                                        //
-                                        // Looking at route_error_to_system:
-                                        // It sends Event AND DLQ.
-                                        // Here we split them.
+                                        // If consumes_dlq, suppress DLQ routing
+                                        if !consumes_dlq {
+                                            // Use helper from system module but we might need to make it public or duplicate logic
+                                            // Since route_error_to_system is async and uses internal helpers, duplication is safer here
+                                            // or we just call the helper but we can't easily suppress partial parts.
+                                            //
+                                            // Looking at route_error_to_system:
+                                            // It sends Event AND DLQ.
+                                            // Here we split them.
 
-                                        // DLQ Logic:
-                                        // We need to import MAX_CHAIN_DEPTH and bump_chain_depth or replicate logic
-                                        // Replicating simple logic here to avoid exposing internal helpers if they are private
-                                        const MAX_DEPTH: u8 = 8;
-                                        if msg.meta.source_node
-                                            != crate::source::system::DLQ_SOURCE_ID
-                                            && msg.meta.chain_depth < MAX_DEPTH
-                                        {
-                                            // msg is Arc<Message>, we need to clone the inner Message to modify it
-                                            let mut updated = (*msg).clone();
-                                            updated.meta.chain_depth =
-                                                updated.meta.chain_depth.saturating_add(1);
-                                            let _ = channels.dlq.send(updated).await;
-                                            metrics.record_dlq();
+                                            // DLQ Logic:
+                                            // We need to import MAX_CHAIN_DEPTH and bump_chain_depth or replicate logic
+                                            // Replicating simple logic here to avoid exposing internal helpers if they are private
+                                            const MAX_DEPTH: u8 = 8;
+                                            if msg.meta.source_node
+                                                != crate::source::system::DLQ_SOURCE_ID
+                                                && msg.meta.chain_depth < MAX_DEPTH
+                                            {
+                                                // msg is Arc<Message>, we need to clone the inner Message to modify it
+                                                let mut updated = (*msg).clone();
+                                                updated.meta.chain_depth =
+                                                    updated.meta.chain_depth.saturating_add(1);
+                                                let _ = channels.dlq.send(updated).await;
+                                                metrics.record_dlq();
+                                            }
                                         }
                                     }
                                 }
-                            } else {
-                                let duration_ms = start.elapsed().as_millis() as u64;
-                                metrics.record_received();
+                                Ok(decision) => {
+                                    let duration_ms = start.elapsed().as_millis() as u64;
+                                    metrics.record_received();
 
-                                // Send audit record for successful write (only if not an audit sink)
-                                if !consumes_audit
-                                    && !consumes_event
-                                    && !consumes_dlq
-                                    && let Some(ref channels) = dlq_sender
-                                {
-                                    let audit = Audit::new(&sink_id_clone, "sink", "write")
-                                        .with_message_id(&message_id)
-                                        .success(duration_ms);
-                                    let _ = channels.audit.send(audit).await;
+                                    // Send audit record for successful write (only if not an audit sink)
+                                    if !consumes_audit
+                                        && !consumes_event
+                                        && !consumes_dlq
+                                        && let Some(ref channels) = dlq_sender
+                                    {
+                                        let mut audit =
+                                            Audit::new(&sink_id_clone, "sink", &operation)
+                                                .with_message_id(&message_id)
+                                                .success(duration_ms);
+
+                                        if let Some(labels) = decision.labels {
+                                            audit.labels.extend(labels);
+                                        }
+
+                                        let _ = channels.audit.send(audit).await;
+                                    }
                                 }
                             }
                         }

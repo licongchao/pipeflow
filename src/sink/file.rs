@@ -12,7 +12,7 @@ use tracing::info;
 
 use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 
 /// Output format for the file sink
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,7 +171,7 @@ impl Sink for FileSink {
         &self.id
     }
 
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         let mut header_line = None;
         let line = if let Some(separator) = separator_for(self.format) {
             let mut state = self.header_state.lock().await;
@@ -205,7 +205,7 @@ impl Sink for FileSink {
         Self::write_line(&mut writer, &line).await?;
         tracing::debug!(sink_id = %self.id, "Written message to file");
 
-        Ok(())
+        Ok(SinkDecision::default())
     }
 }
 

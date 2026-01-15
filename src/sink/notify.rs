@@ -20,7 +20,7 @@ use crate::config::{
     NotifyActiveWindowDay, SystemNotifyActiveWindowConfig, SystemNotifySilenceConfig,
 };
 use crate::error::{Error, Result};
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
 
 #[cfg(feature = "http-client")]
@@ -1133,6 +1133,12 @@ impl NotifySinkInner {
                 }
             };
             if elapsed < state.window {
+                tracing::info!(
+                    sink_id = %self.id,
+                    key = %key,
+                    window = ?state.window,
+                    "Notification silenced"
+                );
                 return Ok(true);
             }
         }
@@ -1154,16 +1160,22 @@ impl NotifySinkInner {
         Ok(false)
     }
 
-    async fn dispatch(&self, msg: SharedMessage) -> Result<()> {
+    async fn dispatch(&self, msg: SharedMessage) -> Result<SinkDecision> {
         if self.should_silence(&msg).await? {
-            return Ok(());
+            let mut labels = HashMap::new();
+            labels.insert("outcome".to_string(), "silenced".to_string());
+            return Ok(SinkDecision {
+                labels: Some(labels),
+            });
         }
 
         match &self.backend {
             NotifyBackend::Webhook(backend) => NotifySink::send_webhook(backend, &msg).await,
             NotifyBackend::Telegram(backend) => NotifySink::send_telegram(backend, &msg).await,
             NotifyBackend::Email(backend) => NotifySink::send_email(backend, &msg).await,
-        }
+        }?;
+
+        Ok(SinkDecision::default())
     }
 }
 
@@ -1177,7 +1189,7 @@ impl Sink for NotifySink {
         &self.inner.id
     }
 
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         // Filter by min_severity if configured
         if let Some(min_severity) = self.inner.min_severity {
             let msg_severity = parse_notify(&msg)
@@ -1190,13 +1202,25 @@ impl Sink for NotifySink {
                     min_severity = ?min_severity,
                     "Notification dropped: severity below threshold"
                 );
-                return Ok(());
+                let mut labels = HashMap::new();
+                labels.insert("outcome".to_string(), "dropped".to_string());
+                labels.insert("reason".to_string(), "severity".to_string());
+                return Ok(SinkDecision {
+                    labels: Some(labels),
+                });
             }
         }
 
         match self.inner.active_window_decision(&msg)? {
             ActiveWindowDecision::SendNow => self.inner.dispatch(msg).await,
             ActiveWindowDecision::Delay(delay) => {
+                let delay_ms = delay.as_millis();
+                tracing::info!(
+                    sink_id = %self.inner.id,
+                    delay_ms = %delay_ms,
+                    "Notification delayed by active window"
+                );
+
                 let inner = Arc::clone(&self.inner);
                 tokio::spawn(async move {
                     tokio::time::sleep(delay).await;
@@ -1204,7 +1228,13 @@ impl Sink for NotifySink {
                         tracing::error!(error = %err, "notify delayed send failed");
                     }
                 });
-                Ok(())
+
+                let mut labels = HashMap::new();
+                labels.insert("outcome".to_string(), "delayed".to_string());
+                labels.insert("delay_ms".to_string(), delay_ms.to_string());
+                Ok(SinkDecision {
+                    labels: Some(labels),
+                })
             }
         }
     }

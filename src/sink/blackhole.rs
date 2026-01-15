@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use crate::common::message::SharedMessage;
 use crate::error::Result;
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 
 /// Blackhole sink that silently discards all messages
 pub struct BlackholeSink {
@@ -26,9 +26,9 @@ impl Sink for BlackholeSink {
         &self.id
     }
 
-    async fn process(&self, _msg: SharedMessage) -> Result<()> {
+    async fn process(&self, _msg: SharedMessage) -> Result<SinkDecision> {
         // Silently discard the message
-        Ok(())
+        Ok(SinkDecision::default())
     }
 }
 

@@ -19,6 +19,13 @@ pub mod redis;
 pub mod sql;
 pub mod system;
 
+/// Result of a sink processing operation
+#[derive(Debug, Default)]
+pub struct SinkDecision {
+    /// Optional labels to add to the audit record
+    pub labels: Option<std::collections::HashMap<String, String>>,
+}
+
 /// Sink consumes messages from the pipeline
 #[async_trait]
 pub trait Sink: Send + Sync {
@@ -29,5 +36,5 @@ pub trait Sink: Send + Sync {
     ///
     /// The message is wrapped in Arc for efficient sharing across multiple sinks.
     /// If mutation is needed, use `Arc::make_mut` or clone the inner Message.
-    async fn process(&self, msg: SharedMessage) -> Result<()>;
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision>;
 }

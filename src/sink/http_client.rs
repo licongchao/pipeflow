@@ -39,7 +39,7 @@ use tracing::info;
 use crate::common::http::AuthConfig;
 use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
 
 /// Single field mapping definition for HTTP request body
@@ -359,9 +359,10 @@ impl Sink for HttpClientSink {
         &self.id
     }
 
-    async fn process(&self, msg: SharedMessage) -> Result<()> {
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         let body = self.build_body(&msg);
-        self.send(body).await
+        self.send(body).await?;
+        Ok(SinkDecision::default())
     }
 }
 
