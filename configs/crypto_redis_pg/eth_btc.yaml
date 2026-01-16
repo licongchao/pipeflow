@@ -47,7 +47,7 @@ pipeline:
                 to: "$.unit"
               - from: "$.ratio"
                 to: "$.value"
-              - from: "ratio"
+              - from: "crypto_price"
                 to: "$.category"
               - from: "computed::redis_metrics"
                 to: "$.source"

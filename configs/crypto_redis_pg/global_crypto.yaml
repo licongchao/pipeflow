@@ -43,18 +43,23 @@ pipeline:
               - name: "active_cryptocurrencies"
                 value: "$.data.active_cryptocurrencies"
                 unit: "count"
+                timestamp: "$.metadata.timestamp"
               - name: "active_markets"
                 value: "$.data.active_markets"
                 unit: "count"
+                timestamp: "$.metadata.timestamp"
               - name: "bitcoin_dominance"
                 value: "$.data.bitcoin_percentage_of_market_cap"
                 unit: "ratio"
+                timestamp: "$.metadata.timestamp"
               - name: "total_market_cap"
                 value: "$.data.quotes.USD.total_market_cap"
                 unit: "USD"
+                timestamp: "$.metadata.timestamp"
               - name: "total_volume_24h"
                 value: "$.data.quotes.USD.total_volume_24h"
                 unit: "USD"
+                timestamp: "$.metadata.timestamp"
 
         # Common normalization for all metrics
         - type: remap
@@ -84,7 +89,7 @@ pipeline:
               # or rely on individual names. Let's keep names simple.
 
               # Timestamp from original metadata
-              - from: "$$.metadata.timestamp"
+              - from: "$.timestamp"
                 to: "$.timestamp"
 
         # Prepare field types
