@@ -38,10 +38,13 @@ cargo run --all-features -- run .
 
 ## 管理 API (Management API)
 
-管理 API 已启用，监听端口 8000。
+管理 API 已启用，监听端口 8000，默认绑定到 localhost。
 
 - 健康检查: `http://localhost:8000/health`
 - 指标监控: `http://localhost:8000/metrics`
+
+> **安全说明:** API 仅供内部使用（如 Kubernetes 探针、本地 Prometheus）。
+> 如需外部访问，请使用带认证的反向代理。
 
 ## Redis 键命名约定
 

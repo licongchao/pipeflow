@@ -39,10 +39,13 @@ cargo run --all-features -- run .
 
 ## Management API
 
-The management API is enabled on port 8000.
+The management API is enabled on port 8000 and binds to localhost by default.
 
 - Health Check: `http://localhost:8000/health`
 - Metrics: `http://localhost:8000/metrics`
+
+> **Security Note:** The API is for internal use only (e.g., Kubernetes probes, local Prometheus).
+> If external access is required, use a reverse proxy with authentication.
 
 ## Redis Key Conventions
 

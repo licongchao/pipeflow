@@ -13,13 +13,20 @@ use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
 
 use super::PipelineMetrics;
 
-const MAX_CHAIN_DEPTH: u8 = 8;
+/// Maximum chain depth to prevent infinite DLQ loops.
+pub const MAX_CHAIN_DEPTH: u8 = 8;
 
-fn should_route_to_dlq(msg: &Message) -> bool {
+/// Check if a message should be routed to DLQ.
+///
+/// Returns false if:
+/// - The message originated from DLQ (prevents feedback loops)
+/// - The message has exceeded the maximum chain depth
+pub fn should_route_to_dlq(msg: &Message) -> bool {
     msg.meta.source_node != DLQ_SOURCE_ID && msg.meta.chain_depth < MAX_CHAIN_DEPTH
 }
 
-fn bump_chain_depth(msg: &Message) -> Message {
+/// Create a copy of the message with incremented chain depth.
+pub fn bump_chain_depth(msg: &Message) -> Message {
     let mut updated = msg.clone();
     updated.meta.chain_depth = updated.meta.chain_depth.saturating_add(1);
     updated

@@ -213,7 +213,12 @@ pub(crate) async fn build_sink(
             {
                 use crate::sink::notify::{NotifySink, NotifySinkConfig};
                 let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
-                Ok(Arc::new(NotifySink::new(&config.id, cfg, &system.notify)?) as Arc<dyn Sink>)
+                Ok(Arc::new(NotifySink::new(
+                    &config.id,
+                    cfg,
+                    &system.notify,
+                    system.data_dir(),
+                )?) as Arc<dyn Sink>)
             }
             #[cfg(not(feature = "notify"))]
             {

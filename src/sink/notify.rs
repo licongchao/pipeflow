@@ -11,6 +11,16 @@ use chrono::{
     DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday,
 };
 use chrono_tz::Tz;
+#[cfg(feature = "notify")]
+use lettre::message::Mailbox;
+#[cfg(feature = "notify")]
+use lettre::transport::smtp::authentication::Credentials;
+#[cfg(feature = "notify")]
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message as EmailMessage, Tokio1Executor};
+#[cfg(feature = "http-client")]
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+#[cfg(feature = "http-client")]
+use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -22,18 +32,6 @@ use crate::config::{
 use crate::error::{Error, Result};
 use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
-
-#[cfg(feature = "http-client")]
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-#[cfg(feature = "http-client")]
-use reqwest::{Client, Method, Url};
-
-#[cfg(feature = "notify")]
-use lettre::message::Mailbox;
-#[cfg(feature = "notify")]
-use lettre::transport::smtp::authentication::Credentials;
-#[cfg(feature = "notify")]
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message as EmailMessage, Tokio1Executor};
 
 fn default_timeout() -> Duration {
     Duration::from_secs(30)
@@ -376,6 +374,36 @@ pub struct ActiveWindowConfigDetail {
     pub bypass_severity: Option<Severity>,
 }
 
+impl ActiveWindowConfigDetail {
+    /// Validate the configuration format (time and timezone).
+    ///
+    /// This performs early validation of time format and timezone without
+    /// requiring the system config merge. Full validation happens during
+    /// sink creation when system defaults are applied.
+    pub fn validate(&self, label: &str) -> Result<()> {
+        if let Some(ref start) = self.start {
+            parse_active_window_time(&format!("{}.start", label), start)?;
+        }
+        if let Some(ref end) = self.end {
+            parse_active_window_time(&format!("{}.end", label), end)?;
+        }
+        if let Some(ref tz) = self.timezone {
+            let _ = tz.trim().parse::<Tz>().map_err(|e| {
+                Error::config(format!(
+                    "{}.timezone has invalid value '{}': {}",
+                    label, tz, e
+                ))
+            })?;
+        }
+        if let Some(ref days) = self.days
+            && days.is_empty()
+        {
+            return Err(Error::config(format!("{}.days must not be empty", label)));
+        }
+        Ok(())
+    }
+}
+
 fn parse_active_window_time(label: &str, value: &str) -> Result<NaiveTime> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -528,6 +556,7 @@ impl NotifySink {
         id: impl Into<String>,
         config: NotifySinkConfig,
         system_notify: &crate::config::SystemNotifyConfig,
+        data_dir: impl Into<String>,
     ) -> Result<Self> {
         // Helper to build common fields from any notify config
         fn build_common(
@@ -551,12 +580,12 @@ impl NotifySink {
             Ok((silence, active_window, cfg.min_severity()))
         }
 
-        let data_dir = "./data"; // Default fallback
+        let data_dir = data_dir.into();
 
         let (backend, silence, active_window, min_severity) = match config {
             NotifySinkConfig::Webhook(cfg) => {
                 let (silence, active_window, min_severity) =
-                    build_common(&cfg, system_notify, data_dir)?;
+                    build_common(&cfg, system_notify, &data_dir)?;
                 (
                     NotifyBackend::Webhook(Self::build_webhook(cfg)?),
                     silence,
@@ -566,7 +595,7 @@ impl NotifySink {
             }
             NotifySinkConfig::Telegram(cfg) => {
                 let (silence, active_window, min_severity) =
-                    build_common(&cfg, system_notify, data_dir)?;
+                    build_common(&cfg, system_notify, &data_dir)?;
                 (
                     NotifyBackend::Telegram(Self::build_telegram(cfg)?),
                     silence,
@@ -576,7 +605,7 @@ impl NotifySink {
             }
             NotifySinkConfig::Email(cfg) => {
                 let (silence, active_window, min_severity) =
-                    build_common(&cfg, system_notify, data_dir)?;
+                    build_common(&cfg, system_notify, &data_dir)?;
                 (
                     NotifyBackend::Email(Self::build_email(cfg)?),
                     silence,
@@ -1112,6 +1141,22 @@ impl NotifySinkInner {
 
         let key = resolve_silence_key(state.key_template.as_ref(), msg);
 
+        // Validate key length to prevent DoS attacks via disk space exhaustion
+        const MAX_KEY_LENGTH: usize = 1024;
+        if key.len() > MAX_KEY_LENGTH {
+            tracing::warn!(
+                sink_id = %self.id,
+                key_length = key.len(),
+                max_length = MAX_KEY_LENGTH,
+                "Silence key exceeds maximum length"
+            );
+            return Err(Error::sink(format!(
+                "Silence key length {} exceeds maximum of {} bytes",
+                key.len(),
+                MAX_KEY_LENGTH
+            )));
+        }
+
         // Use SHA256 hash of key for filename to avoid filesystem issues with special chars
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
@@ -1119,17 +1164,16 @@ impl NotifySinkInner {
         let hash = hex::encode(hasher.finalize());
         let path = state.data_dir.join(format!("{}.silence", hash));
 
-        // Check if file exists and is within window
+        // Fast path: check if file exists and is still within silence window
         if path.exists()
             && let Ok(metadata) = std::fs::metadata(&path)
             && let Ok(modified) = metadata.modified()
         {
-            // Calculate elapsed time carefully
             let elapsed = match modified.elapsed() {
                 Ok(duration) => duration,
                 Err(_) => {
-                    // Start time is in the future
-                    return Ok(false);
+                    // Start time is in the future, treat as expired
+                    Duration::from_secs(0)
                 }
             };
             if elapsed < state.window {
@@ -1143,21 +1187,111 @@ impl NotifySinkInner {
             }
         }
 
-        // If we are here, we are not silenced (or window expired).
-        // Update the silence record (touch file)
+        // Slow path: file doesn't exist or window expired
+        // Use atomic file operations with locking to prevent race conditions
+        use fs2::FileExt;
+        use std::fs::OpenOptions;
 
-        // We write the key content to the file for debugging purposes
-        if let Err(e) = std::fs::write(&path, &key) {
-            tracing::warn!(
-                sink_id = %self.id,
-                error = %e,
-                path = ?path,
-                "Failed to write silence record"
-            );
-            // We don't block sending if silence write fails, but we warn
+        // Attempt to create file atomically
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => {
+                // Successfully created new file - we won the race
+                // Lock file exclusively and write key for debugging
+                if let Err(e) = file.lock_exclusive() {
+                    tracing::warn!(
+                        sink_id = %self.id,
+                        error = %e,
+                        "Failed to lock new silence file"
+                    );
+                }
+                if let Err(e) = std::io::Write::write_all(&mut &file, key.as_bytes()) {
+                    tracing::warn!(
+                        sink_id = %self.id,
+                        error = %e,
+                        "Failed to write key to silence file"
+                    );
+                }
+                // File will be unlocked when dropped
+                Ok(false)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // File was created by another thread between our check and create attempt
+                // This means another thread won the race and is processing this notification
+                // We need to update the existing file's timestamp for window expiry tracking
+
+                // Open existing file with write access to update timestamp
+                match OpenOptions::new().write(true).open(&path) {
+                    Ok(file) => {
+                        // Lock file exclusively to ensure atomic update
+                        if let Err(e) = file.lock_exclusive() {
+                            tracing::warn!(
+                                sink_id = %self.id,
+                                error = %e,
+                                "Failed to lock existing silence file"
+                            );
+                        }
+
+                        // Recheck window after acquiring lock (another thread may have updated it)
+                        if let Ok(metadata) = file.metadata()
+                            && let Ok(modified) = metadata.modified()
+                        {
+                            let elapsed = match modified.elapsed() {
+                                Ok(duration) => duration,
+                                Err(_) => Duration::from_secs(0),
+                            };
+                            if elapsed < state.window {
+                                // Still within window, another thread already handled this
+                                tracing::info!(
+                                    sink_id = %self.id,
+                                    key = %key,
+                                    window = ?state.window,
+                                    "Notification silenced (race condition handled)"
+                                );
+                                return Ok(true);
+                            }
+                        }
+
+                        // Window expired, update file timestamp by truncating and rewriting
+                        if let Err(e) = file.set_len(0) {
+                            tracing::warn!(
+                                sink_id = %self.id,
+                                error = %e,
+                                "Failed to truncate silence file"
+                            );
+                        }
+                        if let Err(e) = std::io::Write::write_all(&mut &file, key.as_bytes()) {
+                            tracing::warn!(
+                                sink_id = %self.id,
+                                error = %e,
+                                "Failed to update silence file"
+                            );
+                        }
+                        // File will be unlocked when dropped
+                        Ok(false)
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            sink_id = %self.id,
+                            error = %e,
+                            path = ?path,
+                            "Failed to open existing silence file for update"
+                        );
+                        // Don't block sending if file operations fail
+                        Ok(false)
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    sink_id = %self.id,
+                    error = %e,
+                    path = ?path,
+                    "Failed to create silence file"
+                );
+                // Don't block sending if file creation fails
+                Ok(false)
+            }
         }
-
-        Ok(false)
     }
 
     async fn dispatch(&self, msg: SharedMessage) -> Result<SinkDecision> {

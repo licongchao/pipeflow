@@ -2,9 +2,12 @@
 # You can safely ignore or delete this file if you don't need to override these defaults.
 system:
   # Management API configuration (optional)
+  # Security: The API is for internal use only. It binds to localhost (127.0.0.1) by default.
+  # If external access is needed, use a reverse proxy with authentication.
   api:
     enabled: true
     port: 8000
+    # bind: "127.0.0.1"  # Default: localhost only
 
   # Output buffer size for broadcast channels
   # Default: 1024

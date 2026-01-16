@@ -20,7 +20,7 @@ Source → Transform → Sink
 - **内置节点**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
-- **管理 API**: 可选的 HTTP API，用于健康检查和指标监控 (`/health`, `/metrics`)
+- **管理 API**: 可选的 HTTP API，用于健康检查和指标监控 (`/health`, `/metrics`)，仅供内部使用
 - **CLI 工具**: `run` (运行), `config validate` (校验), `config show` (查看), `config graph` (图示)
 
 ## 特性标志 (Feature Flags)
@@ -61,10 +61,12 @@ cargo add pipeflow
 
 ```yaml
 system:
-  # 管理 API 配置 (可选)
+  # 管理 API 配置 (可选，仅供内部使用)
+  # 默认绑定到 localhost。如需外部访问，请使用反向代理。
   api:
     enabled: true
     port: 8000
+    # bind: "127.0.0.1"  # 默认: 仅 localhost
 
   # output_buffer_size: Source/Transform 的广播通道容量 (默认: 1024)
   output_buffer_size: 1024

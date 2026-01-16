@@ -20,7 +20,7 @@ Source → Transform → Sink
 - **Built-in Nodes**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
-- **Management API**: Optional HTTP API for health checks and metrics (`/health`, `/metrics`)
+- **Management API**: Optional HTTP API for health checks and metrics (`/health`, `/metrics`), internal use only
 - **CLI**: `run`, `config validate`, `config show`, `config graph`
 
 ## Feature Flags
@@ -62,10 +62,12 @@ Create a pipeline configuration file `pipeline.yaml`:
 
 ```yaml
 system:
-  # Management API configuration (optional)
+  # Management API configuration (optional, internal use only)
+  # Binds to localhost by default. Use a reverse proxy for external access.
   api:
     enabled: true
     port: 8000
+    # bind: "127.0.0.1"  # Default: localhost only
 
   # output_buffer_size: broadcast channel capacity for sources/transforms (default: 1024)
   output_buffer_size: 1024

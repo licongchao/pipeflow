@@ -1,11 +1,12 @@
 //! Configuration parsing
 
-use chrono::NaiveTime;
-use chrono_tz::Tz;
-use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
+
+use chrono::NaiveTime;
+use chrono_tz::Tz;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
@@ -51,6 +52,11 @@ impl Config {
     /// Expand only `${VAR}` syntax environment variables.
     /// Leaves `$VAR` syntax untouched for pipeflow's built-in variables.
     fn expand_env_vars(input: &str) -> Result<String> {
+        // Fast path: if no `${` sequence is found, return as is.
+        if !input.contains("${") {
+            return Ok(input.to_string());
+        }
+
         use regex::{Captures, Regex};
         use std::sync::LazyLock;
 
@@ -62,6 +68,12 @@ impl Config {
 
         let mut error: Option<String> = None;
         let result = ENV_VAR_RE.replace_all(input, |caps: &Captures| {
+            // If previous error occurred, return empty string to continue replacement
+            // (we will error out at the end anyway)
+            if error.is_some() {
+                return String::new();
+            }
+
             let var_name = &caps[1];
             match std::env::var(var_name) {
                 Ok(val) => val,
@@ -582,7 +594,14 @@ impl SystemConfig {
     }
 }
 
-/// System API server configuration
+/// System API server configuration.
+///
+/// The API server provides health check and metrics endpoints for internal
+/// monitoring. By default, it binds to `127.0.0.1:8000` (localhost only).
+///
+/// **Security:** These endpoints are unauthenticated and intended for internal
+/// use only (e.g., Kubernetes probes, local Prometheus scraping). If external
+/// access is required, use a reverse proxy with appropriate authentication.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SystemApiConfig {
     /// Enable API server (default: false)
@@ -591,6 +610,9 @@ pub struct SystemApiConfig {
     /// API server port (default: 8000)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Bind address (default: "127.0.0.1" for localhost only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind: Option<String>,
 }
 
 impl SystemApiConfig {
@@ -604,6 +626,11 @@ impl SystemApiConfig {
         self.port.unwrap_or(8000)
     }
 
+    /// Get bind address with fallback to default (127.0.0.1)
+    pub fn bind(&self) -> String {
+        self.bind.clone().unwrap_or_else(|| "127.0.0.1".to_string())
+    }
+
     /// Merge another system API config into this one.
     pub fn merge(&mut self, other: &SystemApiConfig) {
         if other.enabled.is_some() {
@@ -611,6 +638,9 @@ impl SystemApiConfig {
         }
         if other.port.is_some() {
             self.port = other.port;
+        }
+        if other.bind.is_some() {
+            self.bind = other.bind.clone();
         }
     }
 }
@@ -870,13 +900,16 @@ fn test_system_api_config_merge() {
     let mut base = SystemApiConfig::default();
     assert!(!base.enabled());
     assert_eq!(base.port(), 8000);
+    assert_eq!(base.bind(), "127.0.0.1");
 
     let other = SystemApiConfig {
         enabled: Some(true),
         port: Some(9090),
+        bind: Some("0.0.0.0".to_string()),
     };
 
     base.merge(&other);
     assert!(base.enabled());
     assert_eq!(base.port(), 9090);
+    assert_eq!(base.bind(), "0.0.0.0");
 }

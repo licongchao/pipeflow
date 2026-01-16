@@ -27,7 +27,8 @@ pub use system::SystemChannels;
 
 use self::build::{build_sink, build_source, build_transform};
 use self::system::{
-    build_system_sink, build_system_source, route_error_to_system, route_overflow_to_system,
+    build_system_sink, build_system_source, bump_chain_depth, route_error_to_system,
+    route_overflow_to_system, should_route_to_dlq,
 };
 
 /// Pipeline metrics for observability
@@ -342,6 +343,12 @@ impl Engine {
                     // Use try_send to avoid blocking in sync context
                     if audit_sender.try_send(audit).is_err() {
                         metrics_for_audit.record_audit_dropped();
+                        tracing::warn!(
+                            source_id = %source_id_for_audit,
+                            message_id = %message_id,
+                            operation = %operation,
+                            "Audit record dropped: channel full"
+                        );
                     }
                 });
                 sender = sender.with_audit_hook(audit_hook);
@@ -768,30 +775,9 @@ impl Engine {
                                         }
 
                                         // If consumes_dlq, suppress DLQ routing
-                                        if !consumes_dlq {
-                                            // Use helper from system module but we might need to make it public or duplicate logic
-                                            // Since route_error_to_system is async and uses internal helpers, duplication is safer here
-                                            // or we just call the helper but we can't easily suppress partial parts.
-                                            //
-                                            // Looking at route_error_to_system:
-                                            // It sends Event AND DLQ.
-                                            // Here we split them.
-
-                                            // DLQ Logic:
-                                            // We need to import MAX_CHAIN_DEPTH and bump_chain_depth or replicate logic
-                                            // Replicating simple logic here to avoid exposing internal helpers if they are private
-                                            const MAX_DEPTH: u8 = 8;
-                                            if msg.meta.source_node
-                                                != crate::source::system::DLQ_SOURCE_ID
-                                                && msg.meta.chain_depth < MAX_DEPTH
-                                            {
-                                                // msg is Arc<Message>, we need to clone the inner Message to modify it
-                                                let mut updated = (*msg).clone();
-                                                updated.meta.chain_depth =
-                                                    updated.meta.chain_depth.saturating_add(1);
-                                                let _ = channels.dlq.send(updated).await;
-                                                metrics.record_dlq();
-                                            }
+                                        if !consumes_dlq && should_route_to_dlq(&msg) {
+                                            let _ = channels.dlq.send(bump_chain_depth(&msg)).await;
+                                            metrics.record_dlq();
                                         }
                                     }
                                 }
@@ -960,13 +946,31 @@ impl Engine {
             }
         };
 
-        // Spawn API server
+        // Spawn API server and verify startup
         #[cfg(feature = "api")]
         let api_server = if self.config.system.api.enabled() {
-            Some(crate::api::start(
-                self.config.system.api.clone(),
-                Arc::clone(&self.metrics),
-            ))
+            let handle =
+                crate::api::start(self.config.system.api.clone(), Arc::clone(&self.metrics));
+            // Check if API server started successfully
+            match handle.startup_rx.await {
+                Ok(Ok(addr)) => {
+                    tracing::debug!(bind = %addr, "API server bound successfully");
+                    Some(handle.task)
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        error = %e,
+                        "API server failed to start; health/metrics endpoints unavailable"
+                    );
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "API server startup channel closed unexpectedly; endpoints may be unavailable"
+                    );
+                    Some(handle.task)
+                }
+            }
         } else {
             None
         };
