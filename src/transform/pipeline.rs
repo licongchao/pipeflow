@@ -2,25 +2,31 @@
 //!
 //! A TransformPipeline chains multiple steps together, executing them sequentially.
 //! Messages flow through each step; if any step filters out the message, processing stops.
+//! Steps that implement [`MultiStep`] can emit multiple messages, which are then processed
+//! in parallel through subsequent steps.
 
 use async_trait::async_trait;
 
 use crate::common::message::Message;
 use crate::error::Result;
 use crate::transform::Transform;
-use crate::transform::step::Step;
+use crate::transform::step::MultiStep;
 
 /// Transform pipeline that chains multiple steps together.
+///
+/// Supports both single-output steps (via [`crate::transform::step::Step`] trait) and multi-output steps
+/// (via [`MultiStep`] trait). When a step emits multiple messages, each message
+/// is processed through the remaining steps independently.
 pub struct TransformPipeline {
     id: String,
     /// Steps are executed sequentially. Stateful steps should use interior mutability
     /// (e.g. `Mutex`) if they need to maintain shared state.
-    steps: Vec<Box<dyn Step>>,
+    steps: Vec<Box<dyn MultiStep>>,
 }
 
 impl TransformPipeline {
     /// Create a new transform pipeline with the given steps.
-    pub fn new(id: impl Into<String>, steps: Vec<Box<dyn Step>>) -> Self {
+    pub fn new(id: impl Into<String>, steps: Vec<Box<dyn MultiStep>>) -> Self {
         Self {
             id: id.into(),
             steps,
@@ -35,7 +41,7 @@ impl Transform for TransformPipeline {
     }
 
     async fn process(&self, msg: Message) -> Result<Vec<Message>> {
-        let mut current = msg;
+        let mut batch = vec![msg];
 
         // processing start log
         tracing::debug!(
@@ -50,36 +56,41 @@ impl Transform for TransformPipeline {
             tracing::trace!(
                 transform_id = %self.id,
                 step = %step_type,
+                batch_size = batch.len(),
                 "Executing step"
             );
 
-            match step.process(current)? {
-                Some(output) => {
-                    current = output;
-                }
-                None => {
-                    tracing::debug!(
-                        transform_id = %self.id,
-                        step = %step_type,
-                        "Message filtered out by step"
-                    );
-                    return Ok(vec![]);
-                }
+            let mut next_batch = Vec::new();
+            for message in batch {
+                let outputs = step.process(message)?;
+                next_batch.extend(outputs);
+            }
+            batch = next_batch;
+
+            if batch.is_empty() {
+                tracing::debug!(
+                    transform_id = %self.id,
+                    step = %step_type,
+                    "All messages filtered out by step"
+                );
+                return Ok(vec![]);
             }
         }
 
         tracing::debug!(
             transform_id = %self.id,
+            output_count = batch.len(),
             "Pipeline finished processing"
         );
 
-        Ok(vec![current])
+        Ok(batch)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transform::step::Step;
     use serde_json::json;
 
     /// A simple pass-through step for testing

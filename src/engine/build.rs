@@ -104,7 +104,7 @@ pub(crate) fn build_transform(
 ) -> Result<Arc<dyn Transform>> {
     use crate::transform::pipeline::TransformPipeline;
 
-    let mut steps: Vec<Box<dyn crate::transform::step::Step>> =
+    let mut steps: Vec<Box<dyn crate::transform::step::MultiStep>> =
         Vec::with_capacity(config.steps.len());
     for step_config in &config.steps {
         let step = build_step(step_config)?;
@@ -114,7 +114,9 @@ pub(crate) fn build_transform(
     Ok(Arc::new(TransformPipeline::new(&config.id, steps)))
 }
 
-fn build_step(config: &crate::config::StepConfig) -> Result<Box<dyn crate::transform::step::Step>> {
+fn build_step(
+    config: &crate::config::StepConfig,
+) -> Result<Box<dyn crate::transform::step::MultiStep>> {
     match config.step_type.as_str() {
         "filter" => {
             use crate::transform::filter::{FilterStep, FilterStepConfig};
@@ -140,6 +142,11 @@ fn build_step(config: &crate::config::StepConfig) -> Result<Box<dyn crate::trans
             use crate::transform::compute::{ComputeStep, ComputeStepConfig};
             let cfg: ComputeStepConfig = parse_node_config(&config.config, "compute")?;
             Ok(Box::new(ComputeStep::new(cfg)?))
+        }
+        "split" => {
+            use crate::transform::split::{SplitStep, SplitStepConfig};
+            let cfg: SplitStepConfig = parse_node_config(&config.config, "split")?;
+            Ok(Box::new(SplitStep::new(cfg)?))
         }
         other => Err(Error::config(format!("Unknown step type: {}", other))),
     }

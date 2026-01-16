@@ -1,0 +1,48 @@
+# Example: Split transform
+#
+# Shows how to use the 'split' transform to break one message into multiple messages.
+
+pipeline:
+  sources:
+    - id: http_in
+      type: http_server
+      config:
+        bind: "0.0.0.0:8080"
+
+  transforms:
+    # Scenario 1: Split array items (1 message with 3 items -> 3 messages)
+    - id: split_items
+      inputs: [http_in]
+      outputs: [file_out]
+      steps:
+        - type: split
+          config:
+            # Source JSONPath pointing to an array
+            source: "$.items"
+            # Map fields for each new message (relative to the array element)
+            fields:
+              product_name: "$.name"
+              price: "$.price"
+              # Double $ accesses the root document
+              received_at: "$$.timestamp"
+
+    # Scenario 2: Split into static outputs (1 message -> 2 messages)
+    - id: split_metrics
+      inputs: [http_in]
+      outputs: [file_out]
+      steps:
+        - type: split
+          config:
+            outputs:
+              - metric: "cpu_usage"
+                value: "$.cpu"
+                host: "$.hostname"
+              - metric: "mem_usage"
+                value: "$.memory"
+                host: "$.hostname"
+
+  sinks:
+    - id: file_out
+      type: file
+      config:
+        path: "./output.jsonl"
