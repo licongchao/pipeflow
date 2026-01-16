@@ -11,13 +11,12 @@ use pipeflow::engine::Engine;
 #[tokio::test]
 async fn test_system_event_sink_writes_default_file() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("system_event.jsonl");
+    let output_path = temp_dir.path().join("event").join("system_event.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
 system:
-  sinks:
-    dir: "{}"
+  data_dir: "{}"
 pipeline: {{}}
 "#,
         temp_dir.path().display()
@@ -54,13 +53,12 @@ pipeline: {{}}
 #[tokio::test]
 async fn test_system_audit_sink_writes_default_file() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("system_audit.jsonl");
+    let output_path = temp_dir.path().join("audit").join("system_audit.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
 system:
-  sinks:
-    dir: "{}"
+  data_dir: "{}"
 pipeline: {{}}
 "#,
         temp_dir.path().display()
@@ -103,7 +101,7 @@ async fn test_system_audit_contains_transform_labels() {
     }
 
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("system_audit.jsonl");
+    let output_path = temp_dir.path().join("audit").join("system_audit.jsonl");
 
     let port = common::allocate_local_port();
 
@@ -112,8 +110,7 @@ async fn test_system_audit_contains_transform_labels() {
     let config_str = format!(
         r#"
 system:
-  sinks:
-    dir: "{}"
+  data_dir: "{}"
 pipeline:
   sources:
     - id: source

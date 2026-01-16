@@ -2,6 +2,37 @@
 
 [中文](SYSTEM_CN.md)
 
+## System Sinks
+
+System sinks (dlq, event, audit) are built-in sinks that can be configured with file rotation policies.
+
+```yaml
+system:
+  # Base directory for all system sinks (default: "./data")
+  # Sinks will write to "data_dir/{dlq,event,audit}/system_{type}.jsonl"
+  data_dir: "./data"
+
+  sinks:
+    # Dead Letter Queue configuration
+    dlq:
+      enabled: true
+      rotation:
+        max_size_bytes: 10485760 # 10MB
+        max_age_seconds: 86400 # 24h
+
+    # System events (errors, startup info)
+    event:
+      enabled: true
+      rotation:
+        max_size_bytes: 10485760
+
+    # Audit logs
+    audit:
+      enabled: true
+      rotation:
+        max_age_seconds: 86400
+```
+
 ## Notification Defaults
 
 System-level notify defaults can be configured under `system.notify.silence` and

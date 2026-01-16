@@ -26,30 +26,41 @@ system:
   # Set to "0s" to disable logging.
   metrics_log_interval: 60s
 
-  # System built-in sink configuration (DLQ/Event/Notify)
-  # By default, files are written to the 'data/' directory in the current working directory.
+  # Base directory for persistent data storage (default: "./data")
+  # System sinks (DLQ/Event/Audit) will write to subdirectories here.
+  data_dir: "data"
+
+  # System built-in sink configuration (DLQ/Event/Audit)
+  # By default, files are written to subdirectories in 'data_dir'.
+  # Each sink supports: enabled and rotation options.
   sinks:
-    # Base directory
-    # Default: "data" (Files will use PIPEFLOW_SYSTEM_SINK_DIR env var if set)
-    dir: "data"
+    # Dead Letter Queue sink - captures failed messages for later analysis
+    dlq:
+      enabled: true # Default: true
+      # rotation:                         # Optional file rotation
+      #   max_size_bytes: 104857600       # 100MB - rotate when file exceeds this size
+      #   max_age_seconds: 86400          # 1 day - rotate when file is older than this
 
-    # Dead Letter Queue file path
-    # Default: <dir>/system_dlq.jsonl
-    # dlq: "data/system_dlq.jsonl"
+    # Event sink - system events (errors, warnings, etc.)
+    event:
+      enabled: true # Default: true
+      # rotation:
+      #   max_size_bytes: 104857600       # 100MB
+      #   max_age_seconds: 86400          # 1 day
 
-    # System event file path
-    # Default: <dir>/system_event.jsonl
-    # event: "data/system_event.jsonl"
-
-    # Notification message file path
-    # Default: <dir>/system_notify.jsonl
-    # notify: "data/system_notify.jsonl"
+    # Audit sink - operation audit records for compliance/debugging
+    audit:
+      enabled: false # Default: true
+      # rotation:
+      #   max_size_bytes: 52428800        # 50MB
+      #   max_age_seconds: 86400          # 1 day
 
   # System notify defaults
   notify:
     # Silence configuration - suppress repeated alerts
     silence:
       window: 2h
+      # key: "{{ $.alert_key }}"  # Optional: deduplication key template
     # Active window configuration - only send notifications during this time
     active_window:
       start: "07:00"

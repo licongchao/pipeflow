@@ -135,10 +135,13 @@ pub fn build_system_source(
     }
 }
 
+/// Build a system sink if it's enabled.
+///
+/// Returns `None` if the sink is disabled via configuration.
 pub async fn build_system_sink(
     sink_id: &str,
     system_config: &SystemConfig,
-) -> Result<Arc<dyn Sink>> {
+) -> Result<Option<Arc<dyn Sink>>> {
     use crate::sink::system::{SystemSink, is_valid_system_sink_id};
 
     if !is_valid_system_sink_id(sink_id) {
@@ -148,6 +151,17 @@ pub async fn build_system_sink(
         )));
     }
 
-    let sink = SystemSink::new(sink_id, Some(&system_config.sinks)).await?;
-    Ok(Arc::new(sink) as Arc<dyn Sink>)
+    // Check if the sink is enabled
+    if !system_config.sinks.is_enabled(sink_id) {
+        tracing::info!(sink_id = %sink_id, "System sink disabled by configuration");
+        return Ok(None);
+    }
+
+    let sink = SystemSink::new(
+        sink_id,
+        system_config.data_dir(),
+        Some(&system_config.sinks),
+    )
+    .await?;
+    Ok(Some(Arc::new(sink) as Arc<dyn Sink>))
 }

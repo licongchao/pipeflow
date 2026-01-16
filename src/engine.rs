@@ -202,10 +202,11 @@ impl Engine {
             self.sinks.insert(id, sink);
         }
 
-        // Build system sinks
+        // Build system sinks (only if enabled)
         for system_sink_id in crate::sink::system::VALID_SYSTEM_SINK_IDS {
-            let sink = build_system_sink(system_sink_id, &self.config.system).await?;
-            self.sinks.insert(system_sink_id.to_string(), sink);
+            if let Some(sink) = build_system_sink(system_sink_id, &self.config.system).await? {
+                self.sinks.insert(system_sink_id.to_string(), sink);
+            }
         }
 
         Ok(())
@@ -586,19 +587,25 @@ impl Engine {
             }
         }
 
-        // Default system wiring: system sources -> system sinks
-        inputs
-            .entry(crate::sink::system::DLQ_SINK_ID)
-            .or_default()
-            .push(crate::source::system::DLQ_SOURCE_ID);
-        inputs
-            .entry(crate::sink::system::EVENT_SINK_ID)
-            .or_default()
-            .push(crate::source::system::EVENT_SOURCE_ID);
-        inputs
-            .entry(crate::sink::system::AUDIT_SINK_ID)
-            .or_default()
-            .push(crate::source::system::AUDIT_SOURCE_ID);
+        // Default system wiring: system sources -> system sinks (only if sink exists/enabled)
+        if self.sinks.contains_key(crate::sink::system::DLQ_SINK_ID) {
+            inputs
+                .entry(crate::sink::system::DLQ_SINK_ID)
+                .or_default()
+                .push(crate::source::system::DLQ_SOURCE_ID);
+        }
+        if self.sinks.contains_key(crate::sink::system::EVENT_SINK_ID) {
+            inputs
+                .entry(crate::sink::system::EVENT_SINK_ID)
+                .or_default()
+                .push(crate::source::system::EVENT_SOURCE_ID);
+        }
+        if self.sinks.contains_key(crate::sink::system::AUDIT_SINK_ID) {
+            inputs
+                .entry(crate::sink::system::AUDIT_SINK_ID)
+                .or_default()
+                .push(crate::source::system::AUDIT_SOURCE_ID);
+        }
 
         for values in inputs.values_mut() {
             values.sort_unstable();

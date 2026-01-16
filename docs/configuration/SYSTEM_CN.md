@@ -2,6 +2,37 @@
 
 [English](SYSTEM.md)
 
+## 系统 Sink (System Sinks)
+
+系统 sink (dlq, event, audit) 是内置 sink，支持配置文件轮转策略。
+
+```yaml
+system:
+  # 所有系统 sink 的基础目录 (默认: "./data")
+  # Sinks 将写入 "data_dir/{dlq,event,audit}/system_{type}.jsonl"
+  data_dir: "./data"
+
+  sinks:
+    # 死信队列 (DLQ) 配置
+    dlq:
+      enabled: true
+      rotation:
+        max_size_bytes: 10485760 # 10MB
+        max_age_seconds: 86400 # 24h
+
+    # 系统事件 (错误, 启动信息)
+    event:
+      enabled: true
+      rotation:
+        max_size_bytes: 10485760
+
+    # 审计日志
+    audit:
+      enabled: true
+      rotation:
+        max_age_seconds: 86400
+```
+
 ## 通知默认值 (Notification Defaults)
 
 系统级通知默认值可以在 `system.notify.silence` 和 `system.notify.active_window` 下配置。设置后，notify sinks 可以覆盖特定字段或省略这些块以继承系统默认值。

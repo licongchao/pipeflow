@@ -16,7 +16,8 @@ async fn test_sink_failure_routes_to_dlq() {
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let dlq_path = temp_dir.path().join("dlq.jsonl");
+    // System sink now writes to [data_dir]/dlq/system_dlq.jsonl
+    let dlq_path = temp_dir.path().join("dlq").join("system_dlq.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/data"))
@@ -38,8 +39,7 @@ async fn test_sink_failure_routes_to_dlq() {
     let yaml = format!(
         r#"
 system:
-  sinks:
-    dlq: "{dlq_path}"
+  data_dir: "{data_dir}"
 pipeline:
   sources:
     - id: src
@@ -58,7 +58,7 @@ pipeline:
         url: "{sink_url}/webhook"
         method: POST
 "#,
-        dlq_path = dlq_path.display(),
+        data_dir = temp_dir.path().display(),
         source_url = source_server.uri(),
         sink_url = sink_server.uri()
     );
