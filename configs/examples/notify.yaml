@@ -22,7 +22,7 @@ system:
 pipeline:
   transforms:
     - id: notify_passthrough
-      inputs: [source::system::notify]
+      inputs: [source::system::event]
       outputs: [notify_email, notify_telegram, notify_webhook]
       steps: []
 

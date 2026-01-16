@@ -77,7 +77,7 @@ pipeline:
         headers: {}
         # Example headers:
         #   Accept: "application/json"
-        #   Authorization: "Bearer ${API_TOKEN}"
+        #   Authorization: "Bearer ${API_TOKEN:-secret}"
         #   X-Request-ID: "pipeflow-poll"
 
   # ---------------------------------------------------------------------------

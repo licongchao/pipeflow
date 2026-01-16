@@ -95,7 +95,7 @@ pipeline:
 
         headers:
           Content-Type: "application/json"
-          # Authorization: "Bearer ${WEBHOOK_TOKEN}"  # Use env var for secrets
+          # Authorization: "Bearer ${WEBHOOK_TOKEN:-secret}"  # Use env var for secrets
           X-Source: "pipeflow"
 
         # Authentication (optional)
