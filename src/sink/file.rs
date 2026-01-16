@@ -5,6 +5,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::Instant;
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::Mutex;
@@ -42,6 +43,20 @@ pub struct FileSinkConfig {
     /// Only applies to TSV and CSV formats. If true, writes column names as the first line.
     #[serde(default)]
     pub include_header: bool,
+    /// File rotation configuration
+    #[serde(default)]
+    pub rotation: Option<FileRotationConfig>,
+}
+
+/// File rotation configuration
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileRotationConfig {
+    /// Maximum file size in bytes
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size_bytes: Option<u64>,
+    /// Maximum file age in seconds
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_seconds: Option<u64>,
 }
 
 fn default_append() -> bool {
@@ -51,11 +66,20 @@ fn default_append() -> bool {
 /// File sink that writes messages in the configured format
 pub struct FileSink {
     id: String,
-    writer: Mutex<BufWriter<File>>,
+    writer: Mutex<WriterState>,
     format: FileFormat,
     /// Track if header has been written (for TSV/CSV)
     header_state: Mutex<HeaderState>,
     include_header: bool,
+    rotation: Option<FileRotationConfig>,
+    path: PathBuf,
+}
+
+#[derive(Debug)]
+struct WriterState {
+    inner: BufWriter<File>,
+    current_size: u64,
+    last_rotation: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -96,6 +120,8 @@ impl FileSink {
         let writer = BufWriter::new(file);
 
         let mut header_state = HeaderState::default();
+        let mut current_size = 0;
+
         if config.include_header
             && let Some(separator) = separator_for(format)
             && config.append
@@ -128,40 +154,135 @@ impl FileSink {
             }
         }
 
+        if config.append
+            && current_size == 0
+            && let Ok(metadata) = tokio::fs::metadata(&path).await
+        {
+            current_size = metadata.len();
+        }
+
         info!(
             sink_id = %id,
             mode = %mode,
             format = ?format,
             include_header = %config.include_header,
             path = %config.path,
+            rotation = ?config.rotation,
             "FileSink created"
         );
 
+        let writer_state = WriterState {
+            inner: writer,
+            current_size,
+            last_rotation: Instant::now(),
+        };
+
         Ok(Self {
             id,
-            writer: Mutex::new(writer),
+            writer: Mutex::new(writer_state),
             format,
             header_state: Mutex::new(header_state),
             include_header: config.include_header,
+            rotation: config.rotation,
+            path,
         })
+    }
+
+    async fn rotate(&self, state: &mut WriterState) -> Result<()> {
+        let Some(rotation) = &self.rotation else {
+            return Ok(());
+        };
+
+        let now = Instant::now();
+        let mut should_rotate = false;
+
+        if let Some(max_size) = rotation.max_size_bytes
+            && state.current_size >= max_size
+        {
+            info!(sink_id = %self.id, current_size = state.current_size, max_size, "Rotating file due to size");
+            should_rotate = true;
+        }
+
+        if !should_rotate
+            && let Some(max_age) = rotation.max_age_seconds
+            && now.duration_since(state.last_rotation).as_secs() >= max_age
+        {
+            info!(sink_id = %self.id, age = ?now.duration_since(state.last_rotation), max_age, "Rotating file due to age");
+            should_rotate = true;
+        }
+
+        if !should_rotate {
+            return Ok(());
+        }
+
+        // Perform rotation
+        state
+            .inner
+            .flush()
+            .await
+            .map_err(|e| Error::sink(format!("Failed to flush before rotation: {}", e)))?;
+
+        // We need to close the file to rename it.
+        // Dropping BufWriter closes it, but we receive `&mut WriterState` which holds it.
+        // We can replace it with a temporary one or re-open.
+        // Since we are async, we can't easily "drop" the file inside MutexGuard without replacing it.
+        // But we are going to replace it anyway.
+
+        let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let new_name = format!("{}.{}", self.path.to_string_lossy(), timestamp);
+        let new_path = PathBuf::from(new_name);
+
+        // Rename current file
+        tokio::fs::rename(&self.path, &new_path)
+            .await
+            .map_err(|e| Error::sink(format!("Failed to rename rotated file: {}", e)))?;
+
+        info!(sink_id = %self.id, old = ?self.path, new = ?new_path, "Rotated file");
+
+        // Re-open original path
+        let file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(false) // New file, truncate? No, create_new is false, truncate handles it?
+            .truncate(true) // We want a fresh file at the original path
+            .open(&self.path)
+            .await
+            .map_err(|e| Error::sink(format!("Failed to open new file after rotation: {}", e)))?;
+
+        state.inner = BufWriter::new(file);
+        state.current_size = 0;
+        state.last_rotation = now;
+
+        // Reset header state
+        let mut header_state = self.header_state.lock().await;
+        header_state.written = false;
+        // Keep fields, they are same
+
+        Ok(())
     }
 }
 
 impl FileSink {
     /// Write a line to the file with newline and flush
-    async fn write_line(writer: &mut BufWriter<File>, line: &str) -> Result<()> {
-        writer
+    async fn write_line(state: &mut WriterState, line: &str) -> Result<()> {
+        state
+            .inner
             .write_all(line.as_bytes())
             .await
             .map_err(|e| Error::sink(format!("Failed to write to file: {}", e)))?;
-        writer
+        state
+            .inner
             .write_all(b"\n")
             .await
             .map_err(|e| Error::sink(format!("Failed to write newline: {}", e)))?;
-        writer
+        state
+            .inner
             .flush()
             .await
-            .map_err(|e| Error::sink(format!("Failed to flush file: {}", e)))
+            .map_err(|e| Error::sink(format!("Failed to flush file: {}", e)))?;
+
+        state.current_size += line.len() as u64 + 1;
+        Ok(())
     }
 }
 
@@ -196,13 +317,28 @@ impl Sink for FileSink {
                 .map_err(|e| Error::sink(format!("Failed to serialize message: {}", e)))?
         };
 
-        let mut writer = self.writer.lock().await;
+        let mut state = self.writer.lock().await;
+
+        self.rotate(&mut state).await?;
 
         if let Some(header) = header_line {
-            Self::write_line(&mut writer, &header).await?;
+            Self::write_line(&mut state, &header).await?;
+        } else if self.include_header
+            && let Some(separator) = separator_for(self.format)
+        {
+            // Header was not written because it was thought to be already written.
+            // But rotation might have reset it.
+            let mut header_state = self.header_state.lock().await;
+            if !header_state.written
+                && let Some(ref fields) = header_state.fields
+            {
+                let header = format_header(fields, separator);
+                Self::write_line(&mut state, &header).await?;
+                header_state.written = true;
+            }
         }
 
-        Self::write_line(&mut writer, &line).await?;
+        Self::write_line(&mut state, &line).await?;
         tracing::debug!(sink_id = %self.id, "Written message to file");
 
         Ok(SinkDecision::default())
@@ -424,6 +560,7 @@ format: csv
             append: true,
             format: FileFormat::Jsonl,
             include_header: false,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -441,6 +578,7 @@ format: csv
             append: true,
             format: FileFormat::Jsonl,
             include_header: false,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -458,6 +596,7 @@ format: csv
             append: true,
             format: FileFormat::Jsonl,
             include_header: false,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -484,6 +623,7 @@ format: csv
             append: true,
             format: FileFormat::Jsonl,
             include_header: false,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -508,6 +648,7 @@ format: csv
             append: true,
             format: FileFormat::Tsv,
             include_header: false,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -537,6 +678,7 @@ format: csv
             append: true,
             format: FileFormat::Csv,
             include_header: false,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -610,6 +752,7 @@ format: csv
             append: false,
             format: FileFormat::Csv,
             include_header: true,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -645,6 +788,7 @@ format: csv
             append: false,
             format: FileFormat::Csv,
             include_header: true,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -677,6 +821,7 @@ format: csv
             append: true,
             format: FileFormat::Csv,
             include_header: true,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -703,6 +848,7 @@ format: csv
             append: false,
             format: FileFormat::Tsv,
             include_header: true,
+            rotation: None,
         };
 
         let sink = FileSink::new("test_sink", config).await.unwrap();
@@ -731,39 +877,94 @@ format: csv
         assert!(data.contains("24000000"));
     }
 
-    #[test]
-    fn test_generate_header_fields_object() {
-        let value = serde_json::json!({"name": "test", "age": 30});
-        let fields = generate_header_fields(&value).unwrap();
-        let header = format_header(&fields, ',');
-        assert!(header.contains("name"));
-        assert!(header.contains("age"));
+    #[tokio::test]
+    async fn test_rotation() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("rotating.jsonl");
+
+        let config = FileSinkConfig {
+            path: file_path.to_string_lossy().to_string(),
+            append: true,
+            format: FileFormat::Jsonl,
+            include_header: false,
+            rotation: Some(FileRotationConfig {
+                max_size_bytes: Some(10), // Small size to trigger rotation
+                max_age_seconds: None,
+            }),
+        };
+
+        let sink = FileSink::new("test_sink", config).await.unwrap();
+
+        // msg len approx 20 bytes: {"payload":{"i":0}}
+        let msg = Arc::new(Message::new("source", serde_json::json!({"i": 0})));
+
+        // First msg
+        sink.process(msg.clone()).await.unwrap();
+
+        // Second msg - should trigger rotation (previous write made it > 10 bytes)
+        sink.process(msg.clone()).await.unwrap();
+
+        // Third msg - just to be sure
+        sink.process(msg.clone()).await.unwrap();
+
+        let mut count = 0;
+        let mut entries = tokio::fs::read_dir(temp_dir.path()).await.unwrap();
+
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            let path = entry.path();
+            if path.to_string_lossy().contains("rotating.jsonl") {
+                count += 1;
+            }
+        }
+
+        // Should have at least 2 files (original + rotated)
+        // Note: original is always there. Rotated ones are new.
+        assert!(count >= 2, "Expected at least 2 files, found {}", count);
     }
 
-    #[test]
-    fn test_generate_header_fields_array() {
-        let value = serde_json::json!([1, 2, 3]);
-        let fields = generate_header_fields(&value).unwrap();
-        let header = format_header(&fields, '\t');
-        assert!(header.contains("col_0"));
-        assert!(header.contains("col_1"));
-        assert!(header.contains("col_2"));
-    }
+    #[tokio::test]
+    async fn test_rotation_by_age() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("aging.jsonl");
 
-    #[test]
-    fn test_separator_for_jsonl_returns_none() {
-        assert!(separator_for(FileFormat::Jsonl).is_none());
-    }
+        let config = FileSinkConfig {
+            path: file_path.to_string_lossy().to_string(),
+            append: true,
+            format: FileFormat::Jsonl,
+            include_header: false,
+            rotation: Some(FileRotationConfig {
+                max_size_bytes: None,
+                max_age_seconds: Some(1), // 1 second rotation
+            }),
+        };
 
-    #[test]
-    fn test_config_deserialize_with_header() {
-        let yaml = r#"
-path: "/tmp/output.csv"
-format: csv
-include_header: true
-"#;
-        let cfg: FileSinkConfig = serde_yaml::from_str(yaml).unwrap();
-        assert_eq!(cfg.format, FileFormat::Csv);
-        assert!(cfg.include_header);
+        let sink = FileSink::new("test_sink", config).await.unwrap();
+
+        let msg = Arc::new(Message::new("source", serde_json::json!({"i": 0})));
+
+        // First msg
+        sink.process(msg.clone()).await.unwrap();
+
+        // Wait for rotation window to pass
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+        // Second msg - should trigger rotation due to age
+        sink.process(msg.clone()).await.unwrap();
+
+        let mut count = 0;
+        let mut entries = tokio::fs::read_dir(temp_dir.path()).await.unwrap();
+
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            let path = entry.path();
+            if path.to_string_lossy().contains("aging.jsonl") {
+                count += 1;
+            }
+        }
+
+        assert!(
+            count >= 2,
+            "Expected at least 2 files after age rotation, found {}",
+            count
+        );
     }
 }

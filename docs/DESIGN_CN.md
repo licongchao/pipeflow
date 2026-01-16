@@ -11,7 +11,8 @@ pipeflow 是一个 Rust 编写的轻量级、配置驱动的数据管道框架�
 Source (源) → Transform (变换) → Sink (汇)
 ```
 
-注意：这是一份设计文档。某些章节描述的是计划中的功能，尚未完全实现。关于当前行为和支持的节点类型，请参阅 `README.md`。
+本文档描述 pipeflow 的架构和设计决策。
+配置详情和快速入门请参阅 [README_CN.md](../README_CN.md)。
 
 ## 设计决策
 

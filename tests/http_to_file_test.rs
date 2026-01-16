@@ -526,3 +526,131 @@ pipeline:
         data
     );
 }
+
+/// Scenario: File Rotation by Size
+///
+/// Verifies that the file is rotated when it exceeds the configured max size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_file_sink_rotation_size() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
+    let harness = common::TestHarness::new().await;
+    let output_path = harness.output_path("output.jsonl");
+
+    // We'll send messages that are definitely larger than the limit.
+    // And use a slow interval to ensure unique timestamps for rotation.
+    let payload_str = "x".repeat(100);
+
+    let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let payload_str_clone = payload_str.clone();
+
+    Mock::given(method("GET"))
+        .respond_with(move |_: &wiremock::Request| {
+            let c = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if c < 3 {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "data": payload_str_clone,
+                    "seq": c + 1
+                }))
+            } else {
+                ResponseTemplate::new(404)
+            }
+        })
+        .expect(3..)
+        .mount(&harness.mock_server)
+        .await;
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: source
+      type: http_client
+      config:
+        url: "{}"
+        interval: "1500ms"
+  transforms:
+    - id: pass
+      inputs: [source]
+      outputs: [file_sink]
+      steps: []
+  sinks:
+    - id: file_sink
+      type: file
+      config:
+        path: "{}"
+        append: true
+        rotation:
+          max_size_bytes: 100
+"#,
+        harness.mock_server.uri(),
+        output_path.display()
+    );
+
+    let (shutdown_tx, engine_handle) = harness.run_pipeline(&yaml).await;
+
+    // Wait until we see seq:3 in the active file.
+    // Logic:
+    // Limit 100. Msg ~300.
+    // 1. Msg 1 (300) > 100. No rotate (first write). Write Msg 1.
+    //    Wait 1.5s.
+    // 2. Msg 2 (300). Current 300 > 100. Rotate -> out.ts1.
+    //    Write Msg 2 to new out.
+    //    Wait 1.5s.
+    // 3. Msg 3 (300). Current 300 > 100. Rotate -> out.ts2.
+    //    Write Msg 3 to new out.
+
+    // So Active should have Msg 3.
+    // Rotated files should have Msg 1 and Msg 2.
+
+    common::wait_for_file_condition(&output_path, common::default_test_timeout(), |c| {
+        c.contains("\"seq\":3")
+    })
+    .await;
+
+    // Stop engine
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(common::default_test_timeout(), engine_handle).await;
+
+    // Verify Output
+    // 1. Check active file content
+    let main_content = std::fs::read_to_string(&output_path).expect("Read main file");
+    assert!(
+        main_content.contains("\"seq\":3"),
+        "Active file should contain msg 3"
+    );
+    assert!(
+        !main_content.contains("\"seq\":1"),
+        "Active file should NOT contain msg 1"
+    );
+    assert!(
+        !main_content.contains("\"seq\":2"),
+        "Active file should NOT contain msg 2"
+    );
+
+    // 2. Check rotated files
+    let dir = output_path.parent().unwrap();
+    let entries = std::fs::read_dir(dir).unwrap();
+    let rotated_files: Vec<_> = entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_string_lossy().to_string();
+            if name.starts_with("output.jsonl.") && name != "output.jsonl" {
+                Some(std::fs::read_to_string(path).unwrap_or_default())
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    assert_eq!(rotated_files.len(), 2, "Should have 2 rotated files");
+
+    // One should have seq:1, one should have seq:2
+    let has_seq1 = rotated_files.iter().any(|c| c.contains("\"seq\":1"));
+    let has_seq2 = rotated_files.iter().any(|c| c.contains("\"seq\":2"));
+
+    assert!(has_seq1, "One rotated file should contain msg 1");
+    assert!(has_seq2, "One rotated file should contain msg 2");
+}

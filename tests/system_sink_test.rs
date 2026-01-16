@@ -95,3 +95,98 @@ pipeline: {{}}
 
     assert!(!file_content.is_empty(), "Audit file should not be empty");
 }
+
+#[tokio::test]
+async fn test_system_audit_contains_transform_labels() {
+    if common::skip_if_no_network() {
+        return;
+    }
+
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let output_path = temp_dir.path().join("system_audit.jsonl");
+
+    let port = common::allocate_local_port();
+
+    // Enable system audit sink
+    // Create a pipeline with a transform
+    let config_str = format!(
+        r#"
+system:
+  sinks:
+    dir: "{}"
+pipeline:
+  sources:
+    - id: source
+      type: http_server
+      config:
+        bind: "127.0.0.1:{port}"
+  transforms:
+    - id: t1
+      inputs: [source]
+      outputs: [blackhole]
+      steps:
+        - type: filter
+          config:
+            field: "$.data"
+            operator: eq
+            value: "hello"
+  sinks:
+    - id: blackhole
+      type: blackhole
+      config: {{}}
+"#,
+        temp_dir.path().display()
+    );
+
+    let config = Config::from_yaml(&config_str).expect("Valid config");
+
+    let mut engine = Engine::from_config(config).expect("Engine creation");
+    engine.build().await.expect("Engine build");
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let engine_handle = tokio::spawn(async move {
+        let _ = engine
+            .run_with_signal(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    // Send a message to trigger the transform
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let client = reqwest::Client::new();
+    let _res = client
+        .post(format!("http://127.0.0.1:{}/", port))
+        .json(&serde_json::json!({"data": "hello"}))
+        .send()
+        .await
+        .expect("Failed to send request");
+
+    let _ = shutdown_tx.send(());
+    let _ = tokio::time::timeout(Duration::from_secs(5), engine_handle).await;
+
+    // Check content
+    let parsed_lines =
+        common::wait_for_file_condition(&output_path, Duration::from_secs(5), |content| {
+            content.contains("\"steps\":\"filter\"")
+        })
+        .await;
+
+    assert!(
+        parsed_lines.contains("\"steps\":\"filter\""),
+        "Audit log should contain steps label"
+    );
+
+    // Parse to be sure
+    for line in parsed_lines.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let audit: serde_json::Value = serde_json::from_str(line).expect("Valid JSON");
+        if audit["component"].as_str() == Some("t1") && audit["kind"].as_str() == Some("transform")
+        {
+            let _labels = &audit["labels"]["steps"];
+            // Successfully accessed
+        }
+    }
+}

@@ -231,6 +231,9 @@ See `docs/DESIGN.md` for the full design.
 # Run pipeline
 pipeflow run config.yaml
 
+# Run with verbose/debug output
+pipeflow -v run config.yaml
+
 # Validate configuration
 pipeflow config validate config.yaml
 
@@ -240,6 +243,10 @@ pipeflow config graph config.yaml
 # Show merged + normalized configuration
 pipeflow config show config.yaml --format yaml
 ```
+
+**Global flags:**
+
+- `-v, --verbose` - Enable debug logging
 
 Notes:
 
@@ -264,7 +271,10 @@ complex distributed coordination protocols (like Raft or Paxos).
 
 ## Documentation
 
-See [docs/DESIGN.md](docs/DESIGN.md) for detailed design documentation.
+- **[docs/INDEX.md](docs/INDEX.md)** - Documentation navigation guide
+- **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** - Complete configuration reference
+- **[docs/DESIGN.md](docs/DESIGN.md)** - Architecture and design decisions
+- **[examples/](examples/)** - Working pipeline examples
 
 ## Testing
 

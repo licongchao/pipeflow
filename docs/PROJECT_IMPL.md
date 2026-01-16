@@ -1,120 +1,86 @@
-# Pipeflow Project Features and Implementation Details
+# Pipeflow Code Navigation Guide
 
 [中文](PROJECT_IMPL_CN.md)
 
-## 1. Overview
+This guide helps developers quickly navigate the codebase. For architecture details,
+see [DESIGN.md](DESIGN.md). For configuration reference, see [CONFIGURATION.md](CONFIGURATION.md).
 
-Pipeflow is a lightweight, configuration-driven data pipeline framework for Rust. It allows users to define data
-processing flows via YAML configuration files, performing common ETL (Extract, Transform, Load) tasks without
-writing code.
+## Directory Structure
 
-**Core Philosophy:**
-
-- **Configuration-Driven**: Complete pipeline definition (Sources, Transforms, Sinks) managed via YAML.
-- **High Performance**: Built on Rust and the Tokio asynchronous runtime, utilizing `broadcast` channels for
-  efficient message distribution.
-- **Modular**: Provides standardized abstractions for Source, Transform, and Sink, making it easy to extend.
-- **Observability**: Built-in system-level event streams (Events), audit logs (Audit), and dead letter queues (DLQ).
-
-## 2. Core Architecture
-
-The project adopts the classic **DAG (Directed Acyclic Graph)** architecture model:
-
-```text
-Source (Data Source) → Transform (Data Transformation) → Sink (Data Output)
+```
+src/
+├── lib.rs              # Library entry, public API exports
+├── main.rs             # CLI entry point
+├── config/             # YAML parsing, DAG validation
+├── engine.rs           # Core scheduler, node lifecycle
+├── error.rs            # Error types and factory methods
+├── api.rs              # Management API endpoints
+├── common/
+│   ├── message.rs      # Message struct, SharedMessage
+│   ├── types.rs        # Event, Audit, Notify types
+│   └── http.rs         # HTTP auth helpers
+├── source/             # Data producers
+├── transform/          # Data processors
+└── sink/               # Data consumers
 ```
 
-### 2.1 Engine
+## Key Entry Points
 
-`src/engine.rs` is the core scheduler, responsible for:
+| Task | Start Here |
+|------|------------|
+| Understand message flow | `src/engine.rs` → `run()` method |
+| Add a new Source | `src/source/mod.rs` → implement `Source` trait |
+| Add a new Sink | `src/sink/mod.rs` → implement `Sink` trait |
+| Add a new Transform step | `src/transform/step.rs` → implement `Step` trait |
+| Modify config validation | `src/config/mod.rs` → `validate()` method |
 
-1. **Loading Configuration**: Parsing YAML, normalizing, and validating (checking for loops, isolated nodes, etc.).
-2. **Building the Graph**: Instantiating nodes (Source/Transform/Sink) based on configuration.
-3. **Establishing Connections**: Connecting nodes using `tokio::sync::broadcast` channels. seamless support for
-   "Fan-out" mode, where one node's output can be sent to multiple downstream nodes simultaneously.
-4. **Lifecycle Management**: Starting all asynchronous tasks and managing graceful shutdowns.
+## Component Patterns
 
-### 2.2 Message Passing
+All Sources, Sinks, and Transforms follow this pattern:
 
-- **Message Structure**: The `Message` struct encapsulates the data payload (`payload`) and metadata (`meta`).
-- **Sharing Mechanism**: Using `Arc<Message>` allows for efficient data sharing among multiple downstream nodes,
-  avoiding unnecessary memory copies.
-- **Backpressure Control**: `broadcast` channels have a fixed capacity (`output_buffer_size` is configurable).
-  When downstream consumption is too slow, old messages are dropped and a `Lagged` warning is logged to prevent
-  unbounded memory growth.
+```rust
+// 1. Config struct with serde
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XxxConfig { ... }
 
-## 3. Modules
+// 2. Validation in config
+impl XxxConfig {
+    fn validate_and_normalize(&mut self) -> Result<()> { ... }
+}
 
-### 3.1 Sources
+// 3. Implementation struct
+pub struct Xxx { id: String, ... }
 
-Located in `src/source/`, responsible for producing data:
+// 4. Constructor with validation
+impl Xxx {
+    pub fn new(id: impl Into<String>, config: XxxConfig) -> Result<Self> { ... }
+}
 
-- **`http_client`**: Periodically polls HTTP APIs to fetch data.
-- **`http_server`**: Starts an HTTP service to receive Webhook pushes.
-- **`redis`**: Fetches data from Redis.
-- **`sql`**: Executes SQL queries to pull data.
-- **`file`**: Watches for file changes or reads file content.
-- **System Sources**: `source::system::dlq` (Dead Letter Queue), `source::system::event` (System Events),
-  `source::system::notify` (Notifications).
+// 5. Trait implementation
+#[async_trait]
+impl Source/Sink/Transform for Xxx { ... }
+```
 
-### 3.2 Transforms
+## Error Handling
 
-Located in `src/transform/`, responsible for processing data:
+Use factory methods from `crate::error::Error`:
 
-- **`remap`**: Field remapping/renaming.
-- **`filter`**: Filters messages based on conditions (e.g., regex matching).
-- **`window`**: Time window or count window aggregation.
-- **`compute`**: Computational logic processing.
-- **`hash`**: Generating deterministic identifiers.
+```rust
+Error::config("message")     // Configuration errors
+Error::source("message")     // Source execution errors
+Error::sink("message")       // Sink execution errors
+Error::transform("message")  // Transform processing errors
+```
 
-### 3.3 Sinks
+## Testing
 
-Located in `src/sink/`, responsible for outputting data:
+```bash
+cargo test --all-features              # Full test suite
+cargo test --lib                       # Unit tests only
+cargo test --test http_to_file_test    # Single integration test
+```
 
-- **`console`**: Prints to standard output (for debugging).
-- **`file`**: Writes to local files.
-- **`http_client`**: Sends HTTP requests to external services.
-- **`redis`**: Writes Redis commands.
-- **`sql`**: Executes SQL inserts/updates.
-- **`notify`**: Sends notifications (supports Telegram, Email, Webhook, etc.).
-- **`blackhole`**: Discards data (for testing).
-
-## 4. Key Mechanisms
-
-### 4.1 System Channels
-
-Pipeflow has a built-in set of "shadow pipelines" for handling system-level messages, established during
-`Engine` initialization:
-
-- **DLQ (Dead Letter Queue)**: Captures messages that failed processing.
-- **Event**: Records critical events during system runtime (e.g., connection lost, reconnecting).
-- **Audit**: Records processing time and status (Success/Failure) of messages at each node.
-
-In implementation, the `Engine` creates a global `SystemChannels` structure containing three `mpsc` senders.
-Every Source/Transform/Sink holds these senders at runtime and asynchronously sends metadata when errors occur
-or processing completes.
-
-### 4.2 Dead Letter Queue & Loop Protection
-
-To prevent dead letter messages themselves from triggering errors and causing infinite loops, the system
-implements **Chain Depth Protection**:
-
-- Message metadata contains a `chain_depth` counter.
-- When a new DLQ message is generated due to an error, the counter is incremented by 1.
-- If the counter exceeds a threshold (e.g., 8), the message is forcibly dropped to prevent a system avalanche.
-
-### 4.3 Fan-out & Broadcast
-
-The engine creates a `broadcast::Sender` for each Source and Transform via `Engine::create_node_channels`.
-
-- **Transforms** subscribe to upstream broadcast channels.
-- **Sinks** also subscribe to upstream broadcast channels.
-- Sinks use `futures::stream::select_all` to merge multiple upstream input streams into a single stream for
-  sequential processing.
-
-## 5. Summary
-
-Pipeflow builds a safe and high-performance data processing framework by leveraging Rust's strong type system
-and Tokio's high concurrency capabilities. Its design core lies in the **separation of configuration and logic**,
-allowing users to focus on business logic (YAML configuration) while delegating concurrency control, error handling,
-and resource management to the underlying framework implementation.
+Integration tests are in `tests/`, using:
+- `wiremock` for HTTP mocking
+- `tempfile` for isolated file operations
+- `common.rs` for shared test utilities

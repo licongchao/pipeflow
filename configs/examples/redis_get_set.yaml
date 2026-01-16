@@ -1,3 +1,24 @@
+# =============================================================================
+# Redis GET/SET Pipeline Example
+# =============================================================================
+#
+# This example demonstrates Redis source and sink integration:
+#   1. Polls a Redis key at regular intervals (redis source, poll mode)
+#   2. Writes the value to another Redis key with TTL (redis sink)
+#
+# Prerequisites:
+#   - Redis server running at redis://127.0.0.1:6379
+#   - Feature flag: --features redis
+#
+# Usage:
+#   cargo run --features redis -- run configs/examples/redis_get_set.yaml
+#
+# Test:
+#   redis-cli SET pipeflow:input '{"value": "hello"}'
+#   redis-cli GET pipeflow:output
+#
+# =============================================================================
+
 pipeline:
   sources:
     - id: redis_in

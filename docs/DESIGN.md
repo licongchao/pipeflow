@@ -11,9 +11,8 @@ It follows the classic ETL pattern with a DAG (Directed Acyclic Graph) execution
 Source → Transform → Sink
 ```
 
-Note: This is a design document. Some sections describe planned functionality that
-is not implemented yet. For the current behavior and supported node types, see
-`README.md`.
+This document describes the architecture and design decisions of pipeflow.
+For configuration details and quick start, see [README.md](../README.md).
 
 ## Design Decisions
 

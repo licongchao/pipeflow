@@ -192,12 +192,6 @@ impl CompiledPath {
         Ok(Self { raw, segments })
     }
 
-    /// Get the original path string
-    #[allow(dead_code)]
-    pub fn raw(&self) -> &str {
-        &self.raw
-    }
-
     /// Extract a value from JSON using this pre-compiled path.
     pub fn extract<'a>(&self, value: &'a Value) -> Option<&'a Value> {
         let mut current = value;

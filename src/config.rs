@@ -101,7 +101,7 @@ impl Config {
 
     /// Load configuration from a YAML file or directory of YAML files and validate it.
     ///
-    /// If `path` is a directory, all `*.yaml` and `*.yml` files in it satisfy
+    /// If `path` is a directory, all `*.yaml` and `*.yml` files in it will
     /// be loaded in alphabetical order and merged.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();

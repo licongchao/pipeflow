@@ -216,7 +216,7 @@ System-level notify defaults can be configured under `system.notify.silence` and
 `system.notify.active_window`. When set, notify sinks can override specific fields or
 omit these blocks to inherit the system defaults.
 
-````yaml
+```yaml
 system:
   notify:
     silence:
@@ -244,7 +244,7 @@ system:
     enabled: true        # Default: false
     port: 8000           # Default: 8000
     bind: "127.0.0.1"    # Default: 127.0.0.1 (localhost only)
-````
+```
 
 Endpoints:
 

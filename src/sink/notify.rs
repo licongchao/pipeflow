@@ -994,6 +994,70 @@ impl NotifySink {
 
         Ok(())
     }
+
+    /// Clean up expired silence files
+    pub async fn clean_expired_silence(&self) -> Result<usize> {
+        let Some(silence) = &self.inner.silence else {
+            return Ok(0);
+        };
+
+        let dir = silence.data_dir.clone();
+        let window = silence.window;
+        let id = self.inner.id.clone();
+
+        tokio::task::spawn_blocking(move || {
+            let mut count = 0;
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    tracing::warn!(sink_id = %id, error = %e, "Failed to read silence directory");
+                    return Ok(0);
+                }
+            };
+
+            for entry in entries {
+                let entry = match entry {
+                    Ok(e) => e,
+                    Err(_) => continue,
+                };
+
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("silence") {
+                    continue;
+                }
+
+                if let Ok(metadata) = std::fs::metadata(&path)
+                    && let Ok(modified) = metadata.modified()
+                {
+                    let elapsed = match modified.elapsed() {
+                        Ok(duration) => duration,
+                        Err(_) => std::time::Duration::from_secs(0),
+                    };
+
+                    if elapsed > window {
+                        if let Err(e) = std::fs::remove_file(&path) {
+                            tracing::warn!(
+                                sink_id = %id,
+                                path = ?path,
+                                error = %e,
+                                "Failed to remove expired silence file"
+                            );
+                        } else {
+                            count += 1;
+                            tracing::debug!(
+                                sink_id = %id,
+                                path = ?path,
+                                "Removed expired silence file"
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(count)
+        })
+        .await
+        .map_err(|e| Error::sink(format!("Failed to join cleanup task: {}", e)))?
+    }
 }
 
 impl ActiveWindowState {
@@ -1597,5 +1661,56 @@ mod tests {
         // critical >= warning (should pass)
         let msg = Severity::Critical;
         assert!(severity_rank(msg) >= severity_rank(min));
+    }
+
+    #[tokio::test]
+    async fn test_clean_expired_silence() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let silence_dir = temp_dir.path().join("silence");
+        std::fs::create_dir_all(&silence_dir).unwrap();
+
+        // Expired file
+        let expired_path = silence_dir.join("expired.silence");
+        {
+            let f = std::fs::File::create(&expired_path).unwrap();
+            let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            f.set_modified(past).unwrap();
+        }
+
+        // Fresh file
+        let fresh_path = silence_dir.join("fresh.silence");
+        std::fs::File::create(&fresh_path).unwrap();
+
+        // Config
+        let config = WebhookNotifyConfig {
+            url: "http://localhost".to_string(),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            timeout: Duration::from_secs(10),
+            body: WebhookBody::Payload,
+            message: None,
+            min_severity: None,
+            active_window: None,
+            silence: Some(SilenceConfigDetail {
+                window: Some(Duration::from_secs(60)),
+                key: None,
+            }),
+        };
+
+        let sys_config = crate::config::SystemNotifyConfig::default();
+
+        let sink = NotifySink::new(
+            "test_sink",
+            NotifySinkConfig::Webhook(config),
+            &sys_config,
+            temp_dir.path().to_string_lossy().to_string(),
+        )
+        .unwrap();
+
+        let count = sink.clean_expired_silence().await.unwrap();
+
+        assert_eq!(count, 1);
+        assert!(!expired_path.exists());
+        assert!(fresh_path.exists());
     }
 }

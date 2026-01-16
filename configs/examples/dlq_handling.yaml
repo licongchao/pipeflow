@@ -1,14 +1,19 @@
+# =============================================================================
 # Dead Letter Queue (DLQ) Handling Example
+# =============================================================================
 #
 # This example demonstrates how to consume the system DLQ source
 # to capture and process error messages from the pipeline.
 #
-# Current DLQ status:
-# - source::system::dlq source: Implemented
-# - Chain-depth protection: Implemented (prevents infinite loops, max depth: 8)
-# - Automatic DLQ routing on transform errors: Planned (currently errors are logged)
+# Features demonstrated:
+#   - Consuming system DLQ source (source::system::dlq)
+#   - Routing failed messages to file for analysis
+#   - Chain-depth protection (prevents infinite loops, max depth: 8)
 #
-# This example shows how to manually wire up DLQ handling for future use.
+# Usage:
+#   pipeflow run configs/examples/dlq_handling.yaml
+#
+# =============================================================================
 
 system:
   output_buffer_size: 1024
