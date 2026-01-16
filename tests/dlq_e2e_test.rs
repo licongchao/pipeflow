@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{default_test_timeout, run_engine, wait_for_file_content};
+use common::{default_test_timeout, pipeline_yaml_with_system, run_engine, wait_for_file_content};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -36,32 +36,27 @@ async fn test_sink_failure_routes_to_dlq() {
         .mount(&sink_server)
         .await;
 
-    let yaml = format!(
-        r#"
-system:
-  data_dir: "{data_dir}"
-pipeline:
-  sources:
-    - id: src
-      type: http_client
-      config:
-        url: "{source_url}/data"
-        interval: "100ms"
-  transforms:
-    - id: pass
-      inputs: [src]
-      outputs: [sink]
-  sinks:
-    - id: sink
-      type: http_client
-      config:
-        url: "{sink_url}/webhook"
-        method: POST
-"#,
-        data_dir = temp_dir.path().display(),
-        source_url = source_server.uri(),
-        sink_url = sink_server.uri()
+    let system = format!(r#"data_dir: "{}""#, temp_dir.path().display());
+    let sources = format!(
+        r#"- id: src
+  type: http_client
+  config:
+    url: "{}/data"
+    interval: "100ms""#,
+        source_server.uri()
     );
+    let transforms = r#"- id: pass
+  inputs: [src]
+  outputs: [sink]"#;
+    let sinks = format!(
+        r#"- id: sink
+  type: http_client
+  config:
+    url: "{}/webhook"
+    method: POST"#,
+        sink_server.uri()
+    );
+    let yaml = pipeline_yaml_with_system(Some(&system), &sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 

@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::{default_test_timeout, run_engine, wait_for_requests};
+use common::{default_test_timeout, pipeline_yaml, run_engine, wait_for_requests};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -43,31 +43,26 @@ async fn test_multiple_sources_converge() {
         .mount(&mock_server_b)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source_a
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-    - id: source_b
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source_a, source_b]
-      outputs: [discard_all]
-  sinks:
-    - id: discard_all
-      type: blackhole
-"#,
+    let sources = format!(
+        r#"- id: source_a
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms"
+- id: source_b
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
         mock_server_a.uri(),
         mock_server_b.uri()
     );
+    let transforms = r#"- id: pass_through
+  inputs: [source_a, source_b]
+  outputs: [discard_all]"#;
+    let sinks = r#"- id: discard_all
+  type: blackhole"#;
+    let yaml = pipeline_yaml(&sources, transforms, sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -105,25 +100,20 @@ async fn test_continuous_load_stability() {
         .mount(&mock_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: continuous_source
-      type: http_client
-      config:
-        url: "{}"
-        interval: "50ms"
-  transforms:
-    - id: pass_through
-      inputs: [continuous_source]
-      outputs: [blackhole]
-  sinks:
-    - id: blackhole
-      type: blackhole
-"#,
+    let sources = format!(
+        r#"- id: continuous_source
+  type: http_client
+  config:
+    url: "{}"
+    interval: "50ms""#,
         mock_server.uri()
     );
+    let transforms = r#"- id: pass_through
+  inputs: [continuous_source]
+  outputs: [blackhole]"#;
+    let sinks = r#"- id: blackhole
+  type: blackhole"#;
+    let yaml = pipeline_yaml(&sources, transforms, sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -168,25 +158,20 @@ async fn test_api_monitoring_data_flow() {
         .mount(&mock_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: health_monitor
-      type: http_client
-      config:
-        url: "{}/api/health"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [health_monitor]
-      outputs: [console_out]
-  sinks:
-    - id: console_out
-      type: console
-"#,
+    let sources = format!(
+        r#"- id: health_monitor
+  type: http_client
+  config:
+    url: "{}/api/health"
+    interval: "100ms""#,
         mock_server.uri()
     );
+    let transforms = r#"- id: pass_through
+  inputs: [health_monitor]
+  outputs: [console_out]"#;
+    let sinks = r#"- id: console_out
+  type: console"#;
+    let yaml = pipeline_yaml(&sources, transforms, sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -218,25 +203,20 @@ async fn test_multi_cycle_polling() {
         .mount(&mock_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: poller
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [poller]
-      outputs: [console_out]
-  sinks:
-    - id: console_out
-      type: console
-"#,
+    let sources = format!(
+        r#"- id: poller
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
         mock_server.uri()
     );
+    let transforms = r#"- id: pass_through
+  inputs: [poller]
+  outputs: [console_out]"#;
+    let sinks = r#"- id: console_out
+  type: console"#;
+    let yaml = pipeline_yaml(&sources, transforms, sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 

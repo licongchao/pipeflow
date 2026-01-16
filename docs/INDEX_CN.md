@@ -36,7 +36,7 @@ CLAUDE.md ─────────────► 开发指南、代码规范
 
 1. **[README_CN.md](../README_CN.md)** - 安装、快速开始、CLI 命令
 2. **[configuration/INDEX_CN.md](configuration/INDEX_CN.md)** - Complete configuration reference
-3. **[examples/](../examples/)** - 可运行的管道示例
+3. **[configs/examples/](../configs/examples/)** - 可运行的管道示例
 
 ### 开发者（贡献者）
 
@@ -48,14 +48,14 @@ CLAUDE.md ─────────────► 开发指南、代码规范
 
 | 功能              | 配置参考                                                                      | 示例                                                               |
 | ----------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| HTTP Polling      | [configuration/SOURCES_CN.md#http-client-source](configuration/SOURCES_CN.md) | [source_http_poll.yaml](../examples/source_http_poll.yaml)         |
-| HTTP Server       | [configuration/SOURCES_CN.md#http-server-source](configuration/SOURCES_CN.md) | [source_http_server.yaml](../examples/source_http_server.yaml)     |
-| File Source       | [configuration/SOURCES_CN.md#file-source](configuration/SOURCES_CN.md)        | [source_file.yaml](../examples/source_file.yaml)                   |
-| Filtering         | [configuration/TRANSFORMS_CN.md](configuration/TRANSFORMS_CN.md)              | [sink_file.yaml](../examples/sink_file.yaml)                       |
-| Field Remapping   | [configuration/TRANSFORMS_CN.md](configuration/TRANSFORMS_CN.md)              | [sink_file.yaml](../examples/sink_file.yaml)                       |
-| Windowing         | [configuration/TRANSFORMS_CN.md](configuration/TRANSFORMS_CN.md)              | [transform_window.yaml](../examples/transform_window.yaml)         |
-| Dead Letter Queue | [DESIGN.md#dlq](DESIGN.md)                                                    | [feature_dlq_consumer.yaml](../examples/feature_dlq_consumer.yaml) |
-| Notifications     | [configuration/SINKS_CN.md#notify-sink](configuration/SINKS_CN.md)            | [sink_notify.yaml](../examples/sink_notify.yaml)                   |
+| HTTP Polling      | [configuration/SOURCES_CN.md#http-client-source](configuration/SOURCES_CN.md) | [source_http_poll.yaml](../configs/examples/source_http_poll.yaml)         |
+| HTTP Server       | [configuration/SOURCES_CN.md#http-server-source](configuration/SOURCES_CN.md) | [source_http_server.yaml](../configs/examples/source_http_server.yaml)     |
+| File Source       | [configuration/SOURCES_CN.md#file-source](configuration/SOURCES_CN.md)        | [source_file.yaml](../configs/examples/source_file.yaml)                   |
+| Filtering         | [configuration/TRANSFORMS_CN.md](configuration/TRANSFORMS_CN.md)              | [sink_file.yaml](../configs/examples/sink_file.yaml)                       |
+| Field Remapping   | [configuration/TRANSFORMS_CN.md](configuration/TRANSFORMS_CN.md)              | [sink_file.yaml](../configs/examples/sink_file.yaml)                       |
+| Windowing         | [configuration/TRANSFORMS_CN.md](configuration/TRANSFORMS_CN.md)              | [transform_window.yaml](../configs/examples/transform_window.yaml)         |
+| Dead Letter Queue | [DESIGN.md#dlq](DESIGN.md)                                                    | [feature_dlq_consumer.yaml](../configs/examples/feature_dlq_consumer.yaml) |
+| Notifications     | [configuration/SINKS_CN.md#notify-sink](configuration/SINKS_CN.md)            | [sink_notify.yaml](../configs/examples/sink_notify.yaml)                   |
 
 ## 语言版本
 

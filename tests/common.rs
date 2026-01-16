@@ -284,3 +284,45 @@ impl SystemSourceHarness {
         let _ = tokio::time::timeout(timeout, self.engine_handle).await;
     }
 }
+
+fn indent_block(block: &str, spaces: usize) -> String {
+    let indent = " ".repeat(spaces);
+    let mut out = String::new();
+    let trimmed = block.trim_matches('\n');
+    for line in trimmed.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        out.push_str(&indent);
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Build a pipeline YAML string from section snippets.
+pub fn pipeline_yaml(sources: &str, transforms: &str, sinks: &str) -> String {
+    pipeline_yaml_with_system(None, sources, transforms, sinks)
+}
+
+/// Build a pipeline YAML string with an optional `system` block.
+pub fn pipeline_yaml_with_system(
+    system: Option<&str>,
+    sources: &str,
+    transforms: &str,
+    sinks: &str,
+) -> String {
+    let mut yaml = String::new();
+    if let Some(system_block) = system {
+        yaml.push_str("system:\n");
+        yaml.push_str(&indent_block(system_block, 2));
+    }
+    yaml.push_str("pipeline:\n");
+    yaml.push_str("  sources:\n");
+    yaml.push_str(&indent_block(sources, 4));
+    yaml.push_str("  transforms:\n");
+    yaml.push_str(&indent_block(transforms, 4));
+    yaml.push_str("  sinks:\n");
+    yaml.push_str(&indent_block(sinks, 4));
+    yaml
+}

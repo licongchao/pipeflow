@@ -69,7 +69,7 @@ pipeline:
       type: http_client
       config:
         url: "http://example.com"
-        poll_interval_seconds: 60
+        interval: "60s"
   transforms:
     - id: t1
       inputs: [test_src]

@@ -15,7 +15,7 @@
 | `global_crypto.yaml` | 全球加密货币指标 → Redis + PostgreSQL     |
 | `crypto_prices.yaml` | BTC/ETH/SOL 价格采集 → Redis + PostgreSQL |
 | `fng.yaml`           | 恐惧与贪婪指数 → Redis + PostgreSQL       |
-| `ratio.yaml`         | ETH/BTC 比率计算 → Redis + PostgreSQL     |
+| `eth_btc.yaml`       | ETH/BTC 比率计算 → Redis + PostgreSQL     |
 | `docker-compose.yml` | 本地依赖 (Redis + PostgreSQL)             |
 | `schema.sql`         | 数据库建表脚本                            |
 

@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::run_engine;
+use common::{pipeline_yaml, run_engine};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -35,28 +35,25 @@ async fn test_http_source_500_error() {
         .mount(&mock_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [sink]
-  sinks:
-    - id: sink
-      type: file
-      config:
-        path: "{}"
-"#,
-        mock_server.uri(),
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
+        mock_server.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [sink]"#;
+    let sinks = format!(
+        r#"- id: sink
+  type: file
+  config:
+    path: "{}""#,
         output_path.display()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -94,25 +91,20 @@ async fn test_http_source_404_error() {
         .mount(&mock_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [console]
-  sinks:
-    - id: console
-      type: console
-"#,
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
         mock_server.uri()
     );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [console]"#;
+    let sinks = r#"- id: console
+  type: console"#;
+    let yaml = pipeline_yaml(&sources, transforms, sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 

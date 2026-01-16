@@ -89,11 +89,12 @@ impl<T: Serialize + Send + 'static> SystemSource<T> {
                                 Arc::new(Message::new(self.source_id, payload));
 
                             if sender.send(message).is_err() {
-                                tracing::error!(
-                                    "Failed to send {} message downstream (no receivers)",
+                                tracing::debug!(
+                                    source_id = %self.source_id,
+                                    "{} message dropped (no downstream subscribers)",
                                     self.type_name
                                 );
-                                break;
+                                continue;
                             }
                         }
                         None => {

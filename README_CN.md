@@ -146,9 +146,9 @@ async fn main() -> Result<()> {
 
 - `source::system::dlq` - 死信队列 (Dead Letter Queue)
 - `source::system::event` - 系统事件
-- `source::system::notify` - 通知
+- `source::system::audit` - 审计记录
 
-System Sources 始终可用，并且默认会发送到对应的 System Sinks。你可以通过在 Transform 的 `inputs` 中引用 System Source 来在管道中消费它。
+System Sources 始终可用，并且默认会发送到对应的 System Sinks。你可以通过在 Transform 的 `inputs` 中引用 System Source 来在管道中消费它。如果 System Source 没有下游订阅者，消息会被丢弃以避免阻塞。
 
 ### Transforms
 
@@ -177,17 +177,22 @@ System Sources 始终可用，并且默认会发送到对应的 System Sinks。�
 
 - `sink::system::dlq` - 默认 DLQ 输出 (`data/system_dlq.jsonl`)
 - `sink::system::event` - 默认事件输出 (`data/system_event.jsonl`)
-- `sink::system::notify` - 默认通知输出 (`data/system_notify.jsonl`)
+- `sink::system::audit` - 默认审计输出 (`data/system_audit.jsonl`)
 
-你可以通过 `PIPEFLOW_SYSTEM_SINK_DIR` 覆盖基础目录，或在 `system.sinks` 中配置路径。
+你可以通过 `system.data_dir` 设置基础目录，并在 `system.sinks` 中配置每个系统 Sink 的启用/轮转。
 
 ```yaml
 system:
+  data_dir: ./data
   sinks:
-    dir: ./data
-    dlq: ./data/custom_dlq.jsonl
-    event: ./data/custom_event.jsonl
-    notify: ./data/custom_notify.jsonl
+    dlq:
+      enabled: true
+      rotation:
+        max_size_bytes: 10485760
+    event:
+      enabled: true
+    audit:
+      enabled: true
 ```
 
 ### 配置参考

@@ -12,7 +12,7 @@
 
 mod common;
 
-use common::{default_test_timeout, run_engine, wait_for_requests};
+use common::{default_test_timeout, pipeline_yaml, run_engine, wait_for_requests};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
 
@@ -51,29 +51,26 @@ async fn test_http_sink_basic_post() {
         .mount(&sink_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}/data"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [http_sink]
-  sinks:
-    - id: http_sink
-      type: http_client
-      config:
-        url: "{}/webhook"
-        method: POST
-"#,
-        source_server.uri(),
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}/data"
+    interval: "100ms""#,
+        source_server.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [http_sink]"#;
+    let sinks = format!(
+        r#"- id: http_sink
+  type: http_client
+  config:
+    url: "{}/webhook"
+    method: POST"#,
         sink_server.uri()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -127,35 +124,32 @@ async fn test_http_sink_with_field_mappings() {
         .mount(&sink_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}/users"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [http_sink]
-  sinks:
-    - id: http_sink
-      type: http_client
-      config:
-        url: "{}/events"
-        fields:
-          - name: user_id
-            from: "$.data.user.id"
-          - name: user_name
-            from: "$.data.user.name"
-          - name: event_type
-            value: "user_update"
-"#,
-        source_server.uri(),
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}/users"
+    interval: "100ms""#,
+        source_server.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [http_sink]"#;
+    let sinks = format!(
+        r#"- id: http_sink
+  type: http_client
+  config:
+    url: "{}/events"
+    fields:
+      - name: user_id
+        from: "$.data.user.id"
+      - name: user_name
+        from: "$.data.user.name"
+      - name: event_type
+        value: "user_update""#,
         sink_server.uri()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -195,31 +189,28 @@ async fn test_http_sink_with_headers() {
         .mount(&sink_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [http_sink]
-  sinks:
-    - id: http_sink
-      type: http_client
-      config:
-        url: "{}/api"
-        headers:
-          Authorization: "Bearer test-token"
-          X-Custom-Header: "custom-value"
-"#,
-        source_server.uri(),
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
+        source_server.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [http_sink]"#;
+    let sinks = format!(
+        r#"- id: http_sink
+  type: http_client
+  config:
+    url: "{}/api"
+    headers:
+      Authorization: "Bearer test-token"
+      X-Custom-Header: "custom-value""#,
         sink_server.uri()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -257,29 +248,26 @@ async fn test_http_sink_put_method() {
         .mount(&sink_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [http_sink]
-  sinks:
-    - id: http_sink
-      type: http_client
-      config:
-        url: "{}/resource"
-        method: PUT
-"#,
-        source_server.uri(),
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
+        source_server.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [http_sink]"#;
+    let sinks = format!(
+        r#"- id: http_sink
+  type: http_client
+  config:
+    url: "{}/resource"
+    method: PUT"#,
         sink_server.uri()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 
@@ -325,28 +313,25 @@ async fn test_http_sink_error_handling() {
         .mount(&sink_server)
         .await;
 
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: source
-      type: http_client
-      config:
-        url: "{}"
-        interval: "100ms"
-  transforms:
-    - id: pass_through
-      inputs: [source]
-      outputs: [http_sink]
-  sinks:
-    - id: http_sink
-      type: http_client
-      config:
-        url: "{}/webhook"
-"#,
-        source_server.uri(),
+    let sources = format!(
+        r#"- id: source
+  type: http_client
+  config:
+    url: "{}"
+    interval: "100ms""#,
+        source_server.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [source]
+  outputs: [http_sink]"#;
+    let sinks = format!(
+        r#"- id: http_sink
+  type: http_client
+  config:
+    url: "{}/webhook""#,
         sink_server.uri()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;
 

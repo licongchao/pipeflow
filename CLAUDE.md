@@ -30,11 +30,11 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 
 # Run pipeline
-cargo run -- run examples/source_http_poll.yaml
-cargo run -- config validate examples/source_http_poll.yaml
-cargo run -- config graph examples/source_http_poll.yaml    # Show pipeline DAG
-cargo run -- config show examples/source_http_poll.yaml     # Show merged config
-cargo run -- -v run examples/source_http_poll.yaml          # Verbose/debug output
+cargo run -- run configs/examples/source_http_poll.yaml
+cargo run -- config validate configs/examples/source_http_poll.yaml
+cargo run -- config graph configs/examples/source_http_poll.yaml    # Show pipeline DAG
+cargo run -- config show configs/examples/source_http_poll.yaml     # Show merged config
+cargo run -- -v run configs/examples/source_http_poll.yaml          # Verbose/debug output
 ```
 
 ## Architecture

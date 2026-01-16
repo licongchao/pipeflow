@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{default_test_timeout, run_engine, wait_for_requests};
+use common::{default_test_timeout, pipeline_yaml, run_engine, wait_for_requests};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -41,38 +41,33 @@ async fn test_authenticated_pipeline() {
         .await;
 
     // 3. Define Pipeline Config
-    let yaml = format!(
-        r#"
-pipeline:
-  sources:
-    - id: auth_source
-      type: http_client
-      config:
-        url: "{}/source-data"
-        interval: "100ms"
-        auth:
-          type: basic
-          username: "user"
-          password: "pass"
-
-  transforms:
-    - id: pass_through
-      inputs: [auth_source]
-      outputs: [auth_sink]
-
-  sinks:
-    - id: auth_sink
-      type: http_client
-      config:
-        url: "{}/sink-endpoint"
-        method: "POST"
-        auth:
-          type: bearer
-          token: "sink-token-123"
-"#,
-        mock_source.uri(),
+    let sources = format!(
+        r#"- id: auth_source
+  type: http_client
+  config:
+    url: "{}/source-data"
+    interval: "100ms"
+    auth:
+      type: basic
+      username: "user"
+      password: "pass""#,
+        mock_source.uri()
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [auth_source]
+  outputs: [auth_sink]"#;
+    let sinks = format!(
+        r#"- id: auth_sink
+  type: http_client
+  config:
+    url: "{}/sink-endpoint"
+    method: "POST"
+    auth:
+      type: bearer
+      token: "sink-token-123""#,
         mock_sink.uri()
     );
+    let yaml = pipeline_yaml(&sources, transforms, &sinks);
 
     // 4. Run Engine
     let (shutdown_tx, engine_handle) = run_engine(&yaml).await;

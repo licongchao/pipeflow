@@ -10,6 +10,7 @@ use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::Mutex;
 use tracing::info;
+use uuid::Uuid;
 
 use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
@@ -229,7 +230,12 @@ impl FileSink {
         // But we are going to replace it anyway.
 
         let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let new_name = format!("{}.{}", self.path.to_string_lossy(), timestamp);
+        let new_name = format!(
+            "{}.{}-{}",
+            self.path.to_string_lossy(),
+            timestamp,
+            Uuid::now_v7()
+        );
         let new_path = PathBuf::from(new_name);
 
         // Rename current file
@@ -920,6 +926,47 @@ format: csv
         // Should have at least 2 files (original + rotated)
         // Note: original is always there. Rotated ones are new.
         assert!(count >= 2, "Expected at least 2 files, found {}", count);
+    }
+
+    #[tokio::test]
+    async fn test_rotation_creates_unique_files() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("burst.jsonl");
+
+        let config = FileSinkConfig {
+            path: file_path.to_string_lossy().to_string(),
+            append: true,
+            format: FileFormat::Jsonl,
+            include_header: false,
+            rotation: Some(FileRotationConfig {
+                max_size_bytes: Some(1), // Rotate on each subsequent write
+                max_age_seconds: None,
+            }),
+        };
+
+        let sink = FileSink::new("test_sink", config).await.unwrap();
+        let msg = Arc::new(Message::new("source", serde_json::json!({"i": 0})));
+
+        let writes = 5;
+        for _ in 0..writes {
+            sink.process(msg.clone()).await.unwrap();
+        }
+
+        let mut count = 0;
+        let mut entries = tokio::fs::read_dir(temp_dir.path()).await.unwrap();
+
+        while let Some(entry) = entries.next_entry().await.unwrap() {
+            let path = entry.path();
+            if path.to_string_lossy().contains("burst.jsonl") {
+                count += 1;
+            }
+        }
+
+        assert_eq!(
+            count, writes,
+            "Expected {} files after rapid rotation, found {}",
+            writes, count
+        );
     }
 
     #[tokio::test]

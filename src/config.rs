@@ -913,3 +913,6 @@ fn test_system_api_config_merge() {
     assert_eq!(base.port(), 9090);
     assert_eq!(base.bind(), "0.0.0.0");
 }
+
+#[cfg(test)]
+mod tests;

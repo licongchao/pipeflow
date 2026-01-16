@@ -35,7 +35,7 @@ Pipeflow 通过 `Config::from_file(path)` 加载配置：
 
 - **系统源/汇**:
   - 内置系统节点是隐式的，始终可用。
-  - 系统汇输出路径可通过 `system.sinks` 配置。
+  - 系统汇输出基于 `system.data_dir`；启用/轮转配置在 `system.sinks`。
 
 校验侧重于 **管道连线语义** (唯一 ID、引用、仅源输入、未使用节点、环路检测和系统路由约束)。节点特定的 `config` 模式（例如 `http_client` 的必填字段）在 `Engine::build()` 期间进行校验。
 
@@ -86,17 +86,18 @@ pub struct MessageMeta {
 
 系统通道处理错误路由和可观测性：
 
-| 通道   | 用途     | 数据类型  | 描述               |
-| ------ | -------- | --------- | ------------------ |
-| DLQ    | 失败消息 | `Message` | 处理失败的原始消息 |
-| Event  | 错误详情 | `Event`   | 结构化的错误信息   |
-| Notify | 用户警报 | `Notify`  | 需要用户关注的通知 |
+| 通道  | 用途         | 数据类型  | 描述                 |
+| ----- | ------------ | --------- | -------------------- |
+| DLQ   | 失败消息     | `Message` | 处理失败的原始消息   |
+| Event | 错误详情     | `Event`   | 结构化的错误信息     |
+| Audit | 操作追踪     | `Audit`   | 节点成功/失败记录    |
 
 **路由行为**:
 
 - 变换/汇错误 → DLQ (原始消息) + Event (错误详情)
-- 缓冲区溢出 → Event (错误详情) + Notify (用户警报)
+- 缓冲区溢出 → Event (错误详情)
 - 源错误 → 仅 Event (错误详情)
+- 源/变换/汇操作 → Audit (成功/失败记录)
 
 ### PipelineMetrics (管道指标) (已实现)
 
@@ -131,15 +132,15 @@ pub struct PipelineMetrics {
 
 | 源 ID                    | 数据结构  | 描述                      |
 | ------------------------ | --------- | ------------------------- |
-| `source::system::dlq`    | `Message` | 接收处理失败的原始消息    |
+| `source::system::dlq`    | `Message` | 接收处理失败的原始消息 |
 | `source::system::event`  | `Event`   | 接收结构化的错误/事件信息 |
-| `source::system::notify` | `Notify`  | 接收面向用户的通知/警报   |
+| `source::system::audit`  | `Audit`   | 接收审计记录 |
 
 系统汇是隐式的，默认写入 JSONL 输出：
 
 - `sink::system::dlq` -> `data/system_dlq.jsonl`
 - `sink::system::event` -> `data/system_event.jsonl`
-- `sink::system::notify` -> `data/system_notify.jsonl`
+- `sink::system::audit` -> `data/system_audit.jsonl`
 
 默认情况下，每个系统源都会发送到其对应的系统汇。你可以通过将系统源连接到变换中，将其路由到自定义汇。
 
@@ -154,22 +155,19 @@ pub struct Event {
 }
 ```
 
-**Notify 结构**:
+**Audit 结构**:
 
 ```rust
-pub struct Notify {
-    pub name: String,
-    pub severity: NotifySeverity,             // Info | Warning | Error | Critical
-    pub message: String,
+pub struct Audit {
+    pub node_id: String,
+    pub node_type: String,                    // source | transform | sink
+    pub operation: String,
+    pub status: AuditStatus,                  // Success | Failure
+    pub message_id: Option<String>,
+    pub duration_ms: u64,
+    pub error: Option<String>,
     pub labels: HashMap<String, String>,
     pub timestamp: i64,
-}
-
-pub enum NotifySeverity {
-    Info,
-    Warning,
-    Error,
-    Critical,
 }
 ```
 

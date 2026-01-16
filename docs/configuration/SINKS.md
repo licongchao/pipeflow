@@ -85,16 +85,7 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 | Field     | Default  | Description                                                        |
 | --------- | -------- | ------------------------------------------------------------------ |
 | `window`  | —        | Silence window (e.g. `2h`); optional if system defaults provide it |
-| `backend` | `memory` | `memory` or `redis` (falls back to system default if set)          |
 | `key`     | —        | Optional silence key template                                      |
-| `redis`   | —        | Redis config when backend is `redis`                               |
-
-`silence.redis` fields:
-
-| Field        | Default                    | Description          |
-| ------------ | -------------------------- | -------------------- |
-| `url`        | —                          | Redis connection URL |
-| `key_prefix` | `pipeflow:notify:silence:` | Redis key prefix     |
 
 `active_window` object fields:
 

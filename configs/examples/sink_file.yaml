@@ -1,62 +1,25 @@
-# =============================================================================
-# HTTP Client with Multi-Step Transform to File Example
-# =============================================================================
-#
-# This example demonstrates a complete transform pipeline that:
-#   1. Polls an HTTP API at regular intervals (http_client source)
-#   2. Filters messages based on a condition (filter step)
-#   3. Remaps fields to a new structure (remap step)
-#   4. Writes transformed messages to a file (file sink)
-#
-# Usage:
-#   pipeflow run examples/http_transform_to_file.yaml
-#
-# =============================================================================
+# Example: HTTP client -> filter/remap -> file.
+# Run: pipeflow run configs/examples/sink_file.yaml
+# Docs: docs/configuration/TRANSFORMS.md, docs/configuration/SINKS.md#file-sink
 
 pipeline:
-  # ---------------------------------------------------------------------------
-  # Sources
-  # ---------------------------------------------------------------------------
   sources:
     - id: api_poller
       type: http_client
       config:
-        # NOTE: /posts returns an array; this example expects an object payload.
         url: "https://jsonplaceholder.typicode.com/posts/1"
         interval: "30s"
 
-  # ---------------------------------------------------------------------------
-  # Transforms (Multi-Step Pipeline)
-  # ---------------------------------------------------------------------------
   transforms:
     - id: process_posts
       inputs: [api_poller]
       outputs: [file_out]
       steps:
-        # ---------------------------------------------------------------------
-        # Step 1: Filter - Only pass posts from userId == 1
-        # ---------------------------------------------------------------------
-        # Single condition format:
-        #   field: JSONPath-like accessor ($.field, $.nested.field, $.array[0])
-        #   operator: eq | ne | gt | ge | lt | le | contains | matches
-        #   value: Expected value (string, number, or boolean)
-        #
-        # Multi-condition format:
-        #   mode: and | or
-        #   conditions:
-        #     - { field: "$.field1", operator: eq, value: "val1" }
-        #     - { field: "$.field2", operator: gt, value: 10 }
         - type: filter
           config:
             field: "$.userId"
             operator: eq
             value: 1
-
-        # ---------------------------------------------------------------------
-        # Step 2: Remap - Transform field structure
-        # ---------------------------------------------------------------------
-        # mappings: List of field mappings (from -> to)
-        # keep_unmapped: If true, keep fields not listed in mappings (default: false)
         - type: remap
           config:
             mappings:
@@ -68,13 +31,9 @@ pipeline:
                 to: "$.author_id"
             keep_unmapped: false
 
-  # ---------------------------------------------------------------------------
-  # Sinks
-  # ---------------------------------------------------------------------------
   sinks:
     - id: file_out
       type: file
       config:
         path: "./data/transformed_posts.jsonl"
         append: false
-        format: jsonl

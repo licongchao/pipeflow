@@ -149,10 +149,11 @@ async fn main() -> Result<()> {
 
 - `source::system::dlq` - Dead Letter Queue
 - `source::system::event` - System events
-- `source::system::notify` - Notifications
+- `source::system::audit` - Audit records
 
 System sources are always available and emit into their corresponding system sinks by default.
 You can consume a system source in your pipeline by referencing it in a transform `inputs`.
+If a system source has no downstream subscribers, messages are dropped to avoid backpressure.
 
 ### Transforms
 
@@ -181,17 +182,22 @@ You can consume a system source in your pipeline by referencing it in a transfor
 
 - `sink::system::dlq` - Default DLQ output (`data/system_dlq.jsonl`)
 - `sink::system::event` - Default event output (`data/system_event.jsonl`)
-- `sink::system::notify` - Default notify output (`data/system_notify.jsonl`)
+- `sink::system::audit` - Default audit output (`data/system_audit.jsonl`)
 
-You can override the base directory with `PIPEFLOW_SYSTEM_SINK_DIR` or configure paths in `system.sinks`.
+You can set the base directory via `system.data_dir` and configure per-sink enable/rotation in `system.sinks`.
 
 ```yaml
 system:
+  data_dir: ./data
   sinks:
-    dir: ./data
-    dlq: ./data/custom_dlq.jsonl
-    event: ./data/custom_event.jsonl
-    notify: ./data/custom_notify.jsonl
+    dlq:
+      enabled: true
+      rotation:
+        max_size_bytes: 10485760
+    event:
+      enabled: true
+    audit:
+      enabled: true
 ```
 
 ### Configuration Reference
@@ -276,7 +282,7 @@ complex distributed coordination protocols (like Raft or Paxos).
 - **[docs/INDEX.md](docs/INDEX.md)** - Documentation navigation guide
 - **[docs/configuration/INDEX.md](docs/configuration/INDEX.md)** - Complete configuration reference
 - **[docs/DESIGN.md](docs/DESIGN.md)** - Architecture and design decisions
-- **[examples/](examples/)** - Working pipeline examples
+- **[configs/examples/](configs/examples/)** - Working pipeline examples
 
 ## Testing
 

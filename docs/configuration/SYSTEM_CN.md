@@ -42,11 +42,7 @@ system:
   notify:
     silence:
       window: 2h
-      backend: redis
       key: "{{ $.alert_key }}"
-      redis:
-        url: "redis://127.0.0.1:6379/0"
-        key_prefix: "pipeflow:notify:silence:"
     active_window:
       start: "08:00"
       end: "22:00"

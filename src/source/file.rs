@@ -60,6 +60,25 @@ pub enum FileMode {
     Oneshot,
 }
 
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+
+#[cfg(not(unix))]
+type FileIdentity = ();
+
+fn file_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        None
+    }
+}
+
 impl FileSourceConfig {
     fn validate_and_normalize(&mut self) -> Result<(PathBuf, FileMode)> {
         if self.path.is_empty() {
@@ -216,6 +235,12 @@ impl FileSource {
 
         let mut reader = BufReader::new(file);
         let mut line_number = 0u64;
+        let mut current_identity = reader
+            .get_ref()
+            .metadata()
+            .await
+            .ok()
+            .and_then(|m| file_identity(&m));
 
         // Seek to end to only read new lines
         let mut last_position = reader
@@ -258,19 +283,39 @@ impl FileSource {
                     };
 
                     let current_size = metadata.len();
+                    let path_identity = file_identity(&metadata);
 
-                    // Handle file truncation
-                    if current_size < last_position {
+                    let mut should_reopen = current_size < last_position;
+                    if let (Some(current_id), Some(path_id)) = (current_identity, path_identity)
+                        && current_id != path_id
+                    {
+                        should_reopen = true;
+                    }
+
+                    if should_reopen {
                         tracing::info!(
                             source_id = %self.id,
                             path = %self.path.display(),
-                            "File was truncated, resetting position"
+                            "File was rotated or truncated, reopening"
                         );
-                        reader.seek(std::io::SeekFrom::Start(0)).await.map_err(|e| {
-                            Error::source(format!("Failed to seek to start: {}", e))
-                        })?;
-                        last_position = 0;
-                        line_number = 0;
+                        match File::open(&self.path).await {
+                            Ok(new_file) => {
+                                let new_metadata = new_file.metadata().await.ok();
+                                current_identity = new_metadata.as_ref().and_then(file_identity);
+                                reader = BufReader::new(new_file);
+                                last_position = 0;
+                                line_number = 0;
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    source_id = %self.id,
+                                    path = %self.path.display(),
+                                    error = %e,
+                                    "Failed to reopen file, will retry"
+                                );
+                                continue;
+                            }
+                        }
                     }
 
                     // Read new lines if file grew
@@ -298,6 +343,190 @@ impl FileSource {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::time::Duration;
+
+    use tempfile::NamedTempFile;
+    use tokio::sync::broadcast;
+
+    use crate::source::{MessageSender, Source};
+
+    use super::{FileSource, FileSourceConfig};
+
+    #[tokio::test]
+    async fn test_file_source_oneshot_reads_all_lines() {
+        let mut temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        writeln!(temp_file, "line 1").unwrap();
+        writeln!(temp_file, "line 2").unwrap();
+        writeln!(temp_file, "line 3").unwrap();
+        temp_file.flush().unwrap();
+
+        let config = FileSourceConfig {
+            path: temp_file.path().to_string_lossy().to_string(),
+            mode: "oneshot".to_string(),
+            interval: Duration::from_millis(100),
+        };
+
+        let source = FileSource::new("file_source", config).expect("Source should build");
+
+        let (sender, mut receiver) = broadcast::channel(16);
+        let sender = MessageSender::new(sender, None);
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+
+        let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
+
+        // Receive all 3 lines
+        let msg1 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("Timed out waiting for line 1")
+            .expect("Failed to receive message");
+        let msg2 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("Timed out waiting for line 2")
+            .expect("Failed to receive message");
+        let msg3 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("Timed out waiting for line 3")
+            .expect("Failed to receive message");
+
+        // Wait for source to complete
+        let result: crate::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Timed out waiting for file source to complete")
+            .expect("File source task panicked");
+        assert!(result.is_ok(), "File source should complete cleanly");
+
+        assert_eq!(msg1.meta.source_node, "file_source");
+        assert_eq!(msg1.payload["content"], "line 1");
+        assert_eq!(msg1.payload["line_number"], 1);
+
+        assert_eq!(msg2.payload["content"], "line 2");
+        assert_eq!(msg2.payload["line_number"], 2);
+
+        assert_eq!(msg3.payload["content"], "line 3");
+        assert_eq!(msg3.payload["line_number"], 3);
+    }
+
+    #[tokio::test]
+    async fn test_file_source_oneshot_empty_file() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+
+        let config = FileSourceConfig {
+            path: temp_file.path().to_string_lossy().to_string(),
+            mode: "oneshot".to_string(),
+            interval: Duration::from_millis(100),
+        };
+
+        let source = FileSource::new("file_source", config).expect("Source should build");
+
+        let (sender, mut receiver) = broadcast::channel(16);
+        let sender = MessageSender::new(sender, None);
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+
+        let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
+
+        // Source should complete immediately for empty file
+        let result: crate::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Timed out waiting for file source to complete")
+            .expect("File source task panicked");
+        assert!(result.is_ok(), "File source should complete cleanly");
+
+        // For empty file, source completes immediately.
+        // Either we timeout (source very fast), or we get RecvError (sender dropped).
+        // Both indicate no actual lines were received.
+        let recv_result = receiver.try_recv();
+        assert!(
+            recv_result.is_err(),
+            "Should not receive any messages from empty file"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_file_source_tail_detects_new_lines() {
+        use std::fs::OpenOptions;
+
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+        let file_path = temp_file.path().to_path_buf();
+
+        let config = FileSourceConfig {
+            path: file_path.to_string_lossy().to_string(),
+            mode: "tail".to_string(),
+            interval: Duration::from_millis(50),
+        };
+
+        let source = FileSource::new("file_source", config).expect("Source should build");
+
+        let (sender, mut receiver) = broadcast::channel(16);
+        let sender = MessageSender::new(sender, None);
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+
+        let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
+
+        // Wait a bit for source to start and seek to end
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Append a new line to the file
+        {
+            let mut file = OpenOptions::new()
+                .append(true)
+                .open(&file_path)
+                .expect("Failed to open file for appending");
+            writeln!(file, "new line appended").unwrap();
+        }
+
+        // Should receive the new line
+        let msg = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
+            .await
+            .expect("Timed out waiting for appended line")
+            .expect("Failed to receive message");
+
+        assert_eq!(msg.payload["content"], "new line appended");
+        assert_eq!(msg.payload["line_number"], 1);
+
+        // Shutdown
+        let _ = shutdown_tx.send(());
+        let result: crate::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Timed out waiting for file source to shut down")
+            .expect("File source task panicked");
+        assert!(result.is_ok(), "File source should shut down cleanly");
+    }
+
+    #[tokio::test]
+    async fn test_file_source_tail_graceful_shutdown() {
+        let temp_file = NamedTempFile::new().expect("Failed to create temp file");
+
+        let config = FileSourceConfig {
+            path: temp_file.path().to_string_lossy().to_string(),
+            mode: "tail".to_string(),
+            interval: Duration::from_millis(100),
+        };
+
+        let source = FileSource::new("file_source", config).expect("Source should build");
+
+        let (sender, _receiver) = broadcast::channel(16);
+        let sender = MessageSender::new(sender, None);
+        let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
+
+        let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
+
+        // Wait a bit for source to start
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Shutdown
+        let _ = shutdown_tx.send(());
+
+        let result: crate::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
+            .await
+            .expect("Timed out waiting for file source to shut down")
+            .expect("File source task panicked");
+        assert!(result.is_ok(), "File source should shut down cleanly");
+    }
+}
+
 #[async_trait]
 impl Source for FileSource {
     fn id(&self) -> &str {
@@ -313,8 +542,21 @@ impl Source for FileSource {
 }
 
 #[cfg(test)]
-mod tests {
+mod config_tests {
     use super::*;
+    use tokio::io::AsyncWriteExt;
+    use tokio::time::{sleep, timeout};
+
+    async fn append_line(path: &std::path::Path, line: &str) {
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .await
+            .unwrap();
+        file.write_all(line.as_bytes()).await.unwrap();
+        file.flush().await.unwrap();
+    }
 
     #[test]
     fn test_config_default() {
@@ -399,5 +641,49 @@ mod tests {
         assert_eq!(cfg.path, "/var/log/app.log");
         assert_eq!(cfg.mode, "oneshot");
         assert_eq!(cfg.interval, Duration::from_millis(500));
+    }
+
+    #[tokio::test]
+    async fn test_tail_follows_rotated_file() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file_path = temp_dir.path().join("app.log");
+        tokio::fs::write(&file_path, "start\n").await.unwrap();
+
+        let config = FileSourceConfig {
+            path: file_path.to_string_lossy().to_string(),
+            mode: "tail".to_string(),
+            interval: Duration::from_millis(50),
+        };
+        let source = FileSource::new("test", config).unwrap();
+
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        let sender = MessageSender::new(tx, None);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel(1);
+
+        let handle = tokio::spawn(async move {
+            source.run(sender, shutdown_rx).await.unwrap();
+        });
+
+        sleep(Duration::from_millis(100)).await;
+
+        append_line(&file_path, "line1\n").await;
+        let msg1 = timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg1.payload["content"], "line1");
+
+        let rotated = temp_dir.path().join("app.log.1");
+        tokio::fs::rename(&file_path, &rotated).await.unwrap();
+        tokio::fs::write(&file_path, "line2\n").await.unwrap();
+
+        let msg2 = timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(msg2.payload["content"], "line2");
+
+        let _ = shutdown_tx.send(());
+        let _ = timeout(Duration::from_secs(2), handle).await;
     }
 }

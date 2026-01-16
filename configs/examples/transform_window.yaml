@@ -1,29 +1,8 @@
-# =============================================================================
-# Window Aggregation Example
-# =============================================================================
-#
-# This example demonstrates the window transform step that:
-#   1. Polls an HTTP API at regular intervals (http_client source)
-#   2. Buffers messages and emits aggregated output (window step)
-#   3. Writes aggregated messages to console (console sink)
-#
-# Window triggers (first one wins):
-#   - Time trigger: emit after `duration` (e.g., "30s")
-#   - Count trigger: emit after `size` messages
-#
-# Window operations:
-#   - merge: Combine all payload objects (objects merged, non-objects as array)
-#   - select_one: Select one message (strategy: first | last)
-#
-# Usage:
-#   pipeflow run examples/window_aggregation.yaml
-#
-# =============================================================================
+# Example: Window aggregation (remap + window).
+# Run: pipeflow run configs/examples/transform_window.yaml
+# Docs: docs/configuration/TRANSFORMS.md
 
 pipeline:
-  # ---------------------------------------------------------------------------
-  # Sources
-  # ---------------------------------------------------------------------------
   sources:
     - id: api_poller
       type: http_client
@@ -31,17 +10,11 @@ pipeline:
         url: "https://jsonplaceholder.typicode.com/posts/1"
         interval: "5s"
 
-  # ---------------------------------------------------------------------------
-  # Transforms
-  # ---------------------------------------------------------------------------
   transforms:
     - id: aggregate_posts
       inputs: [api_poller]
       outputs: [console_out]
       steps:
-        # ---------------------------------------------------------------------
-        # Step 1: Remap - Extract relevant fields
-        # ---------------------------------------------------------------------
         - type: remap
           config:
             mappings:
@@ -50,30 +23,12 @@ pipeline:
               - from: "$.title"
                 to: "$.title"
             keep_unmapped: false
-
-        # ---------------------------------------------------------------------
-        # Step 2: Window - Aggregate 3 messages
-        # ---------------------------------------------------------------------
-        # Triggers:
-        #   duration: Time-based trigger (e.g., "30s", "1m", "500ms")
-        #   size: Count-based trigger (emit after N messages)
-        #
-        # Operations:
-        #   merge: Merge all payloads (objects merged, primitives as array)
-        #   select_one: Select one message (strategy: first | last)
-        #
-        # Buffer limits:
-        #   max_messages: Maximum buffer capacity (default: 10000)
-        #   on_overflow: drop_oldest | error (default: drop_oldest)
         - type: window
           config:
             size: 3
             operation: merge
             max_messages: 100
 
-  # ---------------------------------------------------------------------------
-  # Sinks
-  # ---------------------------------------------------------------------------
   sinks:
     - id: console_out
       type: console

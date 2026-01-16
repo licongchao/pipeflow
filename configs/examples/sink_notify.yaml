@@ -1,14 +1,6 @@
-# =============================================================================
-# Notify Providers Example
-# =============================================================================
-#
-# This example demonstrates how to route system notifications to multiple
-# providers using the notify sink.
-#
-# Usage:
-#   pipeflow run examples/notify.yaml
-#
-# =============================================================================
+# Example: Notify providers (email/telegram/webhook).
+# Run: pipeflow run configs/examples/sink_notify.yaml
+# Docs: docs/configuration/SINKS.md#notify-sink
 
 system:
   notify:
@@ -24,7 +16,6 @@ pipeline:
     - id: notify_passthrough
       inputs: [source::system::event]
       outputs: [notify_email, notify_telegram, notify_webhook]
-      steps: []
 
   sinks:
     - id: notify_email
@@ -64,5 +55,4 @@ pipeline:
         message: "[{{ $.severity }}] {{ $.name }}: {{ $.message }}"
         silence:
           window: 2h
-          backend: memory
           key: "{{ $.name }}|{{ $.labels.host }}"

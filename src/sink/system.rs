@@ -13,6 +13,7 @@ use tokio::fs::OpenOptions;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::Mutex;
 use tracing::info;
+use uuid::Uuid;
 
 use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
@@ -269,7 +270,12 @@ impl SystemSink {
 
         // Generate rotated filename with timestamp
         let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let new_name = format!("{}.{}", self.path.to_string_lossy(), timestamp);
+        let new_name = format!(
+            "{}.{}-{}",
+            self.path.to_string_lossy(),
+            timestamp,
+            Uuid::now_v7()
+        );
         let new_path = PathBuf::from(&new_name);
 
         // Rename current file to rotated name

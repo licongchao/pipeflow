@@ -35,7 +35,7 @@ After loading, the configuration is **normalized** and then **validated**:
 
 - **System sources/sinks**:
   - Built-in system nodes are implicit and always available.
-  - System sink output paths can be configured via `system.sinks`.
+  - System sink outputs are rooted at `system.data_dir`; enable/rotation live under `system.sinks`.
 
 Validation focuses on **pipeline wiring semantics** (unique IDs, references, source-only inputs,
 unused nodes, cycle detection, and system routing constraints). Node-specific `config` schemas
@@ -88,17 +88,18 @@ pub struct MessageMeta {
 
 System channels handle error routing and observability:
 
-| Channel | Purpose         | Data Type | Description                             |
-| ------- | --------------- | --------- | --------------------------------------- |
-| DLQ     | Failed messages | `Message` | Original message that failed processing |
-| Event   | Error details   | `Event`   | Structured error information            |
-| Notify  | User alerts     | `Notify`  | Notifications requiring user attention  |
+| Channel | Purpose             | Data Type | Description                             |
+| ------- | ------------------- | --------- | --------------------------------------- |
+| DLQ     | Failed messages     | `Message` | Original message that failed processing |
+| Event   | Error details       | `Event`   | Structured error information            |
+| Audit   | Operation tracing   | `Audit`   | Per-node success/failure records        |
 
 **Routing behavior**:
 
 - Transform/Sink errors → DLQ (original message) + Event (error details)
-- Buffer overflow → Event (error details) + Notify (user alert)
+- Buffer overflow → Event (error details)
 - Source errors → Event (error details) only
+- Source/Transform/Sink operations → Audit (success/failure records)
 
 ### PipelineMetrics (Implemented)
 
@@ -133,15 +134,15 @@ System sources have fixed IDs that map to specific system channels:
 
 | Source ID                | Data Structure | Description                               |
 | ------------------------ | -------------- | ----------------------------------------- |
-| `source::system::dlq`    | `Message`      | Receives original messages that failed    |
-| `source::system::event`  | `Event`        | Receives structured error/event info      |
-| `source::system::notify` | `Notify`       | Receives user-facing notifications/alerts |
+| `source::system::dlq`    | `Message`      | Receives original messages that failed |
+| `source::system::event`  | `Event`        | Receives structured error/event info   |
+| `source::system::audit`  | `Audit`        | Receives audit records                 |
 
 System sinks are implicit and write JSONL outputs by default:
 
 - `sink::system::dlq` -> `data/system_dlq.jsonl`
 - `sink::system::event` -> `data/system_event.jsonl`
-- `sink::system::notify` -> `data/system_notify.jsonl`
+- `sink::system::audit` -> `data/system_audit.jsonl`
 
 By default, each system source emits to its corresponding system sink. You can route a system
 source to user-defined sinks by wiring it into a transform.
@@ -157,22 +158,19 @@ pub struct Event {
 }
 ```
 
-**Notify Structure**:
+**Audit Structure**:
 
 ```rust
-pub struct Notify {
-    pub name: String,
-    pub severity: NotifySeverity,             // Info | Warning | Error | Critical
-    pub message: String,
+pub struct Audit {
+    pub node_id: String,
+    pub node_type: String,                    // source | transform | sink
+    pub operation: String,
+    pub status: AuditStatus,                  // Success | Failure
+    pub message_id: Option<String>,
+    pub duration_ms: u64,
+    pub error: Option<String>,
     pub labels: HashMap<String, String>,
     pub timestamp: i64,
-}
-
-pub enum NotifySeverity {
-    Info,
-    Warning,
-    Error,
-    Critical,
 }
 ```
 

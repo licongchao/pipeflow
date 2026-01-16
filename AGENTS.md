@@ -6,14 +6,14 @@ use Chinese to response.
 
 - `src/` contains the core pipeline engine, config parsing, and node implementations (sources, transforms, sinks).
 - `tests/` holds integration tests; unit tests live alongside code in `src/`.
-- `examples/` provides runnable pipeline configs (YAML) for the CLI.
+- `configs/examples/` provides runnable pipeline configs (YAML) for the CLI.
 - `docs/` includes design notes and deeper architecture details.
 - `Cargo.toml` defines feature flags (e.g., `http-client`, `file`, `database`).
 
 ## Build, Test, and Development Commands
 
 - `cargo build` builds the default feature set; add `--all-features` or `--no-default-features` as needed.
-- `cargo run -- run examples/source_http_poll.yaml` runs a pipeline from an example config.
+- `cargo run -- run configs/examples/source_http_poll.yaml` runs a pipeline from an example config.
 - `make build` / `make release` build debug or optimized binaries.
 - `make fmt` runs `rustfmt`; `make lint` runs `clippy` (and Markdown lint if installed).
 - `make test` runs unit tests; `make test-integration` runs integration tests; `make test-all` runs the full suite.

@@ -9,7 +9,7 @@
 mod common;
 
 use common::{
-    TestHarness, allocate_local_port, default_test_timeout, post_json_with_retry,
+    TestHarness, allocate_local_port, default_test_timeout, pipeline_yaml, post_json_with_retry,
     wait_for_file_content,
 };
 use serde_json::json;
@@ -27,28 +27,25 @@ async fn test_http_server_source_emits_payload() {
     let bind = format!("127.0.0.1:{}", port);
     let url = format!("http://{}/ingest", bind);
 
-    let config = format!(
-        r#"
-pipeline:
-  sources:
-    - id: webhook
-      type: http_server
-      config:
-        bind: "{bind}"
-        path: "/ingest"
-  transforms:
-    - id: pass_through
-      inputs: [webhook]
-      outputs: [out]
-  sinks:
-    - id: out
-      type: file
-      config:
-        path: "{output_path}"
-"#,
-        bind = bind,
+    let sources = format!(
+        r#"- id: webhook
+  type: http_server
+  config:
+    bind: "{bind}"
+    path: "/ingest""#,
+        bind = bind
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [webhook]
+  outputs: [out]"#;
+    let sinks = format!(
+        r#"- id: out
+  type: file
+  config:
+    path: "{output_path}""#,
         output_path = output_path.display()
     );
+    let config = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, handle) = harness.run_pipeline(&config).await;
 
@@ -80,31 +77,28 @@ async fn test_http_server_source_bearer_auth() {
     let bind = format!("127.0.0.1:{}", port);
     let url = format!("http://{}/secure", bind);
 
-    let config = format!(
-        r#"
-pipeline:
-  sources:
-    - id: webhook
-      type: http_server
-      config:
-        bind: "{bind}"
-        path: "/secure"
-        auth:
-          type: bearer
-          token: "secret-token"
-  transforms:
-    - id: pass_through
-      inputs: [webhook]
-      outputs: [out]
-  sinks:
-    - id: out
-      type: file
-      config:
-        path: "{output_path}"
-"#,
-        bind = bind,
+    let sources = format!(
+        r#"- id: webhook
+  type: http_server
+  config:
+    bind: "{bind}"
+    path: "/secure"
+    auth:
+      type: bearer
+      token: "secret-token""#,
+        bind = bind
+    );
+    let transforms = r#"- id: pass_through
+  inputs: [webhook]
+  outputs: [out]"#;
+    let sinks = format!(
+        r#"- id: out
+  type: file
+  config:
+    path: "{output_path}""#,
         output_path = output_path.display()
     );
+    let config = pipeline_yaml(&sources, transforms, &sinks);
 
     let (shutdown_tx, handle) = harness.run_pipeline(&config).await;
 

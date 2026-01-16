@@ -1,65 +1,15 @@
-# =============================================================================
-# File to Console Pipeline Example
-# =============================================================================
-#
-# This example demonstrates a pipeline that:
-#   1. Reads lines from a file (file source)
-#   2. Prints each line as JSON to the console (console sink)
-#
-# Usage:
-#   # Create a test file first
-#   echo -e "Hello World\nThis is a test" > /tmp/test.log
-#
-#   # Run with oneshot mode
-#   pipeflow run examples/file_to_console.yaml
-#
-#   # For tail mode, append lines to see them appear:
-#   echo "New line" >> /tmp/test.log
-#
-# =============================================================================
+# Example: File source to console.
+# Run: pipeflow run configs/examples/source_file.yaml
+# Prep: echo -e "Hello\nWorld" > /tmp/test.log
+# Docs: docs/configuration/SOURCES.md#file-source
 
 pipeline:
   sources:
     - id: log_reader
       type: file
       config:
-        # =====================================================================
-        # File Source Configuration Reference
-        # =====================================================================
-        #
-        # Required:
-        # ---------
-        #   path: Path to the file to read
-        #
-        # Optional:
-        # ---------
-        #   mode: Reading mode (default: "tail")
-        #         Options:
-        #           - tail:    Watch file for new lines (like `tail -f`)
-        #                      Starts from end of file, emits new appended lines
-        #           - oneshot: Read entire file once, then stop
-        #
-        #   interval: Polling interval for tail mode (default: "1s")
-        #             Supports human-readable formats: "500ms", "1s", "5s"
-        #             Ignored in oneshot mode.
-        #
-        # Output Format:
-        # --------------
-        #   Each line is emitted as a JSON message:
-        #   {
-        #     "content": "line text here",
-        #     "line_number": 1,
-        #     "path": "/path/to/file"
-        #   }
-        #
-        # =====================================================================
-
-        # --- Required ---
         path: "/tmp/test.log"
-
-        # --- Optional ---
-        mode: "oneshot" # Read entire file once
-        # interval: "1s"     # Only used in tail mode
+        mode: "oneshot"
 
   transforms:
     - id: pass_through

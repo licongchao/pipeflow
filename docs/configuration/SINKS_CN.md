@@ -84,16 +84,7 @@ Notify 汇支持 `email`, `webhook`, 和 `telegram` 提供商。模板支持静�
 | 字段      | 默认值   | 描述                                             |
 | --------- | -------- | ------------------------------------------------ |
 | `window`  | —        | 静默窗口 (例如 `2h`); 如果系统默认值提供了则可选 |
-| `backend` | `memory` | `memory` 或 `redis` (如果设置则回退到系统默认)   |
 | `key`     | —        | 可选静默键模板                                   |
-| `redis`   | —        | 当后端为 `redis` 时的 Redis 配置                 |
-
-`silence.redis` 字段:
-
-| 字段         | 默认值                     | 描述           |
-| ------------ | -------------------------- | -------------- |
-| `url`        | —                          | Redis 连接 URL |
-| `key_prefix` | `pipeflow:notify:silence:` | Redis 键前缀   |
 
 `active_window` 对象字段:
 

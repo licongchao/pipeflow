@@ -1,27 +1,12 @@
-# =============================================================================
-# Dead Letter Queue (DLQ) Handling Example
-# =============================================================================
-#
-# This example demonstrates how to consume the system DLQ source
-# to capture and process error messages from the pipeline.
-#
-# Features demonstrated:
-#   - Consuming system DLQ source (source::system::dlq)
-#   - Routing failed messages to file for analysis
-#   - Chain-depth protection (prevents infinite loops, max depth: 8)
-#
-# Usage:
-#   pipeflow run configs/examples/dlq_handling.yaml
-#
-# =============================================================================
+# Example: Consume system DLQ and write to file.
+# Run: pipeflow run configs/examples/feature_dlq_consumer.yaml
+# Docs: docs/DESIGN.md, docs/configuration/SINKS.md#file-sink
 
 system:
   data_dir: "./data"
-  output_buffer_size: 1024
 
 pipeline:
   sources:
-    # Main data source
     - id: api_poller
       type: http_client
       config:
@@ -29,7 +14,6 @@ pipeline:
         interval: "30s"
 
   transforms:
-    # Main processing pipeline
     - id: process_data
       inputs: [api_poller]
       outputs: [main_output]
@@ -46,21 +30,12 @@ pipeline:
       outputs: [dlq_output, dlq_console]
 
   sinks:
-    # Main output
     - id: main_output
       type: console
-      config:
-        format: pretty
-
-    # DLQ output - write failed messages to a file for analysis
     - id: dlq_output
       type: file
       config:
         path: "./data/dlq_messages.jsonl"
-        format: jsonl
-        append: true
-
-    # Optional: Also print DLQ messages to console for debugging
     - id: dlq_console
       type: console
       config:

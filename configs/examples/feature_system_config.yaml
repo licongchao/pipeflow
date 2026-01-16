@@ -1,63 +1,35 @@
-# =============================================================================
-# System Configuration Example
-# =============================================================================
-#
-# This example demonstrates how to configure system-level behavior:
-#   1) System Sinks (DLQ, Event, Audit)
-#   2) File Rotation Policies for system sinks
-#   3) Monitoring configuration
-#
-# Usage:
-#   pipeflow run examples/feature_system_config.yaml
-#
-# =============================================================================
+# Example: System config (system sinks + rotation).
+# Run: pipeflow run configs/examples/feature_system_config.yaml
+# Docs: docs/configuration/SYSTEM.md
 
 system:
-  # Data directory for default file sinks (system sinks)
   data_dir: "./data"
-
-  # ---------------------------------------------------------------------------
-  # System Sinks Configuration
-  # ---------------------------------------------------------------------------
   sinks:
-    # Dead Letter Queue (DLQ)
-    # Receives messages that failed processing
     dlq:
       enabled: true
       rotation:
-        max_size_bytes: 10485760 # 10 MB
-        max_age_seconds: 86400 # 24 hours
-
-    # Event Log
-    # Receives system events (errors, warnings, internal alerts)
+        max_size_bytes: 10485760
+        max_age_seconds: 86400
     event:
       enabled: true
       rotation:
-        max_size_bytes: 5242880 # 5 MB
-
-    # Audit Log
-    # Receives detailed audit trails for operations
-    # Disabled by default in production often, enabled here for demo
+        max_size_bytes: 5242880
     audit:
       enabled: false
 
 pipeline:
   sources:
-    # Simulate a source that might fail
     - id: problematic_source
       type: http_client
       config:
-        url: "https://httpbin.org/status/500" # Returns 500 error
+        url: "https://httpbin.org/status/500"
         interval: "10s"
 
   transforms:
     - id: passthrough
       inputs: [problematic_source]
       outputs: [console_out]
-      steps: []
 
   sinks:
     - id: console_out
       type: console
-      config:
-        format: pretty

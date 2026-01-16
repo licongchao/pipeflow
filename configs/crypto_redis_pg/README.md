@@ -16,7 +16,7 @@ Pipeline configuration files are organized by data flow:
 | `global_crypto.yaml` | Global crypto metrics → Redis + PostgreSQL        |
 | `crypto_prices.yaml` | BTC/ETH/SOL price collection → Redis + PostgreSQL |
 | `fng.yaml`           | Fear & Greed Index → Redis + PostgreSQL           |
-| `ratio.yaml`         | ETH/BTC ratio calculation → Redis + PostgreSQL    |
+| `eth_btc.yaml`       | ETH/BTC ratio calculation → Redis + PostgreSQL    |
 | `docker-compose.yml` | Local dependencies (Redis + PostgreSQL)           |
 | `schema.sql`         | Database table creation script                    |
 

@@ -1,165 +1,39 @@
-# =============================================================================
-# HTTP Source to HTTP Sink Pipeline Example
-# =============================================================================
-#
-# This example demonstrates a webhook-style pipeline that:
-#   1. Polls an HTTP API at regular intervals (http_client source)
-#   2. Transforms the data using field mappings
-#   3. Sends it to another HTTP endpoint (http_client sink)
-#
-# Usage:
-#   pipeflow run examples/http_to_http_sink.yaml
-#
-# Note: This example requires two HTTP endpoints:
-#   - Source endpoint (e.g., https://httpbin.org/json)
-#   - Sink endpoint (e.g., your webhook receiver)
-#
-# For testing, you can use:
-#   - nc -l 8080   (simple netcat listener)
-#   - https://webhook.site (online webhook tester)
-#
-# =============================================================================
+# Example: HTTP source -> HTTP sink with field mapping.
+# Run: pipeflow run configs/examples/sink_http.yaml
+# Docs: docs/configuration/SOURCES.md#http-client-source, docs/configuration/SINKS.md#http-client-sink
 
-# -----------------------------------------------------------------------------
-# Pipeline Definition
-# -----------------------------------------------------------------------------
 pipeline:
-  # ---------------------------------------------------------------------------
-  # Sources
-  # ---------------------------------------------------------------------------
   sources:
     - id: data_source
       type: http_client
       config:
         url: "https://httpbin.org/json"
         interval: "30s"
-        method: "GET"
 
-    # Sink with Basic Auth
-    # - id: target_basic_auth
-    #   type: http_client
-    #   config:
-    #     url: "http://localhost:8080/sink_basic"
-    #     auth:
-    #       type: basic
-    #       username: "user"
-    #       password: "pass"
-
-    # Sink with Bearer Token
-    # - id: target_bearer
-    #   type: http_client
-    #   config:
-    #     url: "http://localhost:8080/sink_bearer"
-    #     auth:
-    #       type: bearer
-    #       token: "my-secret-token"
-
-    # Sink with API Key
-    # - id: target_api_key
-    #   type: http_client
-    #   config:
-    #     url: "http://localhost:8080/sink_api_key"
-    #     auth:
-    #       type: api_key
-    #       header: "X-API-Key"
-    #       key: "demo-key"
-
-    # Sink with Custom Header
-    # - id: target_header
-    #   type: http_client
-    #   config:
-    #     url: "http://localhost:8080/sink_header"
-    #     auth:
-    #       type: header
-    #       name: "X-Custom-Auth"
-    #       value: "custom-value"
-
-  # ---------------------------------------------------------------------------
-  # Transforms
-  # ---------------------------------------------------------------------------
   transforms:
     - id: to_webhook
       inputs: [data_source]
       outputs: [webhook_sink]
-      # No steps = pass-through (data flows unchanged)
 
-  # ---------------------------------------------------------------------------
-  # Sinks
-  # ---------------------------------------------------------------------------
   sinks:
     - id: webhook_sink
       type: http_client
       config:
-        # =====================================================================
-        # HTTP Client Sink Configuration Reference
-        # =====================================================================
-        #
-        # Required:
-        # ---------
-        #   url: Target URL to send requests to
-        #
-        # Optional:
-        # ---------
-        #   method: HTTP method (default: "POST")
-        #           Supported: POST | PUT | PATCH
-        #
-        #   headers: Request headers as key-value pairs (default: {})
-        #            Useful for authentication, content-type, etc.
-        #
-        #   timeout: Request timeout (default: "30s")
-        #            Supports human-readable formats like intervals
-        #
-        #   fields: Optional field mappings for custom request body
-        #           If omitted, sends msg.payload directly as JSON body
-        #           Each field can use:
-        #             - from: JSONPath extraction (e.g., "$.data.user_id")
-        #                     OR template string (e.g., "{{ $.type }}: {{ $.content }}")
-        #             - value: Static value or built-in variable
-        #                      Built-in variables:
-        #                        $UUID      - UUIDv7 (time-ordered)
-        #                        $NOW       - ISO 8601 timestamp
-        #                        $TIMESTAMP - Unix epoch milliseconds
-        #                        $SOURCE_ID - Source node ID
-        #                        $MSG_ID    - Message ID
-        #
-        # =====================================================================
-
-        # --- Required ---
-        # Replace with your actual webhook endpoint
         url: "https://httpbin.org/post"
-
-        # --- Optional ---
         method: "POST"
-        timeout: "30s"
-
         headers:
           Content-Type: "application/json"
-          # Authorization: "Bearer ${WEBHOOK_TOKEN:-secret}"  # Use env var for secrets
           X-Source: "pipeflow"
-
-        # Authentication (optional)
-        # Supports: basic, bearer, api_key, header
-        # auth:
-        #   type: bearer
-        #   token: "my-secret-token"
-
-        # Field mappings - build custom request body
-        # If omitted, sends the entire payload as-is
         fields:
-          # Add request metadata
           - name: request_id
             value: "$UUID"
           - name: sent_at
             value: "$NOW"
           - name: source
             value: "$SOURCE_ID"
-
-          # Extract specific fields from payload
           - name: slideshow_title
             from: "$.slideshow.title"
           - name: slide_count
             from: "$.slideshow.slides.length"
-
-          # Template example (combines multiple values)
           - name: description
             from: "{{ $.slideshow.author }}: {{ $.slideshow.title }}"

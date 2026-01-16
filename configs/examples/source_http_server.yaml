@@ -1,23 +1,7 @@
-# =============================================================================
-# HTTP Server (Webhook) to Console Pipeline Example
-# =============================================================================
-#
-# This example demonstrates receiving HTTP webhooks:
-#   1. Starts an HTTP server listening for POST requests (http_server source)
-#   2. Prints received payloads to console (console sink)
-#
-# Prerequisites:
-#   - Feature flag: --features http-server
-#
-# Usage:
-#   cargo run --features http-server -- run configs/examples/http_server_to_console.yaml
-#
-# Test:
-#   curl -X POST http://127.0.0.1:8081/ingest \
-#     -H "Content-Type: application/json" \
-#     -d '{"event": "test", "data": 123}'
-#
-# =============================================================================
+# Example: HTTP server (webhook) to console.
+# Requires: --features http-server
+# Run: pipeflow run configs/examples/source_http_server.yaml
+# Test: curl -X POST http://127.0.0.1:8081/ingest -H "Content-Type: application/json" -d '{"event":"test","data":123}'
 
 pipeline:
   sources:
@@ -26,10 +10,6 @@ pipeline:
       config:
         bind: "127.0.0.1:8081"
         path: "/ingest"
-        # Optional auth:
-        # auth:
-        #   type: bearer
-        #   token: "secret-token"
 
   transforms:
     - id: pass_through

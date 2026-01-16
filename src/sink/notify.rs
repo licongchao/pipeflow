@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,6 +58,11 @@ fn severity_label(severity: Severity) -> &'static str {
         Severity::Error => "error",
         Severity::Critical => "critical",
     }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn parse_notify(msg: &Message) -> Option<Notify> {
@@ -772,7 +778,12 @@ impl NotifySink {
             headers.insert(name, val);
         }
 
-        let client = Client::builder().timeout(cfg.timeout).build()?;
+        let bypass_proxy = url.host_str().is_some_and(is_loopback_host);
+        let mut builder = Client::builder().timeout(cfg.timeout);
+        if cfg!(test) || bypass_proxy {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
         let message = compile_template(cfg.message, "webhook message")?;
 
         Ok(WebhookBackend {
@@ -811,7 +822,12 @@ impl NotifySink {
             Error::config(format!("notify telegram has invalid 'api_base_url': {}", e))
         })?;
 
-        let client = Client::builder().timeout(cfg.timeout).build()?;
+        let bypass_proxy = api_base_url.host_str().is_some_and(is_loopback_host);
+        let mut builder = Client::builder().timeout(cfg.timeout);
+        if cfg!(test) || bypass_proxy {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build()?;
         let message = compile_template(cfg.message, "telegram message")?;
 
         Ok(TelegramBackend {

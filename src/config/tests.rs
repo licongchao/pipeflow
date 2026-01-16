@@ -532,38 +532,75 @@ fn test_system_sinks_config_parses() {
     let yaml = r#"
 system:
   sinks:
-    dir: data
-    dlq: data/custom_dlq.jsonl
+    dlq:
+      enabled: false
+      rotation:
+        max_size_bytes: 1024
+    audit:
+      rotation:
+        max_age_seconds: 60
 pipeline: {}
 "#;
     let config = Config::from_yaml(yaml).unwrap();
+    assert_eq!(config.system.sinks.dlq.enabled, Some(false));
     assert_eq!(
-        config.system.sinks.dir.as_ref().unwrap(),
-        &std::path::PathBuf::from("data")
+        config
+            .system
+            .sinks
+            .dlq
+            .rotation
+            .as_ref()
+            .and_then(|r| r.max_size_bytes),
+        Some(1024)
     );
     assert_eq!(
-        config.system.sinks.dlq.as_ref().unwrap(),
-        &std::path::PathBuf::from("data/custom_dlq.jsonl")
+        config
+            .system
+            .sinks
+            .audit
+            .rotation
+            .as_ref()
+            .and_then(|r| r.max_age_seconds),
+        Some(60)
     );
 }
 
 #[test]
 fn test_system_sinks_config_merge_overrides() {
     let mut base = Config::default();
-    base.system.sinks.dir = Some(std::path::PathBuf::from("data"));
+    base.system.sinks.dlq.enabled = Some(true);
+    base.system.sinks.event.rotation = Some(crate::sink::system::SystemSinkRotationConfig {
+        max_size_bytes: Some(10),
+        max_age_seconds: None,
+    });
 
     let mut other = Config::default();
-    other.system.sinks.event = Some(std::path::PathBuf::from("event.jsonl"));
+    other.system.sinks.dlq.enabled = Some(false);
+    other.system.sinks.event.rotation = Some(crate::sink::system::SystemSinkRotationConfig {
+        max_size_bytes: None,
+        max_age_seconds: Some(60),
+    });
 
     base.merge(other);
 
+    assert_eq!(base.system.sinks.dlq.enabled, Some(false));
     assert_eq!(
-        base.system.sinks.dir.as_ref().unwrap(),
-        &std::path::PathBuf::from("data")
+        base.system
+            .sinks
+            .event
+            .rotation
+            .as_ref()
+            .and_then(|r| r.max_size_bytes),
+        None
     );
     assert_eq!(
-        base.system.sinks.event.as_ref().unwrap(),
-        &std::path::PathBuf::from("event.jsonl")
+        base.system
+            .sinks
+            .event
+            .rotation
+            .as_ref()
+            .and_then(|r| r.max_age_seconds),
+        Some(60)
     );
 }
 
