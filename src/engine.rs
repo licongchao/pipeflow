@@ -949,8 +949,7 @@ impl Engine {
         // Spawn API server and verify startup
         #[cfg(feature = "api")]
         let api_server = if self.config.system.api.enabled() {
-            let handle =
-                crate::api::start(self.config.system.api.clone(), Arc::clone(&self.metrics));
+            let handle = crate::api::start(self.config.clone(), Arc::clone(&self.metrics));
             // Check if API server started successfully
             match handle.startup_rx.await {
                 Ok(Ok(addr)) => {

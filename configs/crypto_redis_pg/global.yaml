@@ -7,7 +7,7 @@ system:
   api:
     enabled: true
     port: 8000
-    # bind: "127.0.0.1"  # Default: localhost only
+    bind: "0.0.0.0" # Default: localhost only
 
   # Output buffer size for broadcast channels
   # Default: 1024

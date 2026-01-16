@@ -20,7 +20,7 @@ Source → Transform → Sink
 - **Built-in Nodes**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
-- **Management API**: Optional HTTP API for health checks and metrics (`/health`, `/metrics`), internal use only
+- **Management API**: Optional HTTP API (`/health`, `/metrics`, `/config`, `/config/graph`), internal use only
 - **CLI**: `run`, `config validate`, `config show`, `config graph`
 
 ## Feature Flags

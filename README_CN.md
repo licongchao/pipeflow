@@ -20,7 +20,7 @@ Source → Transform → Sink
 - **内置节点**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
   - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
-- **管理 API**: 可选的 HTTP API，用于健康检查和指标监控 (`/health`, `/metrics`)，仅供内部使用
+- **管理 API**: 可选的 HTTP API (`/health`, `/metrics`, `/config`, `/config/graph`)，仅供内部使用
 - **CLI 工具**: `run` (运行), `config validate` (校验), `config show` (查看), `config graph` (图示)
 
 ## 特性标志 (Feature Flags)
