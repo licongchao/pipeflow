@@ -3,11 +3,11 @@
 [中文](PROJECT_IMPL_CN.md)
 
 This guide helps developers quickly navigate the codebase. For architecture details,
-see [DESIGN.md](DESIGN.md). For configuration reference, see [CONFIGURATION.md](CONFIGURATION.md).
+see [DESIGN.md](DESIGN.md). For configuration reference, see [configuration/INDEX.md](configuration/INDEX.md).
 
 ## Directory Structure
 
-```
+```text
 src/
 ├── lib.rs              # Library entry, public API exports
 ├── main.rs             # CLI entry point
@@ -26,13 +26,13 @@ src/
 
 ## Key Entry Points
 
-| Task | Start Here |
-|------|------------|
-| Understand message flow | `src/engine.rs` → `run()` method |
-| Add a new Source | `src/source/mod.rs` → implement `Source` trait |
-| Add a new Sink | `src/sink/mod.rs` → implement `Sink` trait |
+| Task                     | Start Here                                       |
+| ------------------------ | ------------------------------------------------ |
+| Understand message flow  | `src/engine.rs` → `run()` method                 |
+| Add a new Source         | `src/source/mod.rs` → implement `Source` trait   |
+| Add a new Sink           | `src/sink/mod.rs` → implement `Sink` trait       |
 | Add a new Transform step | `src/transform/step.rs` → implement `Step` trait |
-| Modify config validation | `src/config/mod.rs` → `validate()` method |
+| Modify config validation | `src/config/mod.rs` → `validate()` method        |
 
 ## Component Patterns
 
@@ -81,6 +81,7 @@ cargo test --test http_to_file_test    # Single integration test
 ```
 
 Integration tests are in `tests/`, using:
+
 - `wiremock` for HTTP mocking
 - `tempfile` for isolated file operations
 - `common.rs` for shared test utilities

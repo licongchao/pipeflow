@@ -163,6 +163,7 @@ You can consume a system source in your pipeline by referencing it in a transfor
 | `window`  | Time/count aggregation | n:1   | Implemented |
 | `compute` | Math expression eval   | 1:1   | Implemented |
 | `hash`    | Generate hash IDs      | 1:1   | Implemented |
+| `split`   | Split 1 to N messages  | 1:N   | Implemented |
 
 ### Sinks
 
@@ -195,7 +196,8 @@ system:
 
 ### Configuration Reference
 
-See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for detailed configuration parameters for all supported sources and sinks.
+See [docs/configuration/INDEX.md](docs/configuration/INDEX.md)
+for detailed configuration parameters for all supported sources and sinks.
 
 ## Broadcast Buffer Configuration
 
@@ -272,7 +274,7 @@ complex distributed coordination protocols (like Raft or Paxos).
 ## Documentation
 
 - **[docs/INDEX.md](docs/INDEX.md)** - Documentation navigation guide
-- **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** - Complete configuration reference
+- **[docs/configuration/INDEX.md](docs/configuration/INDEX.md)** - Complete configuration reference
 - **[docs/DESIGN.md](docs/DESIGN.md)** - Architecture and design decisions
 - **[examples/](examples/)** - Working pipeline examples
 

@@ -152,13 +152,14 @@ System Sources 始终可用，并且默认会发送到对应的 System Sinks。�
 
 ### Transforms
 
-| 类型      | 描述            | I/O   | 状态   |
-| --------- | --------------- | ----- | ------ |
-| `remap`   | 字段映射 (步骤) | 1:1   | 已实现 |
-| `filter`  | 条件过滤        | 1:0/1 | 已实现 |
-| `window`  | 时间/计数聚合   | n:1   | 已实现 |
-| `compute` | 数学表达式计算  | 1:1   | 已实现 |
-| `hash`    | 生成哈希 ID     | 1:1   | 已实现 |
+| 类型      | 描述               | I/O   | 状态   |
+| --------- | ------------------ | ----- | ------ |
+| `remap`   | 字段映射 (步骤)    | 1:1   | 已实现 |
+| `filter`  | 条件过滤           | 1:0/1 | 已实现 |
+| `window`  | 时间/计数聚合      | n:1   | 已实现 |
+| `compute` | 数学表达式计算     | 1:1   | 已实现 |
+| `hash`    | 生成哈希 ID        | 1:1   | 已实现 |
+| `split`   | 拆分 1 到 N 条消息 | 1:N   | 已实现 |
 
 ### Sinks
 
@@ -191,7 +192,7 @@ system:
 
 ### 配置参考
 
-有关所有支持的 Source 和 Sink 的详细配置参数，请参阅 [docs/CONFIGURATION_CN.md](docs/CONFIGURATION_CN.md)。
+有关所有支持的 Source 和 Sink 的详细配置参数，请参阅- **[docs/configuration/INDEX_CN.md](docs/configuration/INDEX_CN.md)** - 完整配置参考。
 
 ## 广播缓冲区配置
 

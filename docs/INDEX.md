@@ -4,12 +4,12 @@
 
 ## Quick Navigation
 
-| I want to... | Start here |
-|--------------|------------|
-| **Get started quickly** | [README.md](../README.md) |
-| **Configure a pipeline** | [CONFIGURATION.md](CONFIGURATION.md) |
-| **Understand the architecture** | [DESIGN.md](DESIGN.md) |
-| **Contribute to pipeflow** | [CLAUDE.md](../CLAUDE.md) |
+| I want to...                    | Start here                                       |
+| ------------------------------- | ------------------------------------------------ |
+| **Get started quickly**         | [README.md](../README.md)                        |
+| **Configure a pipeline**        | [configuration/INDEX.md](configuration/INDEX.md) |
+| **Understand the architecture** | [DESIGN.md](DESIGN.md)                           |
+| **Contribute to pipeflow**      | [CLAUDE.md](../CLAUDE.md)                        |
 
 ## Documentation Map
 
@@ -17,7 +17,7 @@
 README.md ─────────────► Quick start, feature overview, CLI usage
      │
      ▼
-CONFIGURATION.md ──────► Node-by-node configuration reference
+configuration/INDEX.md ──► Node-by-node configuration reference
      │                   Sources, Transforms, Sinks, System config
      ▼
 DESIGN.md ─────────────► Architecture, design decisions, internals
@@ -35,7 +35,7 @@ CLAUDE.md ─────────────► Development guidelines, cod
 ### Users (Pipeline Authors)
 
 1. **[README.md](../README.md)** - Installation, quick start, CLI commands
-2. **[CONFIGURATION.md](CONFIGURATION.md)** - Complete configuration reference
+2. **[configuration/INDEX.md](configuration/INDEX.md)** - Complete configuration reference
 3. **[examples/](../examples/)** - Working pipeline examples
 
 ### Developers (Contributors)
@@ -46,24 +46,24 @@ CLAUDE.md ─────────────► Development guidelines, cod
 
 ## Feature Documentation
 
-| Feature | Config Reference | Example |
-|---------|------------------|---------|
-| HTTP Polling | [CONFIGURATION.md#http_client](CONFIGURATION.md) | [http_to_console.yaml](../examples/http_to_console.yaml) |
-| HTTP Server | [CONFIGURATION.md#http_server](CONFIGURATION.md) | [http_server_to_console.yaml](../examples/http_server_to_console.yaml) |
-| File Source | [CONFIGURATION.md#file-source](CONFIGURATION.md) | [file_to_console.yaml](../examples/file_to_console.yaml) |
-| Filtering | [CONFIGURATION.md#filter](CONFIGURATION.md) | [filter_and_remap.yaml](../examples/filter_and_remap.yaml) |
-| Field Remapping | [CONFIGURATION.md#remap](CONFIGURATION.md) | [filter_and_remap.yaml](../examples/filter_and_remap.yaml) |
-| Windowing | [CONFIGURATION.md#window](CONFIGURATION.md) | [window_example.yaml](../examples/window_example.yaml) |
-| Dead Letter Queue | [DESIGN.md#dlq](DESIGN.md) | [dlq_example.yaml](../examples/dlq_example.yaml) |
-| Notifications | [CONFIGURATION.md#notify](CONFIGURATION.md) | [notify_example.yaml](../examples/notify_example.yaml) |
+| Feature           | Config Reference                                                        | Example                                                                |
+| ----------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| HTTP Polling      | [configuration/SOURCES.md#http-client-source](configuration/SOURCES.md) | [http_to_console.yaml](../examples/http_to_console.yaml)               |
+| HTTP Server       | [configuration/SOURCES.md#http-server-source](configuration/SOURCES.md) | [http_server_to_console.yaml](../examples/http_server_to_console.yaml) |
+| File Source       | [configuration/SOURCES.md#file-source](configuration/SOURCES.md)        | [file_to_console.yaml](../examples/file_to_console.yaml)               |
+| Filtering         | [configuration/TRANSFORMS.md](configuration/TRANSFORMS.md)              | [filter_and_remap.yaml](../examples/filter_and_remap.yaml)             |
+| Field Remapping   | [configuration/TRANSFORMS.md](configuration/TRANSFORMS.md)              | [filter_and_remap.yaml](../examples/filter_and_remap.yaml)             |
+| Windowing         | [configuration/TRANSFORMS.md](configuration/TRANSFORMS.md)              | [window_example.yaml](../examples/window_example.yaml)                 |
+| Dead Letter Queue | [DESIGN.md#dlq](DESIGN.md)                                              | [dlq_example.yaml](../examples/dlq_example.yaml)                       |
+| Notifications     | [configuration/SINKS.md#notify-sink](configuration/SINKS.md)            | [notify_example.yaml](../examples/notify_example.yaml)                 |
 
 ## Translations
 
 All documentation is available in English and Chinese:
 
-| English | 中文 |
-|---------|------|
-| [README.md](../README.md) | [README_CN.md](../README_CN.md) |
-| [CONFIGURATION.md](CONFIGURATION.md) | [CONFIGURATION_CN.md](CONFIGURATION_CN.md) |
-| [DESIGN.md](DESIGN.md) | [DESIGN_CN.md](DESIGN_CN.md) |
-| [PROJECT_IMPL.md](PROJECT_IMPL.md) | [PROJECT_IMPL_CN.md](PROJECT_IMPL_CN.md) |
+| English                                          | 中文                                                   |
+| ------------------------------------------------ | ------------------------------------------------------ |
+| [README.md](../README.md)                        | [README_CN.md](../README_CN.md)                        |
+| [configuration/INDEX.md](configuration/INDEX.md) | [configuration/INDEX_CN.md](configuration/INDEX_CN.md) |
+| [DESIGN.md](DESIGN.md)                           | [DESIGN_CN.md](DESIGN_CN.md)                           |
+| [PROJECT_IMPL.md](PROJECT_IMPL.md)               | [PROJECT_IMPL_CN.md](PROJECT_IMPL_CN.md)               |
