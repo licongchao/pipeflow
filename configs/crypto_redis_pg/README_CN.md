@@ -12,6 +12,7 @@
 | 文件                 | 描述                                      |
 | -------------------- | ----------------------------------------- |
 | `global.yaml`        | 系统配置 (可选覆盖)                       |
+| `global_crypto.yaml` | 全球加密货币指标 → Redis + PostgreSQL     |
 | `crypto_prices.yaml` | BTC/ETH/SOL 价格采集 → Redis + PostgreSQL |
 | `fng.yaml`           | 恐惧与贪婪指数 → Redis + PostgreSQL       |
 | `ratio.yaml`         | ETH/BTC 比率计算 → Redis + PostgreSQL     |
@@ -49,6 +50,7 @@ cargo run --all-features -- run .
 ## Redis 键命名约定
 
 - 最新价格 (按币种): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)
+- 全球指标: `crypto:active_cryptocurrencies` / `crypto:bitcoin_dominance` 等 (TTL: 24h)
 - ETH/BTC 比率: `crypto:ETH/BTC` (TTL: 120s)
 - 最新恐惧与贪婪指数: `crypto:fear_greed_index` (TTL: 6m)
 
@@ -62,6 +64,7 @@ cargo run --all-features -- run .
 ## 采集说明
 
 - 价格: 每 60 秒获取一次 BTC/ETH/SOL。
+- 全球指标: 每 60 分钟获取一次全球市场数据（活跃币种/市场、市值占比等）。
 - 恐惧与贪婪指数: 使用 cron `0/20 * * * *` 每 20 分钟获取一次。
 - ETH/BTC 比率: 每 60 秒根据 Redis 中的价格计算。
 

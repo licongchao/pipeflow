@@ -13,6 +13,7 @@ Pipeline configuration files are organized by data flow:
 | File                 | Description                                       |
 | -------------------- | ------------------------------------------------- |
 | `global.yaml`        | System configuration (optional overrides)         |
+| `global_crypto.yaml` | Global crypto metrics → Redis + PostgreSQL        |
 | `crypto_prices.yaml` | BTC/ETH/SOL price collection → Redis + PostgreSQL |
 | `fng.yaml`           | Fear & Greed Index → Redis + PostgreSQL           |
 | `ratio.yaml`         | ETH/BTC ratio calculation → Redis + PostgreSQL    |
@@ -50,6 +51,7 @@ The management API is enabled on port 8000 and binds to localhost by default.
 ## Redis Key Conventions
 
 - Latest prices (by coin): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)
+- Global metrics: `crypto:active_cryptocurrencies` / `crypto:bitcoin_dominance` / etc. (TTL: 24h)
 - ETH/BTC ratio: `crypto:ETH/BTC` (TTL: 120s)
 - Latest Fear & Greed Index: `crypto:fear_greed_index` (TTL: 6m)
 
@@ -64,6 +66,7 @@ The management API is enabled on port 8000 and binds to localhost by default.
 ## Collection Description
 
 - Prices: Fetches BTC/ETH/SOL every 60 seconds.
+- Global Metrics: Fetches global market data (Active Coins/Markets, Dominance, etc.) every 60 minutes.
 - Fear & Greed Index: Uses cron `0/20 * * * *` to fetch every 20 minutes.
 - ETH/BTC Ratio: Calculated from Redis prices every 60 seconds.
 
