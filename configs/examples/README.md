@@ -8,23 +8,26 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ### Beginner
 
-| File                          | Description                                                                         |
-| ----------------------------- | ----------------------------------------------------------------------------------- |
-| `http_to_console.yaml`        | Basic HTTP polling with console output. Comprehensive comments explain all options. |
-| `http_server_to_console.yaml` | HTTP webhook input with console output.                                             |
-| `file_to_console.yaml`        | Read lines from a file and print them to the console.                               |
-| `sql_to_console.yaml`         | Poll a SQLite database and print each row to the console.                           |
-| `dlq_handling.yaml`           | Dead Letter Queue setup for error message handling.                                 |
-| `redis_get_set.yaml`          | Redis GET polling with SET + TTL output.                                            |
-| `notify.yaml`                 | Route system notifications to email, Telegram, and webhook sinks.                   |
+| File                         | Description                                                                         |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `source_http_poll.yaml`      | Basic HTTP polling with console output. Comprehensive comments explain all options. |
+| `source_http_server.yaml`    | HTTP webhook input with console output.                                             |
+| `source_file.yaml`           | Read lines from a file and print them to the console.                               |
+| `source_sql.yaml`            | Poll a SQLite database and print each row to the console.                           |
+| `feature_dlq_consumer.yaml`  | Dead Letter Queue setup for error message handling.                                 |
+| `source_redis.yaml`          | Redis GET polling with SET + TTL output.                                            |
+| `sink_notify.yaml`           | Route system notifications to email, Telegram, and webhook sinks.                   |
+| `feature_system_config.yaml` | System configuration (DLQ, Event logs, File Rotation).                              |
 
 ### Intermediate
 
-| File                          | Description                                                                              |
-| ----------------------------- | ---------------------------------------------------------------------------------------- |
-| `http_transform_to_file.yaml` | HTTP polling with filter + remap transforms, file output in multiple formats.            |
-| `mixed_topology.yaml`         | Multi-source fan-out to multiple sinks demonstrating DAG topology.                       |
-| `http_to_sqlite.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT (insert-only created_at). |
+| File                    | Description                                                                              |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| `sink_file.yaml`        | HTTP polling with filter + remap transforms, file output in multiple formats.            |
+| `pipeline_complex.yaml` | Multi-source fan-out to multiple sinks demonstrating DAG topology.                       |
+| `sink_sql.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT (insert-only created_at). |
+| `transform_window.yaml` | Window aggregation (time/count based) example.                                           |
+| `transform_split.yaml`  | Split transform example (1-to-N message splitting).                                      |
 
 ### Advanced / Real-World
 
@@ -36,16 +39,16 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ```bash
 # Run a single config file
-cargo run -- run examples/http_to_console.yaml
+cargo run -- run examples/source_http_poll.yaml
 
 # Run with verbose/debug output
-cargo run -- -v run examples/http_to_console.yaml
+cargo run -- -v run examples/source_http_poll.yaml
 
 # Validate configuration without running
-cargo run -- config validate examples/http_to_console.yaml
+cargo run -- config validate examples/source_http_poll.yaml
 
 # Show merged + normalized configuration
-cargo run -- config show examples/http_to_console.yaml --format yaml
+cargo run -- config show examples/source_http_poll.yaml --format yaml
 
 # Run from a directory (merges all YAML files)
 cargo run -- run examples/crypto_redis_postgres/

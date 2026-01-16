@@ -8,23 +8,26 @@
 
 ### 初级 (Beginner)
 
-| 文件                          | 描述                                                       |
-| ----------------------------- | ---------------------------------------------------------- |
-| `http_to_console.yaml`        | 基础 HTTP 轮询并输出到控制台。包含解释所有选项的详细注释。 |
-| `http_server_to_console.yaml` | HTTP webhook 输入并输出到控制台。                          |
-| `file_to_console.yaml`        | 从文件读取行并打印到控制台。                               |
-| `sql_to_console.yaml`         | 轮询 SQLite 数据库并将每行打印到控制台。                   |
-| `dlq_handling.yaml`           | 用于错误消息处理的死信队列 (Dead Letter Queue) 设置。      |
-| `redis_get_set.yaml`          | Redis GET 轮询并进行 SET + TTL 输出。                      |
-| `notify.yaml`                 | 将系统通知路由到 Email、Telegram 和 Webhook Sink。         |
+| 文件                         | 描述                                                       |
+| ---------------------------- | ---------------------------------------------------------- |
+| `source_http_poll.yaml`      | 基础 HTTP 轮询并输出到控制台。包含解释所有选项的详细注释。 |
+| `source_http_server.yaml`    | HTTP webhook 输入并输出到控制台。                          |
+| `source_file.yaml`           | 从文件读取行并打印到控制台。                               |
+| `source_sql.yaml`            | 轮询 SQLite 数据库并将每行打印到控制台。                   |
+| `feature_dlq_consumer.yaml`  | 用于错误消息处理的死信队列 (Dead Letter Queue) 设置。      |
+| `source_redis.yaml`          | Redis GET 轮询并进行 SET + TTL 输出。                      |
+| `sink_notify.yaml`           | 将系统通知路由到 Email、Telegram 和 Webhook Sink。         |
+| `feature_system_config.yaml` | 系统配置示例 (DLQ, Event logs, 文件轮转)。                 |
 
 ### 中级 (Intermediate)
 
-| 文件                          | 描述                                                                              |
-| ----------------------------- | --------------------------------------------------------------------------------- |
-| `http_transform_to_file.yaml` | HTTP 轮询 + 过滤 (filter) + 映射 (remap) Transform，多格式文件输出。              |
-| `mixed_topology.yaml`         | 多 Source 扇出到多个 Sink，演示 DAG 拓扑。                                        |
-| `http_to_sqlite.yaml`         | HTTP 轮询到 SQLite，主要演示确定性哈希 ID + SQL UPSERT (insert-only created_at)。 |
+| 文件                    | 描述                                                                              |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `sink_file.yaml`        | HTTP 轮询 + 过滤 (filter) + 映射 (remap) Transform，多格式文件输出。              |
+| `pipeline_complex.yaml` | 多 Source 扇出到多个 Sink，演示 DAG 拓扑。                                        |
+| `sink_sql.yaml`         | HTTP 轮询到 SQLite，主要演示确定性哈希 ID + SQL UPSERT (insert-only created_at)。 |
+| `transform_window.yaml` | 窗口聚合 (Window Aggregation) 示例。                                              |
+| `transform_split.yaml`  | Split Transform 示例 (1-to-N 消息拆分)。                                          |
 
 ### 高级 / 真实案例 (Advanced / Real-World)
 
@@ -36,16 +39,16 @@
 
 ```bash
 # 运行单个配置文件
-cargo run -- run examples/http_to_console.yaml
+cargo run -- run examples/source_http_poll.yaml
 
 # 运行并显示详细/调试输出
-cargo run -- -v run examples/http_to_console.yaml
+cargo run -- -v run examples/source_http_poll.yaml
 
 # 校验配置但不运行
-cargo run -- config validate examples/http_to_console.yaml
+cargo run -- config validate examples/source_http_poll.yaml
 
 # 显示合并 + 标准化后的配置
-cargo run -- config show examples/http_to_console.yaml --format yaml
+cargo run -- config show examples/source_http_poll.yaml --format yaml
 
 # 从目录运行 (合并所有 YAML 文件)
 cargo run -- run examples/crypto_redis_postgres/

@@ -35,6 +35,45 @@ pipeline:
         interval: "30s"
         method: "GET"
 
+    # Sink with Basic Auth
+    # - id: target_basic_auth
+    #   type: http_client
+    #   config:
+    #     url: "http://localhost:8080/sink_basic"
+    #     auth:
+    #       type: basic
+    #       username: "user"
+    #       password: "pass"
+
+    # Sink with Bearer Token
+    # - id: target_bearer
+    #   type: http_client
+    #   config:
+    #     url: "http://localhost:8080/sink_bearer"
+    #     auth:
+    #       type: bearer
+    #       token: "my-secret-token"
+
+    # Sink with API Key
+    # - id: target_api_key
+    #   type: http_client
+    #   config:
+    #     url: "http://localhost:8080/sink_api_key"
+    #     auth:
+    #       type: api_key
+    #       header: "X-API-Key"
+    #       key: "demo-key"
+
+    # Sink with Custom Header
+    # - id: target_header
+    #   type: http_client
+    #   config:
+    #     url: "http://localhost:8080/sink_header"
+    #     auth:
+    #       type: header
+    #       name: "X-Custom-Auth"
+    #       value: "custom-value"
+
   # ---------------------------------------------------------------------------
   # Transforms
   # ---------------------------------------------------------------------------
