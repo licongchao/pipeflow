@@ -1,0 +1,45 @@
+# =============================================================================
+# Exchange Metrics Pipeline (CoinGecko)
+# =============================================================================
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Exchanges API
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: coingecko_exchanges_api
+      type: http_client
+      config:
+        urls:
+          - name: "exchanges"
+            url: "https://api.coingecko.com/api/v3/exchanges?per_page=10"
+        headers:
+          x-cg-demo-api-key: "${CG_API_KEY}"
+        schedule: "15 * * * *"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Normalize exchange metrics
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: normalize_coingecko_exchange_metric
+      inputs: [coingecko_exchanges_api]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        - type: split
+          config:
+            source: "$"
+            defaults:
+              category: "crypto_exchanges"
+              source: "coingecko"
+              node: "$META.source_node"
+              timestamp: "$.data.updated_at"
+            fields:
+              name: "$.name"
+              value: "$.trade_volume_24h_btc"
+              unit: "BTC"
+              tags.id: "$.id"
+              tags.trust_score: "$.trust_score"
+              tags.trust_score_rank: "$.trust_score_rank"
+              tags.country: "$.country"
+              tags.url: "$.url"
+              tags.year_established: "$.year_established"

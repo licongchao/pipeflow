@@ -25,7 +25,7 @@
 
 | Parameter          | Default | Description                                                                                                                                           |
 | ------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`              | —       | Target URL to request                                                                                                                                 |
+| `urls`             | —       | List of target URL objects                                                                                                                             |
 | `interval`         | `60s`   | Poll interval when `schedule` is not set                                                                                                              |
 | `schedule`         | —       | Cron expression (5 or 6 fields; 5-field schedules assume `0` seconds, e.g., `0 0 * * *` for daily 00:00, local time); when set, `interval` is ignored |
 | `method`           | `GET`   | HTTP method (`GET`, `POST`, `PUT`, `DELETE`)                                                                                                          |
@@ -34,6 +34,15 @@
 | `auth`             | —       | Optional auth config (see HTTP Auth section)                                                                                                          |
 | `expect_status`    | —       | Optional list of accepted status codes                                                                                                                |
 | `expect_body`      | —       | Optional body validation rules                                                                                                                        |
+
+Each interval/schedule cycle fetches all URLs and emits one message per URL. Each message includes `$META.tags.name` and `$META.tags.url` for disambiguation.
+
+Each `urls` entry supports:
+
+| Field | Description                 |
+| ----- | --------------------------- |
+| name  | Endpoint name (required)    |
+| url   | Target URL to request (required) |
 
 `expect_body` supports:
 

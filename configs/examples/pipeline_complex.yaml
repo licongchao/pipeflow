@@ -6,19 +6,25 @@ pipeline:
     - id: metrics_cpu
       type: http_client
       config:
-        url: "https://httpbin.org/json?id=cpu"
+        urls:
+          - name: "metrics_cpu"
+            url: "https://httpbin.org/json?id=cpu"
         interval: "5s"
 
     - id: metrics_mem
       type: http_client
       config:
-        url: "https://httpbin.org/json?id=mem"
+        urls:
+          - name: "metrics_mem"
+            url: "https://httpbin.org/json?id=mem"
         interval: "5s"
 
     - id: audit_login
       type: http_client
       config:
-        url: "https://httpbin.org/json?id=audit"
+        urls:
+          - name: "audit_login"
+            url: "https://httpbin.org/json?id=audit"
         interval: "10s"
 
   transforms:

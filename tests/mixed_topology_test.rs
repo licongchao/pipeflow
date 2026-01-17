@@ -45,7 +45,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "300ms"
   transforms:
     - id: pass_through
@@ -118,7 +120,9 @@ pipeline:
     - id: poller
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: pass_through
@@ -189,7 +193,9 @@ pipeline:
     - id: src
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "300ms"
   transforms:
     - id: pass_through
@@ -285,12 +291,16 @@ pipeline:
     - id: src1
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
     - id: src2
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: pass_through
@@ -401,17 +411,23 @@ pipeline:
     - id: src1
       type: http_client
       config:
-        url: "{}/"
+        urls:
+          - name: "default"
+            url: "{}/"
         interval: "200ms"
     - id: src2
       type: http_client
       config:
-        url: "{}/"
+        urls:
+          - name: "default"
+            url: "{}/"
         interval: "200ms"
     - id: src3
       type: http_client
       config:
-        url: "{}/"
+        urls:
+          - name: "default"
+            url: "{}/"
         interval: "200ms"
   transforms:
     - id: to_sink_a

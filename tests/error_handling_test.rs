@@ -39,7 +39,9 @@ async fn test_http_source_500_error() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "default"
+        url: "{}"
     interval: "100ms""#,
         mock_server.uri()
     );
@@ -95,7 +97,9 @@ async fn test_http_source_404_error() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "default"
+        url: "{}"
     interval: "100ms""#,
         mock_server.uri()
     );

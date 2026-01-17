@@ -1,0 +1,118 @@
+# =============================================================================
+# Global Crypto Metrics Pipeline (CoinGecko)
+# =============================================================================
+#
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Global Metrics API
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: coingecko_global_api
+      type: http_client
+      config:
+        urls:
+          - name: "global"
+            url: "https://api.coingecko.com/api/v3/global"
+        headers:
+          x-cg-demo-api-key: "${CG_API_KEY}"
+        schedule: "15 * * * *"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Extract and Normalize
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: normalize_coingecko_global_metric
+      inputs: [coingecko_global_api]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        # Split the single response object into multiple metric messages
+        - type: split
+          config:
+            defaults:
+              category: "crypto_market"
+              source: "coingecko"
+              node: "$META.source_node"
+              timestamp: "$.data.updated_at"
+            outputs:
+              - name: "active_cryptocurrencies"
+                value: "$.data.active_cryptocurrencies"
+                unit: "count"
+              - name: "active_markets"
+                value: "$.data.markets"
+                unit: "count"
+
+              - name: "total_market_cap"
+                value: "$.data.total_market_cap.usd"
+                unit: "USD"
+              - name: "total_volume_24h"
+                value: "$.data.total_volume.usd"
+                unit: "USD"
+              - name: "market_cap_change_percentage_24h"
+                value: "$.data.market_cap_change_percentage_24h"
+                unit: "percent"
+              - name: "volume_change_percentage_24h"
+                value: "$.data.volume_change_percentage_24h"
+                unit: "percent"
+
+              - name: "btc_market_cap"
+                value: "$.data.total_market_cap.btc"
+                unit: "USD"
+              - name: "btc_market_cap_percent"
+                value: "$.data.market_cap_percentage.btc"
+                unit: "percent"
+              - name: "btc_market_volume_24h"
+                value: "$.data.total_volume.btc"
+                unit: "USD"
+
+              - name: "eth_market_cap"
+                value: "$.data.total_market_cap.eth"
+                unit: "USD"
+              - name: "eth_market_cap_percent"
+                value: "$.data.market_cap_percentage.eth"
+                unit: "percent"
+              - name: "eth_market_volume_24h"
+                value: "$.data.total_volume.eth"
+                unit: "USD"
+
+              - name: "usdt_market_cap"
+                value: "$.data.total_market_cap.usdt"
+                unit: "USD"
+              - name: "usdt_market_cap_percent"
+                value: "$.data.market_cap_percentage.usdt"
+                unit: "percent"
+              - name: "usdt_market_volume_24h"
+                value: "$.data.total_volume.usdt"
+                unit: "USD"
+
+              - name: "bnb_market_cap"
+                value: "$.data.total_market_cap.bnb"
+                unit: "USD"
+              - name: "bnb_market_cap_percent"
+                value: "$.data.market_cap_percentage.bnb"
+                unit: "percent"
+              - name: "bnb_market_volume_24h"
+                value: "$.data.total_volume.bnb"
+                unit: "USD"
+
+              - name: "usdc_market_cap"
+                value: "$.data.total_market_cap.usdc"
+                unit: "USD"
+              - name: "usdc_market_cap_percent"
+                value: "$.data.market_cap_percentage.usdc"
+                unit: "percent"
+              - name: "usdc_market_volume_24h"
+                value: "$.data.total_volume.usdc"
+                unit: "USD"
+
+          # Prepare field types
+        - type: compute
+          config:
+            expression: "$.value + 0"
+            output: "$.value"
+
+        # Convert timestamp to ms
+        - type: compute
+          config:
+            expression: "$.timestamp * 1000"
+            output: "$.timestamp"

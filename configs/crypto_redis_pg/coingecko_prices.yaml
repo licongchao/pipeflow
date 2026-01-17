@@ -1,0 +1,69 @@
+# =============================================================================
+# Price Data Pipeline (CoinGecko)
+# =============================================================================
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Crypto Price APIs
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: coingecko_prices_api_usd
+      type: http_client
+      config:
+        urls:
+          - name: "markets"
+            url: "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&symbols=btc,eth,sol,bnb"
+        headers:
+          x-cg-demo-api-key: "${CG_API_KEY}"
+        interval: "60s"
+    - id: coingecko_prices_api_btc
+      type: http_client
+      config:
+        urls:
+          - name: "eth_btc"
+            url: "https://api.coingecko.com/api/v3/coins/markets?vs_currency=btc&symbols=eth,bnb"
+        headers:
+          x-cg-demo-api-key: "${CG_API_KEY}"
+        interval: "60s"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Normalize price data
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: normalize_coingecko_price_metric_usd
+      inputs: [coingecko_prices_api_usd]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        - type: split
+          config:
+            source: "$"
+            fields:
+              name: "$.symbol"
+              unit: "USD"
+              value: "$.current_price"
+              timestamp: "$TIMESTAMP"
+              category: "crypto_price"
+              source: "coingecko"
+              tags.symbol: "$.symbol"
+              tags.name: "$.name"
+              tags.id: "$.id"
+              tags.node: "$META.source_node"
+
+    - id: normalize_coingecko_price_metric_btc
+      inputs: [coingecko_prices_api_btc]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        - type: split
+          config:
+            source: "$"
+            fields:
+              name: "$.symbol"
+              unit: "BTC"
+              value: "$.current_price"
+              timestamp: "$TIMESTAMP"
+              category: "crypto_price"
+              source: "coingecko"
+              tags.symbol: "$.symbol"
+              tags.name: "$.name"
+              tags.id: "$.id"
+              tags.node: "$META.source_node"

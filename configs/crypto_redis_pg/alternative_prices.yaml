@@ -1,0 +1,58 @@
+# =============================================================================
+# Price Data Pipeline (Alternative.me)
+# =============================================================================
+#
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Crypto Price APIs
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: alternative_prices_api
+      type: http_client
+      config:
+        urls:
+          - name: "btc"
+            url: "https://api.alternative.me/v2/ticker/bitcoin/?structure=array"
+          - name: "eth"
+            url: "https://api.alternative.me/v2/ticker/ethereum/?structure=array"
+          - name: "sol"
+            url: "https://api.alternative.me/v2/ticker/solana/?structure=array"
+          - name: "bnb"
+            url: "https://api.alternative.me/v2/ticker/binancecoin/?structure=array"
+        interval: "60s"
+        expect_body:
+          path: "$.metadata.error"
+          eq: null
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Normalize price data
+  # ---------------------------------------------------------------------------
+  transforms:
+    # Normalize for PostgreSQL metrics
+    - id: normalize_alternative_price_metric
+      inputs: [alternative_prices_api]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "$.data[0].symbol"
+                to: "$.name"
+              - from: "USD"
+                to: "$.unit"
+              - from: "$.data[0].quotes.USD.price"
+                to: "$.value"
+              - from: "$TIMESTAMP"
+                to: "$.timestamp"
+              - from: "crypto_price"
+                to: "$.category"
+              - from: "alternative.me"
+                to: "$.source"
+              - from: "$.data[0].symbol"
+                to: "$.tags.symbol"
+              - from: "$.data[0].name"
+                to: "$.tags.name"
+              - from: "$META.source_node"
+                to: "$.tags.node"

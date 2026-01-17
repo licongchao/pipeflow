@@ -188,9 +188,10 @@ pipeline:
           from: "{{ $.META.tags.interval }}"
           default: "24h"
         key:
-          from: "crypto:{{ $.name }}"
+          from: "{{ $.category }}:{{ $.name }}:{{ $.unit }}:{{ $.source }}"
         value:
           from: "$"
+
     - id: pg_metrics
       type: sql
       config:
@@ -218,21 +219,21 @@ pipeline:
             from: "$.tags"
             type: jsonb
 
-    - id: telegram_alert
-      type: notify
-      config:
-        provider: telegram
-        bot_token: "${TELEGRAM_BOT_TOKEN}"
-        chat_id: "${TELEGRAM_CHAT_ID}"
-        parse_mode: "HTML"
-        min_severity: warning # Only send warning level and above
-        silence:
-          key: "{{ $.name }}"
-        message: |
-          <b>🔔 Crypto Alert</b>
+    # - id: telegram_alert
+    #   type: notify
+    #   config:
+    #     provider: telegram
+    #     bot_token: "${TELEGRAM_BOT_TOKEN}"
+    #     chat_id: "${TELEGRAM_CHAT_ID}"
+    #     parse_mode: "HTML"
+    #     min_severity: warning # Only send warning level and above
+    #     silence:
+    #       key: "{{ $.name }}"
+    #     message: |
+    #       <b>🔔 Crypto Alert</b>
 
-          <b>Severity</b>: <code>{{ $.severity }}</code>
+    #       <b>Severity</b>: <code>{{ $.severity }}</code>
 
-          {{ $.message }}
+    #       {{ $.message }}
 
-          <b>Time</b>: <code>{{ $.alert_time }}</code>
+    #       <b>Time</b>: <code>{{ $.alert_time }}</code>

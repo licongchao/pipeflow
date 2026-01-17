@@ -76,7 +76,9 @@ pipeline:
     - id: api_poller
       type: http_client
       config:
-        url: "https://httpbin.org/json"
+        urls:
+          - name: "default"
+            url: "https://httpbin.org/json"
         interval: "10s"
         # schedule: "0 0 * * *" # 每天 00:00 运行 (本地时间, 5 个字段; 秒默认为 0)
 
@@ -244,7 +246,7 @@ pipeflow config show config.yaml --format yaml
 注意:
 
 - `pipeflow config validate` 检查 YAML 结构和管道连线（ID、引用、环路、系统路由）。它 **不会** 校验节点特定的
-  `config` 内容（例如必须的 `http_client.url`）；这些在 `Engine::build()`（因此也在 `pipeflow run`）期间通过
+  `config` 内容（例如必须的 `http_client.urls`）；这些在 `Engine::build()`（因此也在 `pipeflow run`）期间通过
   serde 校验。
 - 如果你使用基于目录的配置，`config show` 会显示合并 + 标准化后的结果。
 

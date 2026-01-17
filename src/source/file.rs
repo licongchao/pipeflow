@@ -31,6 +31,14 @@ pub struct FileSourceConfig {
     /// Polling interval for tail mode (default: "1s")
     #[serde(default = "default_interval", with = "humantime_serde")]
     pub interval: Duration,
+
+    /// File format: "text" (default) or "json"
+    #[serde(default = "default_format")]
+    pub format: String,
+}
+
+fn default_format() -> String {
+    "text".to_string()
 }
 
 fn default_mode() -> String {
@@ -47,8 +55,18 @@ impl Default for FileSourceConfig {
             path: String::new(),
             mode: default_mode(),
             interval: default_interval(),
+            format: default_format(),
         }
     }
+}
+
+/// Supported file formats
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileFormat {
+    /// Treat each line as a raw string
+    Text,
+    /// Parse each line as a JSON object
+    Json,
 }
 
 /// Supported file reading modes
@@ -80,7 +98,7 @@ fn file_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
 }
 
 impl FileSourceConfig {
-    fn validate_and_normalize(&mut self) -> Result<(PathBuf, FileMode)> {
+    fn validate_and_normalize(&mut self) -> Result<(PathBuf, FileMode, FileFormat)> {
         if self.path.is_empty() {
             return Err(Error::config("file source requires 'path' in config"));
         }
@@ -105,7 +123,19 @@ impl FileSourceConfig {
             ));
         }
 
-        Ok((path, mode))
+        self.format = self.format.trim().to_lowercase();
+        let format = match self.format.as_str() {
+            "text" => FileFormat::Text,
+            "json" => FileFormat::Json,
+            other => {
+                return Err(Error::config(format!(
+                    "file source has unsupported 'format': {} (expected 'text' or 'json')",
+                    other
+                )));
+            }
+        };
+
+        Ok((path, mode, format))
     }
 }
 
@@ -115,6 +145,7 @@ pub struct FileSource {
     id: String,
     path: PathBuf,
     mode: FileMode,
+    format: FileFormat,
     interval: Duration,
 }
 
@@ -122,12 +153,13 @@ impl FileSource {
     /// Create a new file source
     pub fn new(id: impl Into<String>, config: FileSourceConfig) -> Result<Self> {
         let mut config = config;
-        let (path, mode) = config.validate_and_normalize()?;
+        let (path, mode, format) = config.validate_and_normalize()?;
 
         Ok(Self {
             id: id.into(),
             path,
             mode,
+            format,
             interval: config.interval,
         })
     }
@@ -161,11 +193,50 @@ impl FileSource {
             // Trim trailing newline
             let content = line.trim_end_matches(['\n', '\r']);
 
-            let payload = serde_json::json!({
-                "content": content,
-                "line_number": *line_number,
-                "path": self.path.to_string_lossy(),
-            });
+            let payload = match self.format {
+                FileFormat::Text => serde_json::json!({
+                    "content": content,
+                    "line_number": *line_number,
+                    "path": self.path.to_string_lossy(),
+                }),
+                FileFormat::Json => {
+                    match serde_json::from_str::<serde_json::Value>(content) {
+                        Ok(mut json) => {
+                            // If it's an object, merge metadata if possible, or just return it?
+                            // Standard practice: if root is object, invoke transform can add metadata if needed.
+                            // But we might want metadata.
+                            // For now, let's keep it simple: return the JSON.
+                            // User can use `compute` or `remap` to add literal metadata if they really need it,
+                            // or we can attach it to `meta` field if we had one in payload.
+                            // Actually, let's inject `_meta` field if it's an object.
+                            if let Some(obj) = json.as_object_mut() {
+                                obj.insert(
+                                    "_meta".to_string(),
+                                    serde_json::json!({
+                                        "line_number": *line_number,
+                                        "path": self.path.to_string_lossy(),
+                                    }),
+                                );
+                            }
+                            json
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                source_id = %self.id,
+                                error = %e,
+                                line = %content,
+                                "Failed to parse JSON line, falling back to text wrapper"
+                            );
+                            serde_json::json!({
+                                "content": content,
+                                "line_number": *line_number,
+                                "path": self.path.to_string_lossy(),
+                                "error": "json_parse_failed"
+                            })
+                        }
+                    }
+                }
+            };
 
             let message: SharedMessage = Arc::new(Message::new(&self.id, payload));
             if sender.send(message).is_err() {
@@ -367,6 +438,7 @@ mod tests {
             path: temp_file.path().to_string_lossy().to_string(),
             mode: "oneshot".to_string(),
             interval: Duration::from_millis(100),
+            format: "text".to_string(),
         };
 
         let source = FileSource::new("file_source", config).expect("Source should build");
@@ -417,6 +489,7 @@ mod tests {
             path: temp_file.path().to_string_lossy().to_string(),
             mode: "oneshot".to_string(),
             interval: Duration::from_millis(100),
+            format: "text".to_string(),
         };
 
         let source = FileSource::new("file_source", config).expect("Source should build");
@@ -455,6 +528,7 @@ mod tests {
             path: file_path.to_string_lossy().to_string(),
             mode: "tail".to_string(),
             interval: Duration::from_millis(50),
+            format: "text".to_string(),
         };
 
         let source = FileSource::new("file_source", config).expect("Source should build");
@@ -503,6 +577,7 @@ mod tests {
             path: temp_file.path().to_string_lossy().to_string(),
             mode: "tail".to_string(),
             interval: Duration::from_millis(100),
+            format: "text".to_string(),
         };
 
         let source = FileSource::new("file_source", config).expect("Source should build");
@@ -613,6 +688,7 @@ mod config_tests {
             path: "/tmp/test.log".to_string(),
             mode: "tail".to_string(),
             interval: Duration::ZERO,
+            format: "text".to_string(),
         };
         let result = FileSource::new("test", cfg);
         assert!(result.is_err());
@@ -653,6 +729,7 @@ mod config_tests {
             path: file_path.to_string_lossy().to_string(),
             mode: "tail".to_string(),
             interval: Duration::from_millis(50),
+            format: "text".to_string(),
         };
         let source = FileSource::new("test", config).unwrap();
 

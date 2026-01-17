@@ -9,7 +9,9 @@ pipeline:
     - id: source1
       type: http_client
       config:
-        url: "http://localhost:8080"
+        urls:
+          - name: "default"
+            url: "http://localhost:8080"
         interval: "1m"
 
   transforms:

@@ -27,6 +27,18 @@
 //!         value: "$.data.metric_a"
 //!       - name: "metric_b"
 //!         value: "$.data.metric_b"
+//! ```yaml
+//! - type: split
+//!   config:
+//!     defaults:               # Optional: Common fields for all outputs
+//!       source: "coingecko"
+//!       timestamp: "$.timestamp"
+//!     outputs:
+//!       - name: "metric_a"
+//!         value: "$.data.metric_a"
+//!       - name: "metric_b"
+//!         value: "$.data.metric_b"
+//!         source: "overridden" # Override default
 //! ```
 
 use std::collections::HashMap;
@@ -52,6 +64,10 @@ pub struct SplitStepConfig {
     pub fields: Option<HashMap<String, SplitFieldValue>>,
 
     // Mode 2: Static outputs
+    /// Default fields to apply to all outputs (merged with overrides)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<HashMap<String, SplitFieldValue>>,
+
     /// List of static output definitions
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs: Option<Vec<HashMap<String, SplitFieldValue>>>,
@@ -247,16 +263,34 @@ impl SplitStep {
                 }
             }
 
-            // Mode 2: Static outputs
+            // Mode 2: Static outputs (with optional defaults)
             (None, None, Some(outputs)) => {
                 if outputs.is_empty() {
                     return Err(Error::config(
                         "Split step requires at least one output definition",
                     ));
                 }
+
+                // Prepare defaults if present
+                let defaults = config.defaults.as_ref();
+
                 let compiled = outputs
                     .iter()
-                    .map(|o| CompiledFields::compile(o, false))
+                    .map(|o| {
+                        // If defaults exist, merge them.
+                        // Output-specific fields override defaults.
+                        let final_fields = if let Some(defs) = defaults {
+                            let mut merged = defs.clone();
+                            for (k, v) in o {
+                                merged.insert(k.clone(), v.clone());
+                            }
+                            merged
+                        } else {
+                            o.clone()
+                        };
+
+                        CompiledFields::compile(&final_fields, false)
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 CompiledSplitMode::StaticOutputs { outputs: compiled }
             }
@@ -370,6 +404,7 @@ mod tests {
                 .collect(),
             ),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -405,6 +440,7 @@ mod tests {
                 .collect(),
             ),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -440,6 +476,7 @@ mod tests {
                 .collect(),
             ),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -476,6 +513,7 @@ mod tests {
                 .collect(),
             ),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -496,6 +534,7 @@ mod tests {
             source: Some("$.items".into()),
             fields: Some([("name".into(), SplitFieldValue::String("$.name".into()))].into()),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -511,6 +550,7 @@ mod tests {
             source: Some("$.missing".into()),
             fields: Some([("name".into(), SplitFieldValue::String("$.name".into()))].into()),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -526,6 +566,7 @@ mod tests {
             source: Some("$.data".into()),
             fields: Some([("name".into(), SplitFieldValue::String("$.name".into()))].into()),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -543,6 +584,7 @@ mod tests {
         let config = SplitStepConfig {
             source: None,
             fields: None,
+            defaults: None,
             outputs: Some(vec![
                 [
                     ("name".into(), SplitFieldValue::String("metric_a".into())),
@@ -580,10 +622,74 @@ mod tests {
     }
 
     #[test]
+    fn test_split_static_outputs_with_defaults() {
+        let config = SplitStepConfig {
+            source: None,
+            fields: None,
+            defaults: Some(
+                [
+                    ("unit".into(), SplitFieldValue::String("count".into())),
+                    (
+                        "timestamp".into(),
+                        SplitFieldValue::String("$.updated_at".into()),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            outputs: Some(vec![
+                [
+                    ("name".into(), SplitFieldValue::String("metric_a".into())),
+                    (
+                        "value".into(),
+                        SplitFieldValue::String("$.data.metric_a".into()),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                [
+                    ("name".into(), SplitFieldValue::String("metric_b".into())),
+                    (
+                        "value".into(),
+                        SplitFieldValue::String("$.data.metric_b".into()),
+                    ),
+                    // Override default unit
+                    ("unit".into(), SplitFieldValue::String("percent".into())),
+                ]
+                .into_iter()
+                .collect(),
+            ]),
+        };
+
+        let step = SplitStep::new(config).unwrap();
+        let msg = make_msg(json!({
+            "updated_at": 1234567890,
+            "data": {"metric_a": 100, "metric_b": 200}
+        }));
+
+        let results = step.process(msg).unwrap();
+
+        assert_eq!(results.len(), 2);
+
+        // First output should inherit defaults
+        assert_eq!(results[0].payload["name"], "metric_a");
+        assert_eq!(results[0].payload["value"], 100);
+        assert_eq!(results[0].payload["unit"], "count");
+        assert_eq!(results[0].payload["timestamp"], 1234567890);
+
+        // Second output should override default unit
+        assert_eq!(results[1].payload["name"], "metric_b");
+        assert_eq!(results[1].payload["value"], 200);
+        assert_eq!(results[1].payload["unit"], "percent");
+        assert_eq!(results[1].payload["timestamp"], 1234567890);
+    }
+
+    #[test]
     fn test_split_static_outputs_nested_path() {
         let config = SplitStepConfig {
             source: None,
             fields: None,
+            defaults: None,
             outputs: Some(vec![
                 [
                     ("name".into(), SplitFieldValue::String("total_cap".into())),
@@ -614,6 +720,7 @@ mod tests {
         let config = SplitStepConfig {
             source: None,
             fields: None,
+            defaults: None,
             outputs: Some(vec![
                 [
                     ("name".into(), SplitFieldValue::String("test".into())),
@@ -646,6 +753,7 @@ mod tests {
             source: Some("$.items".into()),
             fields: Some([("name".into(), SplitFieldValue::String("$.name".into()))].into()),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -671,6 +779,7 @@ mod tests {
             source: None,
             fields: None,
             outputs: None,
+            defaults: None,
         };
 
         let result = SplitStep::new(config);
@@ -683,6 +792,7 @@ mod tests {
             source: Some("$.items".into()),
             fields: None,
             outputs: None,
+            defaults: None,
         };
 
         let result = SplitStep::new(config);
@@ -695,6 +805,7 @@ mod tests {
             source: None,
             fields: Some([("name".into(), SplitFieldValue::String("$.name".into()))].into()),
             outputs: None,
+            defaults: None,
         };
 
         let result = SplitStep::new(config);
@@ -707,6 +818,7 @@ mod tests {
             source: Some("$.items".into()),
             fields: Some([("name".into(), SplitFieldValue::String("$.name".into()))].into()),
             outputs: Some(vec![]),
+            defaults: None,
         };
 
         let result = SplitStep::new(config);
@@ -719,6 +831,7 @@ mod tests {
             source: None,
             fields: None,
             outputs: Some(vec![]),
+            defaults: None,
         };
 
         let result = SplitStep::new(config);
@@ -740,6 +853,7 @@ mod tests {
                 .collect(),
             ),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();
@@ -764,6 +878,7 @@ mod tests {
                 .collect(),
             ),
             outputs: None,
+            defaults: None,
         };
 
         let step = SplitStep::new(config).unwrap();

@@ -50,7 +50,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: filter
@@ -119,7 +121,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: filter
@@ -193,7 +197,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: remap
@@ -275,7 +281,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: pipeline
@@ -363,7 +371,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: filter
@@ -441,7 +451,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: filter
@@ -524,7 +536,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: filter
@@ -597,7 +611,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: filter
@@ -681,7 +697,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: window
@@ -754,7 +772,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: window
@@ -823,7 +843,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: window

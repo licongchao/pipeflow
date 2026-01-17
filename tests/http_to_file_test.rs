@@ -44,7 +44,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -114,7 +116,9 @@ pipeline:
     - id: poller
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -184,7 +188,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -253,7 +259,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -321,7 +329,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -389,7 +399,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -470,7 +482,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "100ms"
   transforms:
     - id: pass_through
@@ -569,7 +583,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "1500ms"
   transforms:
     - id: pass

@@ -2,9 +2,9 @@
 
 [中文文档](README_CN.md)
 
-This directory provides a complete real-world scenario example: using alternative.me to fetch the latest BTC/ETH/SOL
-prices and writing them to Redis, while also persisting normalized metrics to PostgreSQL; additionally, it fetches
-the Fear & Greed Index, writes it to Redis, and stores it as a metric record.
+This directory provides a complete real-world scenario example: fetching crypto prices and global market metrics from
+CoinGecko and alternative.me, writing normalized metrics to Redis and PostgreSQL, and ingesting the Fear & Greed Index
+from alternative.me.
 
 ## Directory Contents
 
@@ -12,11 +12,14 @@ Pipeline configuration files are organized by data flow:
 
 | File                 | Description                                       |
 | -------------------- | ------------------------------------------------- |
-| `global.yaml`        | System configuration (optional overrides)         |
-| `global_crypto.yaml` | Global crypto metrics → Redis + PostgreSQL        |
-| `crypto_prices.yaml` | BTC/ETH/SOL price collection → Redis + PostgreSQL |
-| `fng.yaml`           | Fear & Greed Index → Redis + PostgreSQL           |
-| `eth_btc.yaml`       | ETH/BTC ratio calculation → Redis + PostgreSQL    |
+| `global.yaml`               | System configuration (optional overrides)         |
+| `coingecko_global.yaml`     | Global crypto metrics (CoinGecko) → Redis + PostgreSQL |
+| `alternative_global.yaml`   | Global crypto metrics (alternative.me) → Redis + PostgreSQL |
+| `coingecko_prices.yaml`     | BTC/ETH/SOL/BNB + ETH/BTC price collection (CoinGecko) → Redis + PostgreSQL |
+| `alternative_prices.yaml`   | BTC/ETH/SOL price collection (alternative.me) → Redis + PostgreSQL |
+| `redis_price_alerts.yaml`   | Price alerts from Redis window averages → Telegram     |
+| `alternative_fng.yaml`      | Fear & Greed Index → Redis + PostgreSQL           |
+| `coingecko_exchanges.yaml`  | Top 10 exchanges metrics → Redis + PostgreSQL     |
 | `docker-compose.yml` | Local dependencies (Redis + PostgreSQL)           |
 | `schema.sql`         | Database table creation script                    |
 
@@ -50,9 +53,10 @@ The management API is enabled on port 8000 and binds to localhost by default.
 
 ## Redis Key Conventions
 
-- Latest prices (by coin): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)
+- Latest prices (by coin): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` / `crypto:BNB` (TTL: 120s)
 - Global metrics: `crypto:active_cryptocurrencies` / `crypto:bitcoin_dominance` / etc. (TTL: 24h)
-- ETH/BTC ratio: `crypto:ETH/BTC` (TTL: 120s)
+- Exchange metrics: `crypto:exchange:<id>:trust_score` / `crypto:exchange:<id>:trade_volume_24h_btc` / `crypto:exchange:<id>:trade_volume_24h_btc_normalized` (TTL: 24h)
+- ETH/BTC price: `crypto:ETH/BTC` (TTL: 120s)
 - Latest Fear & Greed Index: `crypto:fear_greed_index` (TTL: 6m)
 
 ## Database Table Description
@@ -65,17 +69,21 @@ The management API is enabled on port 8000 and binds to localhost by default.
 
 ## Collection Description
 
-- Prices: Fetches BTC/ETH/SOL every 60 seconds.
-- Global Metrics: Fetches global market data (Active Coins/Markets, Dominance, etc.) every 60 minutes.
+- Prices: Fetches BTC/ETH/SOL/BNB and ETH/BTC from CoinGecko every 60 seconds, BTC/ETH/SOL from alternative.me every 60 seconds.
+- Global Metrics: Fetches global market data from CoinGecko every 20 minutes and alternative.me every 20 minutes.
+- Exchanges: Fetches top 10 exchanges (by trust_score_rank) every 60 minutes.
 - Fear & Greed Index: Uses cron `0/20 * * * *` to fetch every 20 minutes.
-- ETH/BTC Ratio: Calculated from Redis prices every 60 seconds.
+- Price Alerts: Reads Redis on a fixed interval and computes window averages before alerting.
 
 ## Alerts Description
 
 - **FNG Alert**: Checks the Fear & Greed Index and triggers an alert if:
   - Value <= 25 (Extreme Fear)
   - Value >= 75 (Extreme Greed)
-- **ETH/BTC Ratio Alert**: Calculates the ETH/BTC price ratio and triggers an alert if:
+- **Price Alerts (BTC/ETH)**: Uses Redis window averages and triggers when thresholds are crossed:
+  - BTC: > 95,000 or < 90,000
+  - ETH: > 3,300 or < 3,000
+- **ETH/BTC Ratio Alert**: Uses Redis window averages and triggers when ETH/BTC crosses thresholds:
   - Ratio < 0.034
   - Ratio > 0.042
 
@@ -112,6 +120,9 @@ Notifications below the threshold are dropped with an info log.
 | -------------------- | ------------------------------------------------------ | --------------------------- |
 | `REDIS_URL`          | `redis://127.0.0.1:6379/0`                             | Redis connection URL        |
 | `POSTGRES_URL`       | `postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow` | PostgreSQL connection URL   |
+| `CG_API_KEY`         | —                                                      | CoinGecko API key           |
+| `PRICE_ALERT_INTERVAL` | `60s`                                                | Redis polling interval for price alerts |
+| `PRICE_ALERT_WINDOW` | `5m`                                                  | Window size for price alert averages |
 | `TELEGRAM_BOT_TOKEN` | —                                                      | Required for alerts         |
 | `TELEGRAM_CHAT_ID`   | —                                                      | Telegram chat ID for alerts |
 

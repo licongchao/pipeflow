@@ -77,7 +77,9 @@ pipeline:
     - id: api_poller
       type: http_client
       config:
-        url: "https://httpbin.org/json"
+        urls:
+          - name: "default"
+            url: "https://httpbin.org/json"
         interval: "10s"
         # schedule: "0 0 * * *" # Run daily at 00:00 (local time, 5 fields; seconds default to 0)
 
@@ -260,7 +262,7 @@ Notes:
 
 - `pipeflow config validate` checks YAML structure and pipeline wiring (IDs, references, cycles,
   system routing). It does **not** validate node-specific `config` contents (e.g. required
-  `http_client.url`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
+  `http_client.urls`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
 - If you use directory-based configs, `config show` displays the merged + normalized result.
 
 ## Distributed & High Availability

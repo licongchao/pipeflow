@@ -1,0 +1,65 @@
+# =============================================================================
+# Global Crypto Metrics Pipeline (Alternative.me)
+# =============================================================================
+#
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Global Metrics API
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: alternative_global_api
+      type: http_client
+      config:
+        urls:
+          - name: "global"
+            url: "https://api.alternative.me/v2/global/"
+        schedule: "20 * * * *"
+        expect_body:
+          path: "$.metadata.error"
+          eq: null
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Extract and Normalize
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: normalize_alternative_global_metric
+      inputs: [alternative_global_api]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        # Split the single response object into multiple metric messages
+        - type: split
+          config:
+            defaults:
+              category: "crypto_market"
+              source: "alternativeme"
+              node: "$META.source_node"
+              timestamp: "$META.timestamp"
+            outputs:
+              - name: "active_cryptocurrencies"
+                value: "$.data.active_cryptocurrencies"
+                unit: "count"
+              - name: "active_markets"
+                value: "$.data.active_markets"
+                unit: "count"
+              - name: "total_market_cap"
+                value: "$.data.quotes.USD.total_market_cap"
+                unit: "USD"
+              - name: "total_volume_24h"
+                value: "$.data.quotes.USD.total_volume_24h"
+                unit: "USD"
+              - name: "btc_market_cap_percent"
+                value: "$.data.bitcoin_percentage_of_market_cap"
+                unit: "percent"
+
+        # Prepare field types
+        - type: compute
+          config:
+            expression: "$.value + 0"
+            output: "$.value"
+
+        # Convert timestamp to ms
+        - type: compute
+          config:
+            expression: "$.timestamp * 1000"
+            output: "$.timestamp"

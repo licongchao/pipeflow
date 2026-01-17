@@ -121,7 +121,7 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 
 | Type          | Description         | Key Config                   | Status      |
 | ------------- | ------------------- | ---------------------------- | ----------- |
-| `http_client` | HTTP polling        | url, interval, headers, auth | Implemented |
+| `http_client` | HTTP polling        | urls, interval, headers, auth | Implemented |
 | `http_server` | HTTP push/webhook   | bind, path, auth             | Implemented |
 | `sql`         | SQL polling         | connection, query            | Implemented |
 | `file`        | File watching       | path, mode                   | Implemented |
@@ -256,8 +256,9 @@ transforms:
   config:
     duration: "30s" # Time trigger (optional)
     size: 10 # Count trigger (optional, at least one required)
-    operation: merge # merge | select_one (default: merge)
+    operation: merge # merge | average | select_one (default: merge)
     strategy: first # For select_one: first | last (default: first)
+    field: "$.value" # For average: JSONPath to numeric field (default: $.value)
     max_messages: 10000 # Buffer capacity (default: 10000)
     on_overflow: drop_oldest # drop_oldest | error (default: drop_oldest)
 ```

@@ -55,7 +55,9 @@ async fn test_http_sink_basic_post() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}/data"
+    urls:
+      - name: "default"
+        url: "{}/data"
     interval: "100ms""#,
         source_server.uri()
     );
@@ -128,7 +130,9 @@ async fn test_http_sink_with_field_mappings() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}/users"
+    urls:
+      - name: "default"
+        url: "{}/users"
     interval: "100ms""#,
         source_server.uri()
     );
@@ -193,7 +197,9 @@ async fn test_http_sink_with_headers() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "default"
+        url: "{}"
     interval: "100ms""#,
         source_server.uri()
     );
@@ -252,7 +258,9 @@ async fn test_http_sink_put_method() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "default"
+        url: "{}"
     interval: "100ms""#,
         source_server.uri()
     );
@@ -317,7 +325,9 @@ async fn test_http_sink_error_handling() {
         r#"- id: source
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "default"
+        url: "{}"
     interval: "100ms""#,
         source_server.uri()
     );

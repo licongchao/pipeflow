@@ -22,7 +22,9 @@ pipeline:
     - id: problematic_source
       type: http_client
       config:
-        url: "https://httpbin.org/status/500"
+        urls:
+          - name: "default"
+            url: "https://httpbin.org/status/500"
         interval: "10s"
 
   transforms:

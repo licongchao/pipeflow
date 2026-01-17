@@ -45,7 +45,9 @@ async fn test_authenticated_pipeline() {
         r#"- id: auth_source
   type: http_client
   config:
-    url: "{}/source-data"
+    urls:
+      - name: "default"
+        url: "{}/source-data"
     interval: "100ms"
     auth:
       type: basic

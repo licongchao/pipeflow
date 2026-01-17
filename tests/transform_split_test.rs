@@ -47,7 +47,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: split
@@ -128,7 +130,9 @@ pipeline:
     - id: source
       type: http_client
       config:
-        url: "{}"
+        urls:
+          - name: "default"
+            url: "{}"
         interval: "200ms"
   transforms:
     - id: split

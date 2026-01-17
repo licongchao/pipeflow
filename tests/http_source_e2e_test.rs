@@ -47,12 +47,16 @@ async fn test_multiple_sources_converge() {
         r#"- id: source_a
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "source_a"
+        url: "{}"
     interval: "100ms"
 - id: source_b
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "source_b"
+        url: "{}"
     interval: "100ms""#,
         mock_server_a.uri(),
         mock_server_b.uri()
@@ -104,7 +108,9 @@ async fn test_continuous_load_stability() {
         r#"- id: continuous_source
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "continuous_source"
+        url: "{}"
     interval: "50ms""#,
         mock_server.uri()
     );
@@ -162,7 +168,9 @@ async fn test_api_monitoring_data_flow() {
         r#"- id: health_monitor
   type: http_client
   config:
-    url: "{}/api/health"
+    urls:
+      - name: "health_monitor"
+        url: "{}/api/health"
     interval: "100ms""#,
         mock_server.uri()
     );
@@ -207,7 +215,9 @@ async fn test_multi_cycle_polling() {
         r#"- id: poller
   type: http_client
   config:
-    url: "{}"
+    urls:
+      - name: "poller"
+        url: "{}"
     interval: "100ms""#,
         mock_server.uri()
     );

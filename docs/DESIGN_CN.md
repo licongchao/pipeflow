@@ -119,7 +119,7 @@ pub struct PipelineMetrics {
 
 | 类型          | 描述              | 关键配置                     | 状态   |
 | ------------- | ----------------- | ---------------------------- | ------ |
-| `http_client` | HTTP 轮询         | url, interval, headers, auth | 已实现 |
+| `http_client` | HTTP 轮询         | urls, interval, headers, auth | 已实现 |
 | `http_server` | HTTP 推送/webhook | bind, path, auth             | 已实现 |
 | `sql`         | SQL 轮询          | connection, query            | 已实现 |
 | `file`        | 文件监听          | path, mode                   | 已实现 |
@@ -252,8 +252,9 @@ transforms:
   config:
     duration: "30s" # 时间触发 (可选)
     size: 10 # 计数触发 (可选, 至少需要一个)
-    operation: merge # merge | select_one (默认: merge)
+    operation: merge # merge | average | select_one (默认: merge)
     strategy: first # 用于 select_one: first | last (默认: first)
+    field: "$.value" # average 使用的数值字段 (默认: $.value)
     max_messages: 10000 # 缓冲区容量 (默认: 10000)
     on_overflow: drop_oldest # drop_oldest | error (默认: drop_oldest)
 ```

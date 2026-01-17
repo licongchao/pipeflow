@@ -2,8 +2,8 @@
 
 [English](README.md)
 
-本目录提供了一个完整的真实场景示例：使用 alternative.me 获取最新的 BTC/ETH/SOL 价格并写入 Redis，同时将归一化的指标持久化到 PostgreSQL；
-此外，它还获取恐惧与贪婪指数 (Fear & Greed Index)，将其写入 Redis 并作为指标记录存储。
+本目录提供了一个完整的真实场景示例：通过 CoinGecko 和 alternative.me 获取价格与全球市场指标，
+将归一化指标写入 Redis 与 PostgreSQL，并从 alternative.me 获取恐惧与贪婪指数 (Fear & Greed Index)。
 
 ## 目录内容
 
@@ -11,11 +11,14 @@
 
 | 文件                 | 描述                                      |
 | -------------------- | ----------------------------------------- |
-| `global.yaml`        | 系统配置 (可选覆盖)                       |
-| `global_crypto.yaml` | 全球加密货币指标 → Redis + PostgreSQL     |
-| `crypto_prices.yaml` | BTC/ETH/SOL 价格采集 → Redis + PostgreSQL |
-| `fng.yaml`           | 恐惧与贪婪指数 → Redis + PostgreSQL       |
-| `eth_btc.yaml`       | ETH/BTC 比率计算 → Redis + PostgreSQL     |
+| `global.yaml`               | 系统配置 (可选覆盖)                       |
+| `coingecko_global.yaml`     | 全球加密货币指标 (CoinGecko) → Redis + PostgreSQL |
+| `alternative_global.yaml`   | 全球加密货币指标 (alternative.me) → Redis + PostgreSQL |
+| `coingecko_prices.yaml`     | BTC/ETH/SOL/BNB + ETH/BTC 价格采集 (CoinGecko) → Redis + PostgreSQL |
+| `alternative_prices.yaml`   | BTC/ETH/SOL 价格采集 (alternative.me) → Redis + PostgreSQL |
+| `redis_price_alerts.yaml`   | 从 Redis 窗口均值触发价格告警 → Telegram     |
+| `alternative_fng.yaml`      | 恐惧与贪婪指数 → Redis + PostgreSQL       |
+| `coingecko_exchanges.yaml`  | Top 10 交易所指标 → Redis + PostgreSQL    |
 | `docker-compose.yml` | 本地依赖 (Redis + PostgreSQL)             |
 | `schema.sql`         | 数据库建表脚本                            |
 
@@ -49,9 +52,10 @@ cargo run --all-features -- run .
 
 ## Redis 键命名约定
 
-- 最新价格 (按币种): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` (TTL: 120s)
+- 最新价格 (按币种): `crypto:BTC` / `crypto:ETH` / `crypto:SOL` / `crypto:BNB` (TTL: 120s)
 - 全球指标: `crypto:active_cryptocurrencies` / `crypto:bitcoin_dominance` 等 (TTL: 24h)
-- ETH/BTC 比率: `crypto:ETH/BTC` (TTL: 120s)
+- 交易所指标: `crypto:exchange:<id>:trust_score` / `crypto:exchange:<id>:trade_volume_24h_btc` / `crypto:exchange:<id>:trade_volume_24h_btc_normalized` (TTL: 24h)
+- ETH/BTC 价格: `crypto:ETH/BTC` (TTL: 120s)
 - 最新恐惧与贪婪指数: `crypto:fear_greed_index` (TTL: 6m)
 
 ## 数据库表说明
@@ -63,17 +67,21 @@ cargo run --all-features -- run .
 
 ## 采集说明
 
-- 价格: 每 60 秒获取一次 BTC/ETH/SOL。
-- 全球指标: 每 60 分钟获取一次全球市场数据（活跃币种/市场、市值占比等）。
+- 价格: CoinGecko 每 60 秒获取一次 BTC/ETH/SOL/BNB 和 ETH/BTC；alternative.me 每 60 秒获取一次 BTC/ETH/SOL。
+- 全球指标: CoinGecko 每 20 分钟获取一次全球市场数据；alternative.me 每 20 分钟获取一次。
+- 交易所: 每 60 分钟获取 Top 10 交易所（按 trust_score_rank）。
 - 恐惧与贪婪指数: 使用 cron `0/20 * * * *` 每 20 分钟获取一次。
-- ETH/BTC 比率: 每 60 秒根据 Redis 中的价格计算。
+- 价格告警: 按固定频率读取 Redis，并基于窗口均值触发告警。
 
 ## 告警说明
 
 - **FNG 告警**: 检查恐惧与贪婪指数，并在以下情况下触发告警：
   - 值 <= 25 (极度恐惧)
   - 值 >= 75 (极度贪婪)
-- **ETH/BTC 比率告警**: 计算 ETH/BTC 价格比率，并在以下情况下触发告警：
+- **价格告警 (BTC/ETH)**: 基于 Redis 窗口均值，在以下情况下触发告警：
+  - BTC: > 95,000 或 < 90,000
+  - ETH: > 3,300 或 < 3,000
+- **ETH/BTC 比率告警**: 基于 Redis 窗口均值，在以下情况下触发告警：
   - 比率 < 0.034
   - 比率 > 0.042
 
@@ -110,6 +118,9 @@ min_severity: warning # 仅发送 warning 及以上级别
 | -------------------- | ------------------------------------------------------ | --------------------------- |
 | `REDIS_URL`          | `redis://127.0.0.1:6379/0`                             | Redis 连接 URL              |
 | `POSTGRES_URL`       | `postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow` | PostgreSQL 连接 URL         |
+| `CG_API_KEY`         | —                                                      | CoinGecko API 密钥          |
+| `PRICE_ALERT_INTERVAL` | `60s`                                                | 价格告警的 Redis 轮询间隔    |
+| `PRICE_ALERT_WINDOW` | `5m`                                                  | 价格告警窗口均值大小         |
 | `TELEGRAM_BOT_TOKEN` | —                                                      | 告警所需                    |
 | `TELEGRAM_CHAT_ID`   | —                                                      | 接收告警的 Telegram Chat ID |
 

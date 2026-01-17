@@ -15,7 +15,9 @@ pipeline:
     - id: src1
       # type: http_client  <-- Missing
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
 "#;
     let result = Config::from_yaml(yaml);
     assert!(result.is_err());
@@ -48,7 +50,9 @@ pipeline:
     - id: src1
       type: http_client
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
    indentation_error: true
 "#;
     let result = Config::from_yaml(yaml);

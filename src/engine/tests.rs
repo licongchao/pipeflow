@@ -68,7 +68,9 @@ pipeline:
     - id: test_src
       type: http_client
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
         interval: "60s"
   transforms:
     - id: t1
@@ -147,11 +149,15 @@ pipeline:
     - id: src1
       type: http_client
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
     - id: src2
       type: http_client
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
   transforms:
     - id: t1
       inputs: [src1, src2]
@@ -187,7 +193,9 @@ pipeline:
     - id: src1
       type: http_client
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
   transforms:
     - id: t1
       inputs: [src1]
@@ -224,11 +232,15 @@ pipeline:
       type: http_client
       output_buffer_size: 256
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
     - id: src2
       type: http_client
       config:
-        url: "http://example.com"
+        urls:
+          - name: "default"
+            url: "http://example.com"
   transforms:
     - id: t1
       inputs: [src1, src2]

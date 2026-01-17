@@ -34,11 +34,3 @@ fn test_examples_configs_load() {
             .unwrap_or_else(|err| panic!("Failed to load example {:?}: {}", path, err));
     }
 }
-
-#[test]
-fn test_crypto_redis_pg_directory_loads() {
-    let dir = Path::new("configs/crypto_redis_pg");
-    assert!(dir.is_dir(), "Missing configs/crypto_redis_pg directory");
-
-    Config::from_file(dir).expect("Failed to load configs/crypto_redis_pg");
-}

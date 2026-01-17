@@ -41,7 +41,9 @@ async fn test_sink_failure_routes_to_dlq() {
         r#"- id: src
   type: http_client
   config:
-    url: "{}/data"
+    urls:
+      - name: "default"
+        url: "{}/data"
     interval: "100ms""#,
         source_server.uri()
     );

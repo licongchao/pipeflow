@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::common::message::Message;
 use crate::error::{Error, Result};
+use crate::transform::json_path::CompiledPath;
 use crate::transform::step::Step;
 
 /// Window step configuration
@@ -31,6 +32,10 @@ pub struct WindowStepConfig {
     /// Strategy for select_one operation
     #[serde(default)]
     pub strategy: SelectStrategy,
+
+    /// Field to average when operation is "average" (default: "$.value")
+    #[serde(default)]
+    pub field: Option<String>,
 
     /// Maximum buffer capacity (default: 10000)
     #[serde(default = "default_max_messages")]
@@ -97,6 +102,8 @@ pub enum WindowOperation {
     /// Merge all buffered payloads into a single object
     #[default]
     Merge,
+    /// Average numeric values from the window
+    Average,
     /// Select one message from the buffer
     SelectOne,
 }
@@ -144,6 +151,7 @@ pub struct WindowStep {
     size: Option<usize>,
     operation: WindowOperation,
     strategy: SelectStrategy,
+    average_field: Option<CompiledPath>,
     max_messages: usize,
     on_overflow: OverflowStrategy,
     state: Mutex<WindowState>,
@@ -187,11 +195,22 @@ impl WindowStep {
             )));
         }
 
+        let average_field = match config.operation {
+            WindowOperation::Average => {
+                let raw = config.field.as_deref().unwrap_or("$.value");
+                Some(CompiledPath::compile(raw).map_err(|e| {
+                    Error::config(format!("Invalid window average field '{}': {}", raw, e))
+                })?)
+            }
+            _ => None,
+        };
+
         Ok(Self {
             duration: config.duration,
             size: config.size,
             operation: config.operation,
             strategy: config.strategy,
+            average_field,
             max_messages: config.max_messages,
             on_overflow: config.on_overflow,
             state: Mutex::new(WindowState::new()),
@@ -225,6 +244,7 @@ impl WindowStep {
 
         match self.operation {
             WindowOperation::Merge => Some(self.merge_messages(messages)),
+            WindowOperation::Average => self.average_messages(messages),
             WindowOperation::SelectOne => self.select_one(messages),
         }
     }
@@ -269,6 +289,40 @@ impl WindowStep {
             SelectStrategy::First => messages.into_iter().next(),
             SelectStrategy::Last => messages.pop(),
         }
+    }
+
+    fn average_messages(&self, messages: Vec<Message>) -> Option<Message> {
+        let field = self.average_field.as_ref()?;
+        let mut sum = 0.0;
+        let mut count = 0u64;
+
+        for msg in &messages {
+            let Some(value) = field.extract(&msg.payload) else {
+                tracing::debug!(step = "window", field = %field, "Missing average field");
+                continue;
+            };
+
+            let Some(num) = value
+                .as_f64()
+                .or_else(|| value.as_str().and_then(|s| s.parse::<f64>().ok()))
+            else {
+                tracing::debug!(step = "window", field = %field, "Non-numeric average field");
+                continue;
+            };
+
+            sum += num;
+            count += 1;
+        }
+
+        if count == 0 {
+            return None;
+        }
+
+        let avg = sum / count as f64;
+        let mut output = messages.into_iter().next()?;
+        let avg_value = serde_json::Number::from_f64(avg).map(Value::Number)?;
+        field.set(&mut output.payload, avg_value);
+        Some(output)
     }
 }
 
@@ -354,6 +408,7 @@ mod tests {
             size: None,
             operation: WindowOperation::Merge,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 1000,
             on_overflow: OverflowStrategy::DropOldest,
         };
@@ -369,6 +424,7 @@ mod tests {
             size: Some(100),
             operation: WindowOperation::Merge,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 50,
             on_overflow: OverflowStrategy::DropOldest,
         };
@@ -386,6 +442,7 @@ mod tests {
             size: Some(3),
             operation: WindowOperation::Merge,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 1000,
             on_overflow: OverflowStrategy::DropOldest,
         };
@@ -415,6 +472,7 @@ mod tests {
             size: Some(3),
             operation: WindowOperation::SelectOne,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 1000,
             on_overflow: OverflowStrategy::DropOldest,
         };
@@ -435,6 +493,7 @@ mod tests {
             size: Some(3),
             operation: WindowOperation::SelectOne,
             strategy: SelectStrategy::Last,
+            field: None,
             max_messages: 1000,
             on_overflow: OverflowStrategy::DropOldest,
         };
@@ -448,6 +507,41 @@ mod tests {
         assert_eq!(result.unwrap().payload["value"], "third");
     }
 
+    // ========== Average Operation Tests ==========
+
+    #[test]
+    fn test_window_average_value_field() {
+        let config = WindowStepConfig {
+            duration: None,
+            size: Some(3),
+            operation: WindowOperation::Average,
+            strategy: SelectStrategy::First,
+            field: None,
+            max_messages: 1000,
+            on_overflow: OverflowStrategy::DropOldest,
+        };
+        let step = WindowStep::new(config).unwrap();
+
+        assert!(
+            step.process(make_msg(json!({"name": "BTC", "value": 10})))
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            step.process(make_msg(json!({"name": "BTC", "value": 20})))
+                .unwrap()
+                .is_none()
+        );
+        let result = step
+            .process(make_msg(json!({"name": "BTC", "value": 30})))
+            .unwrap();
+
+        assert!(result.is_some());
+        let output = result.unwrap();
+        assert_eq!(output.payload["name"], "BTC");
+        assert_eq!(output.payload["value"].as_f64().unwrap(), 20.0);
+    }
+
     // ========== Overflow Tests ==========
 
     #[test]
@@ -459,6 +553,7 @@ mod tests {
             size: Some(3),
             operation: WindowOperation::SelectOne,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 3,
             on_overflow: OverflowStrategy::DropOldest,
         };
@@ -481,6 +576,7 @@ mod tests {
             size: None,
             operation: WindowOperation::Merge,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 2,
             on_overflow: OverflowStrategy::Error,
         };
@@ -504,6 +600,7 @@ mod tests {
             size: Some(3),
             operation: WindowOperation::Merge,
             strategy: SelectStrategy::First,
+            field: None,
             max_messages: 1000,
             on_overflow: OverflowStrategy::DropOldest,
         };

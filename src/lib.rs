@@ -21,7 +21,9 @@
 //!     - id: api_poller
 //!       type: http_client
 //!       config:
-//!         url: "https://httpbin.org/json"
+//!         urls:
+//!           - name: "default"
+//!             url: "https://httpbin.org/json"
 //!         interval: "10s" # supports "30s", "5m", "1h 30m", etc.
 //!
 //!   transforms:
