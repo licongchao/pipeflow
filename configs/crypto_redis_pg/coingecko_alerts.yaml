@@ -90,6 +90,10 @@ pipeline:
                 from: "ALERT: {{ $.symbol }}/{{ $.currency }} price {{ $.value }} is outside range [{{ $.threshold_low }}, {{ $.threshold_high }}]"
               - to: "$.severity"
                 value: "warning"
+              - to: "$.name"
+                value: "crypto_price_alert"
+              - to: "$.timestamp"
+                value: "$TIMESTAMP"
               - to: "$.alert_time"
                 value: "$NOW"
             keep_unmapped: true

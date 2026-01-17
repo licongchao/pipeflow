@@ -15,7 +15,7 @@ use crate::common::message::{Message, SharedMessage};
 use crate::common::types::{Audit, Event, Severity};
 use crate::config::Config;
 use crate::error::Result;
-use crate::sink::Sink;
+use crate::sink::{Sink, SinkDecision};
 use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
 use crate::source::{AuditHook, MessageSender, SendHook, Source};
 use crate::transform::Transform;
@@ -807,6 +807,18 @@ impl Engine {
                                     let duration_ms = start.elapsed().as_millis() as u64;
                                     metrics.record_received();
 
+                                    let SinkDecision { labels, events } = decision;
+
+                                    // Dispatch system events returned by the sink
+                                    if !events.is_empty()
+                                        && !consumes_event
+                                        && let Some(ref channels) = dlq_sender
+                                    {
+                                        for event in events {
+                                            let _ = channels.event.send(event).await;
+                                        }
+                                    }
+
                                     // Send audit record for successful write (only if not an audit sink)
                                     if !consumes_audit
                                         && !consumes_event
@@ -818,8 +830,8 @@ impl Engine {
                                                 .with_message_id(&message_id)
                                                 .success(duration_ms);
 
-                                        if let Some(labels) = decision.labels {
-                                            audit.labels.extend(labels);
+                                        if let Some(l) = labels {
+                                            audit.labels.extend(l);
                                         }
 
                                         let _ = channels.audit.send(audit).await;

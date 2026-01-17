@@ -1,0 +1,71 @@
+# =============================================================================
+# Fear & Greed Index Alert Pipeline
+# =============================================================================
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Source: Fetch FNG key from Redis
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: redis_alternative_fng_metrics
+      type: redis
+      config:
+        url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
+        keys:
+          - "crypto_market:score:fng:alternative.me"
+        interval: "60s"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Check thresholds (25-75)
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: check_alternative_fng_thresholds
+      inputs: [redis_alternative_fng_metrics]
+      outputs: [telegram_alert]
+      steps:
+        # 1. Split and inject thresholds
+        - type: split
+          config:
+            outputs:
+              - name: "FNG"
+                value: "$.crypto_market:score:fng:alternative.me.value"
+                symbol: "Crypto"
+                currency: "FNG"
+                threshold_low: 25
+                threshold_high: 75
+
+        # 2. Filter out missing values (value >= 0)
+        - type: filter
+          config:
+            field: "$.value"
+            operator: ge
+            value: 0
+
+        # 3. Check if outside range (Value < Low OR Value > High)
+        - type: compute
+          config:
+            expression: "($.value < $.threshold_low) || ($.value > $.threshold_high)"
+            output: "$.is_outside"
+
+        # 4. Filter: Keep only validity violations
+        - type: filter
+          config:
+            field: "$.is_outside"
+            operator: eq
+            value: true
+
+        # 5. Format the alert message
+        - type: remap
+          config:
+            mappings:
+              - to: "$.message"
+                from: "ALERT: {{ $.symbol }} {{ $.currency }} Index value {{ $.value }} is outside range [{{ $.threshold_low }}, {{ $.threshold_high }}]"
+              - to: "$.severity"
+                value: "warning"
+              - to: "$.name"
+                value: "crypto_fng_alert"
+              - to: "$.timestamp"
+                value: "$TIMESTAMP"
+              - to: "$.alert_time"
+                value: "$NOW"
+            keep_unmapped: true

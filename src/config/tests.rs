@@ -1,3 +1,9 @@
+use std::fs::File;
+use std::io::Write;
+use std::time::Duration;
+
+use tempfile::tempdir;
+
 use super::*;
 
 #[test]
@@ -20,6 +26,25 @@ pipeline:
     assert_eq!(config.pipeline.sinks.len(), 1);
 }
 
+fn assert_valid_config(yaml: &str) -> Config {
+    let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+    config.validate().expect("Config validation failed");
+    config
+}
+
+fn assert_invalid_config(yaml: &str, expected_error_part: &str) {
+    let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+    let err = config
+        .validate()
+        .expect_err("Expected validation error but got success");
+    assert!(
+        err.to_string().contains(expected_error_part),
+        "Error message '{}' did not contain '{}'",
+        err,
+        expected_error_part
+    );
+}
+
 #[test]
 fn test_from_yaml_invalid() {
     let yaml = "invalid: [yaml: content";
@@ -36,9 +61,7 @@ pipeline:
     - id: dup
       type: http_client
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("Duplicate source ID"));
+    assert_invalid_config(yaml, "Duplicate source ID");
 }
 
 #[test]
@@ -59,9 +82,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("Duplicate transform ID"));
+    assert_invalid_config(yaml, "Duplicate transform ID");
 }
 
 #[test]
@@ -81,9 +102,7 @@ pipeline:
     - id: dup
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("Duplicate sink ID"));
+    assert_invalid_config(yaml, "Duplicate sink ID");
 }
 
 #[test]
@@ -101,9 +120,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("unknown input"));
+    assert_invalid_config(yaml, "unknown input");
 }
 
 #[test]
@@ -118,9 +135,7 @@ pipeline:
       inputs: [src1]
       outputs: [nonexistent]
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("unknown output"));
+    assert_invalid_config(yaml, "unknown output");
 }
 
 #[test]
@@ -139,9 +154,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("must be source or transform"));
+    assert_invalid_config(yaml, "must be source or transform");
 }
 
 #[test]
@@ -163,8 +176,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -189,8 +201,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -211,8 +222,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -234,8 +244,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -254,9 +263,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("cannot reference itself"));
+    assert_invalid_config(yaml, "cannot reference itself");
 }
 
 #[test]
@@ -275,9 +282,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("cannot reference itself"));
+    assert_invalid_config(yaml, "cannot reference itself");
 }
 
 #[test]
@@ -299,9 +304,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("Cycle detected"));
+    assert_invalid_config(yaml, "Cycle detected");
 }
 
 #[test]
@@ -318,9 +321,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("has no inputs defined"));
+    assert_invalid_config(yaml, "has no inputs defined");
 }
 
 #[test]
@@ -338,8 +339,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn test_system_config_default() {
     let cfg = SystemConfig::default();
     assert_eq!(cfg.output_buffer_size(), 1024);
     assert_eq!(cfg.channel_size(), 256);
-    assert_eq!(cfg.shutdown_timeout(), std::time::Duration::from_secs(5));
+    assert_eq!(cfg.shutdown_timeout(), Duration::from_secs(5));
 }
 
 #[test]
@@ -362,8 +362,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -378,9 +377,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("unknown input"));
+    assert_invalid_config(yaml, "unknown input");
 }
 
 #[test]
@@ -395,8 +392,7 @@ pipeline:
       inputs: [src1]
       outputs: [sink::system::event]
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -414,9 +410,7 @@ pipeline:
     - id: sink::system::event
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("reserved for system use"));
+    assert_invalid_config(yaml, "reserved for system use");
 }
 
 #[test]
@@ -429,7 +423,7 @@ shutdown_timeout: 8s
     let cfg: SystemConfig = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(cfg.output_buffer_size(), 2048);
     assert_eq!(cfg.channel_size(), 512);
-    assert_eq!(cfg.shutdown_timeout(), std::time::Duration::from_secs(8));
+    assert_eq!(cfg.shutdown_timeout(), Duration::from_secs(8));
 }
 
 #[test]
@@ -474,9 +468,7 @@ system:
       start: "08:00"
 pipeline: {}
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("system.notify.active_window.end"));
+    assert_invalid_config(yaml, "system.notify.active_window.end");
 }
 
 #[test]
@@ -490,9 +482,7 @@ system:
       timezone: "Not/AZone"
 pipeline: {}
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("system.notify.active_window.timezone"));
+    assert_invalid_config(yaml, "system.notify.active_window.timezone");
 }
 
 #[test]
@@ -523,8 +513,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert!(config.validate().is_ok());
+    assert_valid_config(yaml);
 }
 
 #[test]
@@ -616,10 +605,7 @@ pipeline: {}
     let config = Config::from_yaml(yaml).unwrap();
     assert_eq!(config.system.output_buffer_size(), 256);
     assert_eq!(config.system.channel_size(), 128);
-    assert_eq!(
-        config.system.shutdown_timeout(),
-        std::time::Duration::from_secs(3)
-    );
+    assert_eq!(config.system.shutdown_timeout(), Duration::from_secs(3));
 }
 
 #[test]
@@ -630,9 +616,7 @@ system:
   channel_size: 0
 pipeline: {}
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("system.output_buffer_size"));
+    assert_invalid_config(yaml, "system.output_buffer_size");
 }
 
 #[test]
@@ -652,9 +636,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("Source 'src1'"));
+    assert_invalid_config(yaml, "Source 'src1'");
 }
 
 #[test]
@@ -674,17 +656,11 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err().to_string();
-    assert!(err.contains("Transform 't1'"));
+    assert_invalid_config(yaml, "Transform 't1'");
 }
 
 #[test]
 fn test_from_dir_merge() {
-    use std::fs::File;
-    use std::io::Write;
-    use tempfile::tempdir;
-
     let dir = tempdir().unwrap();
     let path = dir.path();
 
@@ -721,7 +697,6 @@ pipeline:
 
 #[test]
 fn test_from_dir_empty_fail() {
-    use tempfile::tempdir;
     let dir = tempdir().unwrap();
     let path = dir.path();
 
@@ -752,9 +727,7 @@ pipeline:
     - id: sink1
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("Source 'unused' is not used"));
+    assert_invalid_config(yaml, "Source 'unused' is not used");
 }
 
 #[test]
@@ -774,9 +747,7 @@ pipeline:
     - id: unused
       type: console
 "#;
-    let config = Config::from_yaml(yaml).unwrap();
-    let err = config.validate().unwrap_err();
-    assert!(err.to_string().contains("Sink 'unused' is not used"));
+    assert_invalid_config(yaml, "Sink 'unused' is not used");
 }
 
 #[test]

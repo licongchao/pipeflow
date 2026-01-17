@@ -72,7 +72,8 @@ system:
       start: "07:00"
       end: "23:00"
       timezone: "Asia/Shanghai"
-      days: [mon, tue, wed, thu, fri]
+      # Default: all days, can be a subset: mon, tue, wed, thu, fri, sat, sun
+      days: [mon, tue, wed, thu, fri, sat, sun]
       bypass_severity: critical # Critical alerts bypass the window
 
 # ---------------------------------------------------------------------------

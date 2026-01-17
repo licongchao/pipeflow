@@ -24,6 +24,8 @@ pub mod system;
 pub struct SinkDecision {
     /// Optional labels to add to the audit record
     pub labels: Option<std::collections::HashMap<String, String>>,
+    /// Optional system events to emit (e.g. non-fatal errors)
+    pub events: Vec<crate::common::types::Event>,
 }
 
 /// Sink consumes messages from the pipeline

@@ -173,8 +173,10 @@ impl Audit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Notify {
     /// Notification name/type
+    #[serde(default = "default_notify_name")]
     pub name: String,
     /// Notification severity
+    #[serde(default)]
     pub severity: Severity,
     /// Notification message
     pub message: String,
@@ -182,7 +184,16 @@ pub struct Notify {
     #[serde(default)]
     pub labels: HashMap<String, String>,
     /// Timestamp in milliseconds
+    #[serde(default = "default_timestamp")]
     pub timestamp: i64,
+}
+
+fn default_notify_name() -> String {
+    "notification".to_string()
+}
+
+fn default_timestamp() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 impl Notify {
@@ -193,7 +204,7 @@ impl Notify {
             severity,
             message: message.into(),
             labels: HashMap::new(),
-            timestamp: chrono::Utc::now().timestamp_millis(),
+            timestamp: default_timestamp(),
         }
     }
 
@@ -366,5 +377,21 @@ mod tests {
         assert_eq!(parsed.severity, Severity::Critical);
         assert_eq!(parsed.message, "Critical alert");
         assert_eq!(parsed.labels.get("region"), Some(&"us-east".to_string()));
+    }
+
+    #[test]
+    fn test_notify_defaults_serde() {
+        // Test with minimal fields (only message)
+        let json = serde_json::json!({
+            "message": "minimal notification"
+        });
+
+        let notify: Notify = serde_json::from_value(json).unwrap();
+
+        assert_eq!(notify.message, "minimal notification");
+        assert_eq!(notify.name, "notification"); // Default name
+        assert_eq!(notify.severity, Severity::Info); // Default severity
+        assert!(notify.timestamp > 0); // Default timestamp
+        assert!(notify.labels.is_empty()); // Default labels
     }
 }

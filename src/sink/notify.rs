@@ -1380,6 +1380,7 @@ impl NotifySinkInner {
             labels.insert("outcome".to_string(), "silenced".to_string());
             return Ok(SinkDecision {
                 labels: Some(labels),
+                events: vec![],
             });
         }
 
@@ -1406,21 +1407,53 @@ impl Sink for NotifySink {
     async fn process(&self, msg: SharedMessage) -> Result<SinkDecision> {
         // Filter by min_severity if configured
         if let Some(min_severity) = self.inner.min_severity {
-            let msg_severity = parse_notify(&msg)
-                .map(|n| n.severity)
-                .unwrap_or(Severity::Info);
+            let (msg_severity, parse_error) =
+                match serde_json::from_value::<Notify>(msg.payload.clone()) {
+                    Ok(n) => (n.severity, None),
+                    Err(e) => (Severity::Info, Some(e)),
+                };
+
             if severity_rank(msg_severity) < severity_rank(min_severity) {
-                tracing::info!(
-                    sink_id = %self.inner.id,
-                    msg_severity = ?msg_severity,
-                    min_severity = ?min_severity,
-                    "Notification dropped: severity below threshold"
-                );
                 let mut labels = HashMap::new();
                 labels.insert("outcome".to_string(), "dropped".to_string());
                 labels.insert("reason".to_string(), "severity".to_string());
+
+                let mut events = vec![];
+
+                if let Some(err) = parse_error {
+                    tracing::warn!(
+                        sink_id = %self.inner.id,
+                        error = %err,
+                        msg_severity = ?msg_severity,
+                        min_severity = ?min_severity,
+                        "Notification dropped: parsing failed, defaulted to Info severity"
+                    );
+                    labels.insert("error".to_string(), err.to_string());
+
+                    // Emit system event for visibility
+                    events.push(
+                        crate::common::types::Event::new(
+                            "notify_parse_error",
+                            serde_json::json!({
+                                "error": err.to_string(),
+                                "sink_id": self.inner.id,
+                                "raw_payload": msg.payload
+                            }),
+                        )
+                        .with_severity(Severity::Warning),
+                    );
+                } else {
+                    tracing::info!(
+                        sink_id = %self.inner.id,
+                        msg_severity = ?msg_severity,
+                        min_severity = ?min_severity,
+                        "Notification dropped: severity below threshold"
+                    );
+                }
+
                 return Ok(SinkDecision {
                     labels: Some(labels),
+                    events,
                 });
             }
         }
@@ -1446,8 +1479,20 @@ impl Sink for NotifySink {
                 let mut labels = HashMap::new();
                 labels.insert("outcome".to_string(), "delayed".to_string());
                 labels.insert("delay_ms".to_string(), delay_ms.to_string());
+
+                let event = crate::common::types::Event::new(
+                    "notify_delayed",
+                    serde_json::json!({
+                        "sink_id": self.inner.id,
+                        "delay_ms": delay_ms,
+                        "reason": "active_window"
+                    }),
+                )
+                .with_severity(Severity::Info);
+
                 Ok(SinkDecision {
                     labels: Some(labels),
+                    events: vec![event],
                 })
             }
         }
