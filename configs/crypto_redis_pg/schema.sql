@@ -33,9 +33,10 @@ CREATE TABLE IF NOT EXISTS system_audits (
 );
 
 CREATE TABLE IF NOT EXISTS system_dlq (
-  id UUID PRIMARY KEY,
+  id BIGSERIAL PRIMARY KEY,
+  message_id UUID NOT NULL,
   source_node TEXT NOT NULL,
-  val_timestamp BIGINT NOT NULL,
+  timestamp BIGINT NOT NULL,
   correlation_id UUID,
   chain_depth INTEGER NOT NULL,
   tags JSONB NOT NULL DEFAULT '{}',

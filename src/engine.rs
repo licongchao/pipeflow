@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::common::message::{Message, SharedMessage};
-use crate::common::types::{Audit, Event};
+use crate::common::types::{Audit, Event, Severity};
 use crate::config::Config;
 use crate::error::Result;
 use crate::sink::Sink;
@@ -772,12 +772,13 @@ impl Engine {
                                             let event = Event::new(
                                                 "sink_error",
                                                 serde_json::json!({
-                                                    "node_id": sink_id_clone,
-                                                    "node_type": "sink",
                                                     "error": error_msg,
                                                     "message_id": msg.meta.id.to_string(),
                                                 }),
-                                            );
+                                            )
+                                            .with_severity(Severity::Error)
+                                            .with_label("node_id", &sink_id_clone)
+                                            .with_label("node_type", "sink");
                                             let _ = channels.event.send(event).await;
                                         }
 
@@ -1029,11 +1030,12 @@ impl Engine {
                                 let event = Event::new(
                                     "source_error",
                                     serde_json::json!({
-                                        "node_id": source_id,
-                                        "node_type": "source",
-                                        "error": e,
+                                        "error": e.to_string(),
                                     }),
-                                );
+                                )
+                                .with_severity(Severity::Error)
+                                .with_label("node_id", &source_id)
+                                .with_label("node_type", "source");
                                 let _ = channels.event.send(event).await;
                             }
                             break;

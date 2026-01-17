@@ -14,7 +14,7 @@ pipeline:
         urls:
           - name: "fng"
             url: "https://api.alternative.me/fng/"
-        schedule: "20 * * * *"
+        schedule: "55 * * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null

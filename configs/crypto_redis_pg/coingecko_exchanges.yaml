@@ -15,7 +15,7 @@ pipeline:
             url: "https://api.coingecko.com/api/v3/exchanges?per_page=10"
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
-        schedule: "15 * * * *"
+        schedule: "55 * * * *"
 
   # ---------------------------------------------------------------------------
   # Transforms: Normalize exchange metrics

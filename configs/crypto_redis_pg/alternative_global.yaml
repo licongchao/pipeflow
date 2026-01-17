@@ -14,7 +14,7 @@ pipeline:
         urls:
           - name: "global"
             url: "https://api.alternative.me/v2/global/"
-        schedule: "20 * * * *"
+        schedule: "55 * * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null

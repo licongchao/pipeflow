@@ -253,10 +253,22 @@ impl SplitStep {
     /// Create a new split step from configuration
     pub fn new(config: SplitStepConfig) -> Result<Self> {
         let mode = match (&config.source, &config.fields, &config.outputs) {
-            // Mode 1: Array iteration (source + fields)
+            // Mode 1: Array iteration (source + fields, with optional defaults)
             (Some(source), Some(fields), None) => {
                 let source_path = CompiledPath::compile(source)?;
-                let compiled_fields = CompiledFields::compile(fields, true)?;
+
+                // Merge defaults with fields if present
+                let final_fields = if let Some(defaults) = &config.defaults {
+                    let mut merged = defaults.clone();
+                    for (k, v) in fields {
+                        merged.insert(k.clone(), v.clone());
+                    }
+                    merged
+                } else {
+                    fields.clone()
+                };
+
+                let compiled_fields = CompiledFields::compile(&final_fields, true)?;
                 CompiledSplitMode::ArrayIteration {
                     source: source_path,
                     fields: compiled_fields,
@@ -888,5 +900,96 @@ mod tests {
 
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].payload["active"], true);
+    }
+
+    // ========== Array Iteration with Defaults Tests ==========
+
+    #[test]
+    fn test_split_array_with_defaults() {
+        let config = SplitStepConfig {
+            source: Some("$.items".into()),
+            fields: Some(
+                [
+                    ("name".into(), SplitFieldValue::String("$.name".into())),
+                    ("value".into(), SplitFieldValue::String("$.value".into())),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            outputs: None,
+            defaults: Some(
+                [
+                    (
+                        "category".into(),
+                        SplitFieldValue::String("crypto_exchanges".into()),
+                    ),
+                    ("source".into(), SplitFieldValue::String("coingecko".into())),
+                    ("unit".into(), SplitFieldValue::String("BTC".into())),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        };
+
+        let step = SplitStep::new(config).unwrap();
+        let msg = make_msg(json!({
+            "items": [
+                {"name": "Binance", "value": 95861.95},
+                {"name": "Bybit", "value": 18270.53}
+            ]
+        }));
+
+        let results = step.process(msg).unwrap();
+
+        assert_eq!(results.len(), 2);
+
+        // First result should have defaults merged
+        assert_eq!(results[0].payload["name"], "Binance");
+        assert_eq!(results[0].payload["value"], 95861.95);
+        assert_eq!(results[0].payload["category"], "crypto_exchanges");
+        assert_eq!(results[0].payload["source"], "coingecko");
+        assert_eq!(results[0].payload["unit"], "BTC");
+
+        // Second result should also have defaults merged
+        assert_eq!(results[1].payload["name"], "Bybit");
+        assert_eq!(results[1].payload["value"], 18270.53);
+        assert_eq!(results[1].payload["category"], "crypto_exchanges");
+        assert_eq!(results[1].payload["source"], "coingecko");
+        assert_eq!(results[1].payload["unit"], "BTC");
+    }
+
+    #[test]
+    fn test_split_array_fields_override_defaults() {
+        let config = SplitStepConfig {
+            source: Some("$.items".into()),
+            fields: Some(
+                [
+                    ("name".into(), SplitFieldValue::String("$.name".into())),
+                    // Override default unit
+                    ("unit".into(), SplitFieldValue::String("USD".into())),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            outputs: None,
+            defaults: Some(
+                [
+                    ("category".into(), SplitFieldValue::String("metrics".into())),
+                    ("unit".into(), SplitFieldValue::String("BTC".into())),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+        };
+
+        let step = SplitStep::new(config).unwrap();
+        let msg = make_msg(json!({"items": [{"name": "test"}]}));
+
+        let results = step.process(msg).unwrap();
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].payload["name"], "test");
+        assert_eq!(results[0].payload["category"], "metrics"); // From defaults
+        assert_eq!(results[0].payload["unit"], "USD"); // Overridden by fields
     }
 }

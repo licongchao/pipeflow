@@ -156,12 +156,12 @@ pipeline:
         connection: "${POSTGRES_URL:-postgres://pipeflow:pipeflow@127.0.0.1:5432/pipeflow}"
         table: system_dlq
         columns:
-          - name: id
+          - name: message_id
             from: "$.meta.id"
             type: uuid
           - name: source_node
             from: "$.meta.source_node"
-          - name: val_timestamp
+          - name: timestamp
             from: "$.meta.timestamp"
             type: bigint
           - name: correlation_id

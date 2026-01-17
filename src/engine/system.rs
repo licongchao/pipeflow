@@ -55,12 +55,13 @@ pub async fn route_error_to_system(
     let event = Event::new(
         format!("{}_error", node_type),
         serde_json::json!({
-            "node_id": node_id,
-            "node_type": node_type,
             "error": error,
             "message_id": msg.meta.id.to_string(),
         }),
-    );
+    )
+    .with_severity(Severity::Error)
+    .with_label("node_id", node_id)
+    .with_label("node_type", node_type);
     let _ = channels.event.send(event).await;
 
     if should_route_to_dlq(msg) {
@@ -79,12 +80,12 @@ pub async fn route_overflow_to_system(
     let event = Event::new(
         "buffer_overflow",
         serde_json::json!({
-            "node_id": node_id,
-            "node_type": node_type,
             "dropped_count": dropped_count,
         }),
     )
-    .with_severity(Severity::Critical);
+    .with_severity(Severity::Critical)
+    .with_label("node_id", node_id)
+    .with_label("node_type", node_type);
     let _ = channels.event.send(event).await;
 }
 
