@@ -14,10 +14,9 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | `source_http_server.yaml`    | HTTP webhook input with console output.               |
 | `source_file.yaml`           | Read lines from a file and print them to the console. |
 | `source_sql.yaml`            | Poll a SQLite database and print each row.            |
-| `feature_dlq_consumer.yaml`  | Consume system DLQ and write to file.                 |
 | `source_redis.yaml`          | Redis GET polling with SET + TTL output.              |
 | `sink_notify.yaml`           | Route system notifications to notify sinks.           |
-| `feature_system_config.yaml` | System configuration (DLQ, Event logs, Rotation).     |
+| `feature_system_config.yaml` | System configuration (DLQ routing, Event logs, Rotation). |
 
 ### Intermediate
 
@@ -27,7 +26,7 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | `pipeline_complex.yaml` | Multi-source fan-out to multiple sinks demonstrating DAG topology.            |
 | `sink_sql.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT.               |
 | `transform_window.yaml` | Window aggregation (time/count based) example.                                |
-| `transform_split.yaml`  | Split transform example (1-to-N message splitting).                           |
+| `transform_split.yaml`  | Split transform example (array/static outputs + defaults).                    |
 
 ### Advanced / Real-World
 

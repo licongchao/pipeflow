@@ -42,10 +42,11 @@ Used in value expressions to access message metadata fields.
 - **Available fields**:
   - `$META.id` → Message UUID (string)
   - `$META.timestamp` → Unix timestamp in milliseconds (number)
-  - `$META.source_node` → Source node ID (string)
-  - `$META.correlation_id` → Correlation UUID if set (string or null)
-  - `$META.chain_depth` → Processing chain depth (number)
-  - `$META.tags.{key}` → Custom tag value (string or null)
+- `$META.source_node` → Source node ID (string)
+- `$META.correlation_id` → Correlation UUID if set (string or null)
+- `$META.chain_depth` → Processing chain depth (number)
+- `$META.ttl` → Source TTL value if set (string or number, null when missing)
+- `$META.tags.{key}` → Custom tag value (string or null)
 - **Examples**:
   - `from: "$META.source_node"` → Get source node ID
   - `from: "Source: {{ $META.source_node }}"` → In templates

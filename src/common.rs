@@ -9,3 +9,6 @@ pub mod message;
 #[cfg(feature = "database")]
 pub(crate) mod sql;
 pub mod types;
+
+#[cfg(feature = "database")]
+pub use sql::PgPoolRegistry;

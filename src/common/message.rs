@@ -1,6 +1,7 @@
 //! Message types for the pipeline
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -35,6 +36,9 @@ pub struct MessageMeta {
     /// Custom key-value tags
     #[serde(default)]
     pub tags: HashMap<String, String>,
+    /// Optional TTL value from source config (string or number)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<Value>,
 }
 
 impl Message {
@@ -56,6 +60,7 @@ impl Message {
                 correlation_id: Some(self.meta.id),
                 chain_depth: self.meta.chain_depth.saturating_add(1),
                 tags: HashMap::new(),
+                ttl: self.meta.ttl.clone(),
             },
             payload,
         }
@@ -78,6 +83,7 @@ impl MessageMeta {
             correlation_id: None,
             chain_depth: 0,
             tags: HashMap::new(),
+            ttl: None,
         }
     }
 
@@ -119,6 +125,7 @@ mod tests {
         let mut original = Message::new("src1", serde_json::json!({"data": 1}));
         // Add a tag to ensure it is NOT inherited by default
         original.meta.tags.insert("key".into(), "val".into());
+        original.meta.ttl = Some(serde_json::json!("60s"));
         let original_id = original.meta.id;
 
         // First derivation
@@ -132,6 +139,7 @@ mod tests {
             derived.meta.tags.is_empty(),
             "Tags should not be inherited by default in derive()"
         );
+        assert_eq!(derived.meta.ttl, original.meta.ttl);
 
         // Second derivation (verifying chain depth increments)
         let derived2 = derived.derive("src3", serde_json::json!({}));
@@ -185,5 +193,6 @@ mod tests {
             serde_json::from_str(json).expect("Should deserialize with default tags");
         assert!(msg.meta.tags.is_empty());
         assert!(msg.meta.correlation_id.is_none());
+        assert!(msg.meta.ttl.is_none());
     }
 }

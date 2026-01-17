@@ -1,6 +1,7 @@
 //! Source trait and implementations
 
 use async_trait::async_trait;
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -36,6 +37,7 @@ pub struct MessageSender {
     inner: broadcast::Sender<SharedMessage>,
     on_send: Option<SendHook>,
     on_audit: Option<AuditHook>,
+    ttl: Option<Value>,
 }
 
 impl MessageSender {
@@ -45,6 +47,7 @@ impl MessageSender {
             inner,
             on_send,
             on_audit: None,
+            ttl: None,
         }
     }
 
@@ -54,8 +57,22 @@ impl MessageSender {
         self
     }
 
+    /// Set the TTL to attach to outgoing messages.
+    pub fn with_ttl(mut self, ttl: Option<Value>) -> Self {
+        self.ttl = ttl;
+        self
+    }
+
     /// Send a message and invoke the hook on success.
     pub fn send(&self, msg: SharedMessage) -> Result<usize> {
+        let mut msg = msg;
+        if let Some(ttl) = &self.ttl {
+            let meta = &mut Arc::make_mut(&mut msg).meta;
+            if meta.ttl.is_none() {
+                meta.ttl = Some(ttl.clone());
+            }
+        }
+
         let message_id = msg.meta.id.to_string();
         let result = self
             .inner

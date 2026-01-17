@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: coingecko_prices_api_usd
       type: http_client
+      ttl: "120s"
       config:
         urls:
           - name: "markets"
@@ -18,6 +19,7 @@ pipeline:
         interval: "60s"
     - id: coingecko_prices_api_btc
       type: http_client
+      ttl: 120
       config:
         urls:
           - name: "eth_btc"

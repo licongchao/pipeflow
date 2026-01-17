@@ -38,7 +38,7 @@ use tokio::sync::Mutex;
 use tracing::info;
 
 use crate::common::message::SharedMessage;
-use crate::common::sql::SqlPool;
+use crate::common::sql::{PgPoolRegistry, SqlPool};
 use crate::error::{Error, Result};
 use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
@@ -165,8 +165,15 @@ pub struct SqlSink {
 }
 
 impl SqlSink {
-    /// Create a new SQL sink from configuration
-    pub async fn new(id: impl Into<String>, config: SqlSinkConfig) -> Result<Self> {
+    /// Create a new SQL sink from configuration.
+    ///
+    /// For PostgreSQL, the `pg_registry` is used to share connection pools
+    /// across multiple sinks with the same connection URL.
+    pub async fn new(
+        id: impl Into<String>,
+        config: SqlSinkConfig,
+        pg_registry: &mut PgPoolRegistry,
+    ) -> Result<Self> {
         let id = id.into();
 
         if config.columns.is_empty() {
@@ -183,8 +190,14 @@ impl SqlSink {
             validate_column_ident(&col.name)?;
         }
 
-        // Connect to database using shared connection logic
-        let pool = SqlPool::connect(config.driver, &config.connection).await?;
+        // Connect to database
+        let pool = match config.driver {
+            SqlDriver::Sqlite => SqlPool::connect_sqlite(&config.connection).await?,
+            SqlDriver::Postgres => {
+                let pg_pool = pg_registry.get_or_create(&config.connection).await?;
+                SqlPool::Postgres(pg_pool)
+            }
+        };
 
         // Build insert SQL
         let column_names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();

@@ -42,10 +42,11 @@ Pipeflow 支持多种变量语法，在不同阶段进行处理：
 - **可用字段**:
   - `$META.id` → 消息 UUID (字符串)
   - `$META.timestamp` → Unix 时间戳 (毫秒, 数字)
-  - `$META.source_node` → 源节点 ID (字符串)
-  - `$META.correlation_id` → 关联 UUID（如果设置）(字符串或 null)
-  - `$META.chain_depth` → 处理链深度 (数字)
-  - `$META.tags.{key}` → 自定义标签值 (字符串或 null)
+- `$META.source_node` → 源节点 ID (字符串)
+- `$META.correlation_id` → 关联 UUID（如果设置）(字符串或 null)
+- `$META.chain_depth` → 处理链深度 (数字)
+- `$META.ttl` → 源 TTL 值（如果设置）(字符串或数字，缺失为 null)
+- `$META.tags.{key}` → 自定义标签值 (字符串或 null)
 - **示例**:
   - `from: "$META.source_node"` → 获取源节点 ID
   - `from: "Source: {{ $META.source_node }}"` → 在模板中使用

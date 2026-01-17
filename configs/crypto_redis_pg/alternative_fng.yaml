@@ -10,11 +10,12 @@ pipeline:
   sources:
     - id: alternative_fng_api
       type: http_client
+      ttl: "30m"
       config:
         urls:
           - name: "fng"
             url: "https://api.alternative.me/fng/"
-        schedule: "55 * * * *"
+        schedule: "*/20 * * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null

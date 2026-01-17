@@ -74,14 +74,5 @@ Error::transform("message")  // Transform processing errors
 
 ## Testing
 
-```bash
-cargo test --all-features              # Full test suite
-cargo test --lib                       # Unit tests only
-cargo test --test http_to_file_test    # Single integration test
-```
-
-Integration tests are in `tests/`, using:
-
-- `wiremock` for HTTP mocking
-- `tempfile` for isolated file operations
-- `common.rs` for shared test utilities
+See [CLAUDE.md](../CLAUDE.md) for test commands and conventions. Integration tests live in
+`tests/` with shared helpers in `tests/common.rs`.

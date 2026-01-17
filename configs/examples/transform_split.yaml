@@ -1,7 +1,19 @@
-# Example: Split transform (array + static outputs).
+# Example: Split transform (array + static outputs + defaults).
 # Requires: --features http-server
 # Run: pipeflow run configs/examples/transform_split.yaml
 # Docs: docs/configuration/TRANSFORMS.md#split-step
+#
+# Example payload:
+# {
+#   "timestamp": 1234567890,
+#   "hostname": "server-01",
+#   "cpu": 80,
+#   "memory": 60,
+#   "items": [
+#     {"name": "Item A", "price": 12.5},
+#     {"name": "Item B", "price": 9.9}
+#   ]
+# }
 
 pipeline:
   sources:
@@ -29,13 +41,16 @@ pipeline:
       steps:
         - type: split
           config:
+            defaults:
+              host: "$.hostname"
+              unit: "count"
+              timestamp: "$.timestamp"
             outputs:
               - metric: "cpu_usage"
                 value: "$.cpu"
-                host: "$.hostname"
               - metric: "mem_usage"
                 value: "$.memory"
-                host: "$.hostname"
+                unit: "percent"
 
   sinks:
     - id: file_out

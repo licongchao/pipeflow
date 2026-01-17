@@ -24,7 +24,9 @@
 | `url`   | —      | Redis 连接 URL                        |
 | `key`   | —      | 键映射 (`from` 或 `value`)            |
 | `value` | —      | 值映射 (`from` 或 `value`)            |
-| `ttl`   | —      | `SETEX` 的可选 TTL (例如 `30s`, `5m`) |
+| `ttl`   | —      | `SETEX` 的可选 TTL (例如 `30s`, `5m`, `120`); `0` 表示不设置过期 |
+
+`ttl` 也支持动态对象：`ttl: { from: "$META.ttl", default: "24h" }`。
 
 ## Notify Sink (通知汇)
 

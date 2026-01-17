@@ -30,6 +30,12 @@ system:
   # System sinks (DLQ/Event/Audit) will write to subdirectories here.
   data_dir: "data"
 
+  # Database connection pool configuration
+  # PostgreSQL sinks with the same connection URL will share a single pool.
+  database:
+    postgres:
+      max_connections: 10 # Default: 5
+
   # System built-in sink configuration (DLQ/Event/Audit)
   # By default, files are written to subdirectories in 'data_dir'.
   # Each sink supports: enabled and rotation options.
@@ -185,10 +191,10 @@ pipeline:
       config:
         url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
         ttl:
-          from: "{{ $.META.tags.interval }}"
+          from: "$META.ttl"
           default: "24h"
         key:
-          from: "{{ $.category }}:{{ $.name }}:{{ $.unit }}:{{ $.source }}"
+          from: "{{ $.category }}:{{ $.unit }}:{{ $.name }}:{{ $.source }}"
         value:
           from: "$"
 
@@ -205,6 +211,7 @@ pipeline:
             from: "$.unit"
           - name: value
             from: "$.value"
+            type: numeric
           - name: category
             from: "$.category"
           - name: source
@@ -219,21 +226,21 @@ pipeline:
             from: "$.tags"
             type: jsonb
 
-    # - id: telegram_alert
-    #   type: notify
-    #   config:
-    #     provider: telegram
-    #     bot_token: "${TELEGRAM_BOT_TOKEN}"
-    #     chat_id: "${TELEGRAM_CHAT_ID}"
-    #     parse_mode: "HTML"
-    #     min_severity: warning # Only send warning level and above
-    #     silence:
-    #       key: "{{ $.name }}"
-    #     message: |
-    #       <b>🔔 Crypto Alert</b>
+    - id: telegram_alert
+      type: notify
+      config:
+        provider: telegram
+        bot_token: "${TELEGRAM_BOT_TOKEN}"
+        chat_id: "${TELEGRAM_CHAT_ID}"
+        parse_mode: "HTML"
+        min_severity: warning # Only send warning level and above
+        silence:
+          key: "{{ $.name }}"
+        message: |
+          <b>🔔 Crypto Alert</b>
 
-    #       <b>Severity</b>: <code>{{ $.severity }}</code>
+          <b>Severity</b>: <code>{{ $.severity }}</code>
 
-    #       {{ $.message }}
+          {{ $.message }}
 
-    #       <b>Time</b>: <code>{{ $.alert_time }}</code>
+          <b>Time</b>: <code>{{ $.alert_time }}</code>

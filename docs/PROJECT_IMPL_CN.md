@@ -73,14 +73,5 @@ Error::transform("message")  // Transform 处理错误
 
 ## 测试
 
-```bash
-cargo test --all-features              # 完整测试套件
-cargo test --lib                       # 仅单元测试
-cargo test --test http_to_file_test    # 单个集成测试
-```
-
-集成测试位于 `tests/` 目录，使用：
-
-- `wiremock` 进行 HTTP 模拟
-- `tempfile` 进行隔离的文件操作
-- `common.rs` 提供共享测试工具
+测试命令和规范详见 [CLAUDE.md](../CLAUDE.md)。集成测试位于 `tests/`，共享工具在
+`tests/common.rs`。

@@ -36,26 +36,13 @@ CLAUDE.md ─────────────► Development guidelines, cod
 
 1. **[README.md](../README.md)** - Installation, quick start, CLI commands
 2. **[configuration/INDEX.md](configuration/INDEX.md)** - Complete configuration reference
-3. **[configs/examples/](../configs/examples/)** - Working pipeline examples
+3. **[configs/examples/README.md](../configs/examples/README.md)** - Working pipeline examples
 
 ### Developers (Contributors)
 
 1. **[CLAUDE.md](../CLAUDE.md)** - Code style, patterns, build commands
 2. **[DESIGN.md](DESIGN.md)** - Architecture and design rationale
 3. **[PROJECT_IMPL.md](PROJECT_IMPL.md)** - Module overview
-
-## Feature Documentation
-
-| Feature           | Config Reference                                                        | Example                                                            |
-| ----------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| HTTP Polling      | [configuration/SOURCES.md#http-client-source](configuration/SOURCES.md) | [source_http_poll.yaml](../configs/examples/source_http_poll.yaml)         |
-| HTTP Server       | [configuration/SOURCES.md#http-server-source](configuration/SOURCES.md) | [source_http_server.yaml](../configs/examples/source_http_server.yaml)     |
-| File Source       | [configuration/SOURCES.md#file-source](configuration/SOURCES.md)        | [source_file.yaml](../configs/examples/source_file.yaml)                   |
-| Filtering         | [configuration/TRANSFORMS.md](configuration/TRANSFORMS.md)              | [sink_file.yaml](../configs/examples/sink_file.yaml)                       |
-| Field Remapping   | [configuration/TRANSFORMS.md](configuration/TRANSFORMS.md)              | [sink_file.yaml](../configs/examples/sink_file.yaml)                       |
-| Windowing         | [configuration/TRANSFORMS.md](configuration/TRANSFORMS.md)              | [transform_window.yaml](../configs/examples/transform_window.yaml)         |
-| Dead Letter Queue | [DESIGN.md#dlq](DESIGN.md)                                              | [feature_dlq_consumer.yaml](../configs/examples/feature_dlq_consumer.yaml) |
-| Notifications     | [configuration/SINKS.md#notify-sink](configuration/SINKS.md)            | [sink_notify.yaml](../configs/examples/sink_notify.yaml)                   |
 
 ## Translations
 

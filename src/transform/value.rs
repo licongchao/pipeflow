@@ -78,6 +78,8 @@ pub enum MetaField {
     CorrelationId,
     /// Chain depth counter
     ChainDepth,
+    /// Optional TTL value (string or number)
+    Ttl,
     /// Tag value from tags map
     Tag(String),
 }
@@ -93,6 +95,7 @@ impl MetaField {
             "source_node" => Some(Self::SourceNode),
             "correlation_id" => Some(Self::CorrelationId),
             "chain_depth" => Some(Self::ChainDepth),
+            "ttl" => Some(Self::Ttl),
             s if s.starts_with("tags.") => {
                 let key = s.strip_prefix("tags.")?;
                 if key.is_empty() {
@@ -117,6 +120,7 @@ impl MetaField {
                 .map(|id| Value::String(id.to_string()))
                 .unwrap_or(Value::Null),
             Self::ChainDepth => Value::Number(msg.meta.chain_depth.into()),
+            Self::Ttl => msg.meta.ttl.clone().unwrap_or(Value::Null),
             Self::Tag(key) => msg
                 .meta
                 .tags
@@ -128,7 +132,7 @@ impl MetaField {
 
     /// Returns true if this field may be missing (returns null)
     pub fn is_optional(&self) -> bool {
-        matches!(self, Self::CorrelationId | Self::Tag(_))
+        matches!(self, Self::CorrelationId | Self::Ttl | Self::Tag(_))
     }
 }
 
@@ -229,7 +233,7 @@ impl ValueSource {
             let field = MetaField::parse(path).ok_or_else(|| {
                 Error::config(format!(
                     "Invalid metadata field: '{}'. Valid fields: id, timestamp, source_node, \
-                     correlation_id, chain_depth, tags.<key>",
+                     correlation_id, chain_depth, ttl, tags.<key>",
                     path
                 ))
             })?;
@@ -345,7 +349,7 @@ impl ValueSource {
             let field = MetaField::parse(path).ok_or_else(|| {
                 Error::config(format!(
                     "Invalid metadata field in template: '{}'. Valid fields: id, timestamp, \
-                     source_node, correlation_id, chain_depth, tags.<key>",
+                     source_node, correlation_id, chain_depth, ttl, tags.<key>",
                     path
                 ))
             })?;
@@ -582,6 +586,7 @@ mod tests {
             Some(MetaField::CorrelationId)
         );
         assert_eq!(MetaField::parse("chain_depth"), Some(MetaField::ChainDepth));
+        assert_eq!(MetaField::parse("ttl"), Some(MetaField::Ttl));
         assert_eq!(
             MetaField::parse("tags.my_key"),
             Some(MetaField::Tag("my_key".to_string()))
@@ -595,7 +600,8 @@ mod tests {
 
     #[test]
     fn test_meta_field_evaluate() {
-        let msg = make_msg(json!({})).with_tag("my_tag", "tag_value");
+        let mut msg = make_msg(json!({})).with_tag("my_tag", "tag_value");
+        msg.meta.ttl = Some(json!(120));
 
         // Test all meta fields
         let id = MetaField::Id.evaluate(&msg);
@@ -613,11 +619,19 @@ mod tests {
         let depth = MetaField::ChainDepth.evaluate(&msg);
         assert_eq!(depth, json!(0));
 
+        let ttl = MetaField::Ttl.evaluate(&msg);
+        assert_eq!(ttl, json!(120));
+
         let tag = MetaField::Tag("my_tag".to_string()).evaluate(&msg);
         assert_eq!(tag, json!("tag_value"));
 
         let missing_tag = MetaField::Tag("missing".to_string()).evaluate(&msg);
         assert_eq!(missing_tag, Value::Null);
+
+        let mut missing_ttl_msg = make_msg(json!({}));
+        missing_ttl_msg.meta.ttl = None;
+        let missing_ttl = MetaField::Ttl.evaluate(&missing_ttl_msg);
+        assert_eq!(missing_ttl, Value::Null);
     }
 
     #[test]
@@ -626,6 +640,12 @@ mod tests {
         let source = ValueSource::compile(Some("$META.source_node"), None).unwrap();
         let msg = make_msg(json!({}));
         assert_eq!(source.resolve(&msg), json!("test_source"));
+
+        // Test $META.ttl
+        let source = ValueSource::compile(Some("$META.ttl"), None).unwrap();
+        let mut msg = make_msg(json!({}));
+        msg.meta.ttl = Some(json!("60s"));
+        assert_eq!(source.resolve(&msg), json!("60s"));
 
         // Test $META.tags.key (replaces $TAG:key)
         let source = ValueSource::compile(Some("$META.tags.my_tag"), None).unwrap();
@@ -711,6 +731,9 @@ mod tests {
 
         let meta_corr = ValueSource::compile(Some("$META.correlation_id"), None).unwrap();
         assert!(meta_corr.should_skip_null()); // Optional
+
+        let meta_ttl = ValueSource::compile(Some("$META.ttl"), None).unwrap();
+        assert!(meta_ttl.should_skip_null()); // Optional
 
         let meta_tag = ValueSource::compile(Some("$META.tags.key"), None).unwrap();
         assert!(meta_tag.should_skip_null()); // Optional

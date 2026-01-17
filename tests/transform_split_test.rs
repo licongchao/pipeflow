@@ -183,3 +183,93 @@ pipeline:
     assert_eq!(msg2["payload"]["value"], 60);
     assert_eq!(msg2["payload"]["host"], "server-01");
 }
+
+/// Scenario: Split Defaults
+///
+/// Verifies that defaults are merged into each output and can be overridden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_split_defaults() {
+    let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
+    let input_path = temp_dir.path().join("input.json");
+    let output_path = temp_dir.path().join("output.jsonl");
+
+    let input_payload = serde_json::json!({
+        "timestamp": 1234567890,
+        "metrics": {
+            "a": 100,
+            "b": 99.9
+        }
+    });
+    std::fs::write(&input_path, serde_json::to_string(&input_payload).unwrap())
+        .expect("Failed to write input file");
+
+    let yaml = format!(
+        r#"
+pipeline:
+  sources:
+    - id: input
+      type: file
+      config:
+        path: "{input_path}"
+        format: json
+        mode: oneshot
+  transforms:
+    - id: split_defaults
+      inputs: [input]
+      outputs: [out]
+      steps:
+        - type: split
+          config:
+            defaults:
+              unit: "count"
+              source: "test_data"
+              timestamp: "$.timestamp"
+            outputs:
+              - name: "metric_a"
+                value: "$.metrics.a"
+              - name: "metric_b"
+                value: "$.metrics.b"
+                unit: "percent"
+  sinks:
+    - id: out
+      type: file
+      config:
+        path: "{output_path}"
+"#,
+        input_path = input_path.display(),
+        output_path = output_path.display()
+    );
+
+    let (shutdown_tx, engine_handle) = common::run_engine(&yaml).await;
+    let lines = common::wait_for_lines(&output_path, 2, Duration::from_secs(5)).await;
+
+    let _ = shutdown_tx.send(());
+    let _ = engine_handle.await;
+
+    let mut metrics = Vec::new();
+    for line in lines {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+            metrics.push(val);
+        }
+    }
+    assert_eq!(metrics.len(), 2, "Should have 2 output metrics");
+
+    let find_metric = |name: &str| {
+        metrics
+            .iter()
+            .find(|v| v["payload"]["name"] == name)
+            .cloned()
+    };
+
+    let m_a = find_metric("metric_a").expect("metric_a not found");
+    assert_eq!(m_a["payload"]["value"], 100);
+    assert_eq!(m_a["payload"]["unit"], "count");
+    assert_eq!(m_a["payload"]["source"], "test_data");
+    assert_eq!(m_a["payload"]["timestamp"], 1234567890);
+
+    let m_b = find_metric("metric_b").expect("metric_b not found");
+    assert_eq!(m_b["payload"]["value"], 99.9);
+    assert_eq!(m_b["payload"]["unit"], "percent");
+    assert_eq!(m_b["payload"]["source"], "test_data");
+    assert_eq!(m_b["payload"]["timestamp"], 1234567890);
+}

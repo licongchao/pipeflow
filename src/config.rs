@@ -7,6 +7,7 @@ use std::time::Duration;
 use chrono::NaiveTime;
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
 
 use crate::error::{Error, Result};
 
@@ -161,6 +162,7 @@ impl Config {
         self.system.sinks.merge(&other.system.sinks);
         self.system.notify.merge(&other.system.notify);
         self.system.api.merge(&other.system.api);
+        self.system.database.merge(&other.system.database);
 
         // Merge pipeline config
         self.pipeline.sources.extend(other.pipeline.sources);
@@ -267,6 +269,9 @@ impl Config {
                     "Source '{}' has output_buffer_size of 0 (must be greater than 0)",
                     source.id
                 )));
+            }
+            if let Some(ttl) = &source.ttl {
+                validate_source_ttl(&source.id, ttl)?;
             }
             if !ids.insert(source.id.as_str()) {
                 return Err(Error::config(format!("Duplicate source ID: {}", source.id)));
@@ -561,6 +566,10 @@ pub struct SystemConfig {
     /// API server configuration
     #[serde(default)]
     pub api: SystemApiConfig,
+
+    /// Database connection pool configuration
+    #[serde(default)]
+    pub database: SystemDatabaseConfig,
 }
 
 impl SystemConfig {
@@ -641,6 +650,43 @@ impl SystemApiConfig {
         }
         if other.bind.is_some() {
             self.bind = other.bind.clone();
+        }
+    }
+}
+
+/// System-level database configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemDatabaseConfig {
+    /// PostgreSQL connection pool configuration
+    #[serde(default)]
+    pub postgres: PostgresPoolConfig,
+}
+
+impl SystemDatabaseConfig {
+    /// Merge another system database config into this one.
+    pub fn merge(&mut self, other: &SystemDatabaseConfig) {
+        self.postgres.merge(&other.postgres);
+    }
+}
+
+/// PostgreSQL connection pool configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PostgresPoolConfig {
+    /// Maximum number of connections in the pool (default: 5)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<u32>,
+}
+
+impl PostgresPoolConfig {
+    /// Get max connections with fallback to default (5)
+    pub fn max_connections(&self) -> u32 {
+        self.max_connections.unwrap_or(5)
+    }
+
+    /// Merge another postgres pool config into this one.
+    pub fn merge(&mut self, other: &PostgresPoolConfig) {
+        if other.max_connections.is_some() {
+            self.max_connections = other.max_connections;
         }
     }
 }
@@ -836,6 +882,57 @@ fn parse_notify_active_window_time(label: &str, value: &str) -> Result<NaiveTime
     })
 }
 
+fn validate_source_ttl(source_id: &str, ttl: &JsonValue) -> Result<()> {
+    match ttl {
+        JsonValue::String(s) => {
+            if s.trim().is_empty() {
+                return Err(Error::config(format!(
+                    "Source '{}' ttl must be non-empty",
+                    source_id
+                )));
+            }
+        }
+        JsonValue::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if i < 0 {
+                    return Err(Error::config(format!(
+                        "Source '{}' ttl must be >= 0",
+                        source_id
+                    )));
+                }
+            } else if n.as_u64().is_some() {
+                // valid unsigned integer
+            } else if let Some(f) = n.as_f64() {
+                if !f.is_finite() || f < 0.0 {
+                    return Err(Error::config(format!(
+                        "Source '{}' ttl must be a non-negative number",
+                        source_id
+                    )));
+                }
+                if f.fract() != 0.0 {
+                    return Err(Error::config(format!(
+                        "Source '{}' ttl must be whole seconds (use string durations for sub-second)",
+                        source_id
+                    )));
+                }
+            } else {
+                return Err(Error::config(format!(
+                    "Source '{}' ttl must be a valid number",
+                    source_id
+                )));
+            }
+        }
+        _ => {
+            return Err(Error::config(format!(
+                "Source '{}' ttl must be a string or number",
+                source_id
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 /// Source configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceConfig {
@@ -844,6 +941,9 @@ pub struct SourceConfig {
     /// Source type
     #[serde(rename = "type")]
     pub source_type: String,
+    /// Optional TTL attached to message metadata ($META.ttl)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<JsonValue>,
     /// Broadcast output buffer size (overrides system setting)
     #[serde(default)]
     pub output_buffer_size: Option<usize>,

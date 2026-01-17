@@ -152,9 +152,13 @@ fn build_step(
     }
 }
 
+#[cfg(feature = "database")]
+use crate::common::PgPoolRegistry;
+
 pub(crate) async fn build_sink(
     config: &crate::config::SinkConfig,
     system: &crate::config::SystemConfig,
+    #[cfg(feature = "database")] pg_registry: &mut PgPoolRegistry,
 ) -> Result<Arc<dyn Sink>> {
     use crate::sink::blackhole::BlackholeSink;
 
@@ -182,7 +186,7 @@ pub(crate) async fn build_sink(
             {
                 use crate::sink::sql::{SqlSink, SqlSinkConfig};
                 let cfg: SqlSinkConfig = parse_node_config(&config.config, "sql")?;
-                Ok(Arc::new(SqlSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
+                Ok(Arc::new(SqlSink::new(&config.id, cfg, pg_registry).await?) as Arc<dyn Sink>)
             }
             #[cfg(not(feature = "database"))]
             {

@@ -1,4 +1,4 @@
-# Example: System config (system sinks + rotation).
+# Example: System config (system sinks + rotation + DLQ routing).
 # Run: pipeflow run configs/examples/feature_system_config.yaml
 # Docs: docs/configuration/SYSTEM.md
 
@@ -19,7 +19,7 @@ system:
 
 pipeline:
   sources:
-    - id: problematic_source
+    - id: api_poller
       type: http_client
       config:
         urls:
@@ -29,9 +29,20 @@ pipeline:
 
   transforms:
     - id: passthrough
-      inputs: [problematic_source]
-      outputs: [console_out]
+      inputs: [api_poller]
+      outputs: [main_output]
+    - id: dlq_to_sinks
+      inputs: [source::system::dlq]
+      outputs: [dlq_output, dlq_console]
 
   sinks:
-    - id: console_out
+    - id: main_output
       type: console
+    - id: dlq_output
+      type: file
+      config:
+        path: "./data/dlq_messages.jsonl"
+    - id: dlq_console
+      type: console
+      config:
+        format: json

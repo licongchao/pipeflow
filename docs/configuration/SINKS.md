@@ -24,7 +24,9 @@
 | `url`     | —       | Redis connection URL                        |
 | `key`     | —       | Key mapping (`from` or `value`)             |
 | `value`   | —       | Value mapping (`from` or `value`)           |
-| `ttl`     | —       | Optional TTL for `SETEX` (e.g. `30s`, `5m`) |
+| `ttl`     | —       | Optional TTL for `SETEX` (e.g. `30s`, `5m`, `120`); `0` disables expiration |
+
+`ttl` can also be a dynamic object: `ttl: { from: "$META.ttl", default: "24h" }`.
 
 ## Notify Sink
 

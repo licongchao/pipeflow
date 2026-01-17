@@ -195,9 +195,19 @@ impl Engine {
         }
 
         // Build sinks
+        #[cfg(feature = "database")]
+        let mut pg_registry =
+            crate::common::PgPoolRegistry::new(self.config.system.database.postgres.clone());
+
         for i in 0..self.config.pipeline.sinks.len() {
             let sink_config = &self.config.pipeline.sinks[i];
-            let sink = build_sink(sink_config, &self.config.system).await?;
+            let sink = build_sink(
+                sink_config,
+                &self.config.system,
+                #[cfg(feature = "database")]
+                &mut pg_registry,
+            )
+            .await?;
             let id = sink_config.id.clone();
             self.sinks.insert(id, sink);
         }
@@ -320,6 +330,10 @@ impl Engine {
             let metrics = Arc::clone(&self.metrics);
             let send_hook: SendHook = Arc::new(move || metrics.record_sent());
             let mut sender = MessageSender::new(sender, Some(send_hook));
+            let source_ttl = source_config_map
+                .get(source_id.as_str())
+                .and_then(|cfg| cfg.ttl.clone());
+            sender = sender.with_ttl(source_ttl);
 
             // Add audit hook if system channels are available
             // Skip audit hooks for system sources to avoid feedback loops

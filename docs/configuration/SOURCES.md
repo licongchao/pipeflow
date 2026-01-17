@@ -2,6 +2,14 @@
 
 [中文](SOURCES_CN.md)
 
+## Common Source Options
+
+| Parameter | Default | Description |
+| --------- | ------- | ----------- |
+| `ttl`     | —       | Optional TTL value (string or number) attached to `$META.ttl` for downstream use; `0` disables expiration |
+
+These fields live alongside `id` and `type` (not inside `config`).
+
 ## File Source
 
 | Parameter  | Default | Description                              |

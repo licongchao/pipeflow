@@ -1,0 +1,95 @@
+# =============================================================================
+# Crypto Price Alerting Pipeline: Redis, Coingecko
+# =============================================================================
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Source: Fetch multiple keys from Redis in one batch (MGET)
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: redis_coingecko_crypto_prices
+      type: redis
+      config:
+        url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
+        # Fetch all these keys in a single MGET call
+        keys:
+          - "crypto_price:USD:bnb:coingecko"
+          - "crypto_price:USD:btc:coingecko"
+          - "crypto_price:USD:eth:coingecko"
+          - "crypto_price:BTC:bnb:coingecko"
+          - "crypto_price:BTC:eth:coingecko"
+          - "crypto_price:USD:sol:coingecko"
+        interval: "60s"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Check thresholds
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: check_coingecko_crypto_prices_thresholds
+      inputs: [redis_coingecko_crypto_prices]
+      outputs: [telegram_alert]
+      steps:
+        # 1. Split the MGET result (object) into individual messages
+        #    and inject the specific thresholds for each key.
+        - type: split
+          config:
+            outputs:
+              - name: "BTC/USD"
+                value: "$.crypto_price:USD:btc:coingecko.value" # Extract value from JSON stored in Redis
+                symbol: "BTC"
+                currency: "USD"
+                threshold_low: 8700
+                threshold_high: 9500
+
+              - name: "ETH/USD"
+                value: "$.crypto_price:USD:eth:coingecko.value"
+                symbol: "ETH"
+                currency: "USD"
+                threshold_low: 3000
+                threshold_high: 3300
+
+              - name: "ETH/BTC"
+                value: "$.crypto_price:BTC:eth:coingecko.value"
+                symbol: "ETH"
+                currency: "BTC"
+                threshold_low: 0.034
+                threshold_high: 0.035
+
+              - name: "BNB/BTC"
+                value: "$.crypto_price:BTC:bnb:coingecko.value"
+                symbol: "BNB"
+                currency: "BTC"
+                threshold_low: 0.0094
+                threshold_high: 0.01
+
+        # 2. Filter out missing values (in case Redis key didn't exist)
+        - type: filter
+          config:
+            field: "$.value"
+            operator: ge
+            value: 0
+
+        # 3. Check if outside range (Value < Low OR Value > High)
+        - type: compute
+          config:
+            expression: "($.value < $.threshold_low) || ($.value > $.threshold_high)"
+            output: "$.is_outside"
+
+        # 4. Filter: Keep only validity violations
+        - type: filter
+          config:
+            field: "$.is_outside"
+            operator: eq
+            value: true
+
+        # 5. Format the alert message
+        - type: remap
+          config:
+            mappings:
+              - to: "$.message"
+                from: "ALERT: {{ $.symbol }}/{{ $.currency }} price {{ $.value }} is outside range [{{ $.threshold_low }}, {{ $.threshold_high }}]"
+              - to: "$.severity"
+                value: "warning"
+              - to: "$.alert_time"
+                value: "$NOW"
+            keep_unmapped: true

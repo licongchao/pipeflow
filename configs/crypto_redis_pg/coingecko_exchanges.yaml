@@ -9,13 +9,14 @@ pipeline:
   sources:
     - id: coingecko_exchanges_api
       type: http_client
+      ttl: "30m"
       config:
         urls:
           - name: "exchanges"
             url: "https://api.coingecko.com/api/v3/exchanges?per_page=10"
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
-        schedule: "55 * * * *"
+        schedule: "*/20 * * * *"
 
   # ---------------------------------------------------------------------------
   # Transforms: Normalize exchange metrics

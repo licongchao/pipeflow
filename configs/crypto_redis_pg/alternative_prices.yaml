@@ -10,6 +10,7 @@ pipeline:
   sources:
     - id: alternative_prices_api
       type: http_client
+      ttl: "120s"
       config:
         urls:
           - name: "btc"
