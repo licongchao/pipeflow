@@ -70,13 +70,16 @@ pub async fn route_error_to_system(
     }
 }
 
-/// Route a buffer overflow event to system channels (Event with Critical severity).
+/// Route a buffer overflow event to system channels (Event + Audit).
+///
+/// Records both an Event (Critical severity) and an Audit (failure) for consistency.
 pub async fn route_overflow_to_system(
     channels: &SystemChannels,
     node_id: &str,
     node_type: &str,
     dropped_count: u64,
 ) {
+    // 1. Record Event (Critical severity for buffer overflow)
     let event = Event::new(
         "buffer_overflow",
         serde_json::json!({
@@ -87,6 +90,16 @@ pub async fn route_overflow_to_system(
     .with_label("node_id", node_id)
     .with_label("node_type", node_type);
     let _ = channels.event.send(event).await;
+
+    // 2. Record Audit (failure, consistent with error handling)
+    let mut audit = Audit::new(node_id, node_type, "buffer_overflow").failure(
+        0,
+        format!("{} messages dropped due to buffer overflow", dropped_count),
+    );
+    audit
+        .labels
+        .insert("dropped_count".to_string(), dropped_count.to_string());
+    let _ = channels.audit.send(audit).await;
 }
 
 pub fn build_system_source(

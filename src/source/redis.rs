@@ -354,9 +354,17 @@ impl Source for RedisSource {
         let mut conn = self.connect().await?;
 
         match self.mode {
-            RedisReadMode::Oneshot => {
-                let _ = self.fetch_and_send(&mut conn, &sender).await?;
-            }
+            RedisReadMode::Oneshot => match self.fetch_and_send(&mut conn, &sender).await {
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        source_id = %self.id,
+                        error = %e,
+                        "Redis fetch failed"
+                    );
+                    sender.report_error(&e.to_string());
+                }
+            },
             RedisReadMode::Poll => {
                 if let Some(ref schedule) = self.schedule {
                     loop {
@@ -382,8 +390,17 @@ impl Source for RedisSource {
                                 break;
                             }
                             _ = tokio::time::sleep(delay) => {
-                                if !self.fetch_and_send(&mut conn, &sender).await? {
-                                    break;
+                                match self.fetch_and_send(&mut conn, &sender).await {
+                                    Ok(true) => {}
+                                    Ok(false) => break, // No subscribers
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            source_id = %self.id,
+                                            error = %e,
+                                            "Redis fetch failed, will retry on next schedule"
+                                        );
+                                        sender.report_error(&e.to_string());
+                                    }
                                 }
                             }
                         }
@@ -404,8 +421,17 @@ impl Source for RedisSource {
                             break;
                         }
                         _ = interval.tick() => {
-                            if !self.fetch_and_send(&mut conn, &sender).await? {
-                                break;
+                            match self.fetch_and_send(&mut conn, &sender).await {
+                                Ok(true) => {}
+                                Ok(false) => break, // No subscribers
+                                Err(e) => {
+                                    tracing::warn!(
+                                        source_id = %self.id,
+                                        error = %e,
+                                        "Redis fetch failed, will retry on next interval"
+                                    );
+                                    sender.report_error(&e.to_string());
+                                }
                             }
                         }
                     }

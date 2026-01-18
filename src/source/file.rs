@@ -349,6 +349,7 @@ impl FileSource {
                                 error = %e,
                                 "Failed to get file metadata, will retry"
                             );
+                            sender.report_error(&format!("Failed to get file metadata: {}", e));
                             continue;
                         }
                     };
@@ -384,6 +385,7 @@ impl FileSource {
                                     error = %e,
                                     "Failed to reopen file, will retry"
                                 );
+                                sender.report_error(&format!("Failed to reopen file: {}", e));
                                 continue;
                             }
                         }

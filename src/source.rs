@@ -31,12 +31,17 @@ pub type SendHook = Arc<dyn Fn() + Send + Sync>;
 /// Audit hook for sending audit records when a source emits a message.
 pub type AuditHook = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// Error hook for reporting source errors to the system channel.
+/// Called with error message when a source encounters an error.
+pub type ErrorHook = Arc<dyn Fn(String) + Send + Sync>;
+
 /// Sender wrapper that allows metric hooks without changing source behavior.
 #[derive(Clone)]
 pub struct MessageSender {
     inner: broadcast::Sender<SharedMessage>,
     on_send: Option<SendHook>,
     on_audit: Option<AuditHook>,
+    on_error: Option<ErrorHook>,
     ttl: Option<Value>,
 }
 
@@ -47,6 +52,7 @@ impl MessageSender {
             inner,
             on_send,
             on_audit: None,
+            on_error: None,
             ttl: None,
         }
     }
@@ -61,6 +67,23 @@ impl MessageSender {
     pub fn with_ttl(mut self, ttl: Option<Value>) -> Self {
         self.ttl = ttl;
         self
+    }
+
+    /// Set the error hook for this sender.
+    pub fn with_error_hook(mut self, hook: ErrorHook) -> Self {
+        self.on_error = Some(hook);
+        self
+    }
+
+    /// Report an error through the error hook.
+    ///
+    /// This is used by sources to report fetch/read errors to the system
+    /// event and audit channels, ensuring consistent error handling across
+    /// source/transform/sink.
+    pub fn report_error(&self, error: &str) {
+        if let Some(ref hook) = self.on_error {
+            hook(error.to_string());
+        }
     }
 
     /// Send a message and invoke the hook on success.

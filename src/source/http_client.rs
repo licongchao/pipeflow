@@ -588,6 +588,7 @@ impl HttpClientSource {
                         error = %e,
                         "HTTP fetch failed, will retry on next interval"
                     );
+                    sender.report_error(&e.to_string());
                 }
             }
         }

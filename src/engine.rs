@@ -17,7 +17,7 @@ use crate::config::Config;
 use crate::error::Result;
 use crate::sink::{Sink, SinkDecision};
 use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
-use crate::source::{AuditHook, MessageSender, SendHook, Source};
+use crate::source::{AuditHook, ErrorHook, MessageSender, SendHook, Source};
 use crate::transform::Transform;
 
 mod build;
@@ -367,6 +367,41 @@ impl Engine {
                     }
                 });
                 sender = sender.with_audit_hook(audit_hook);
+
+                // Add error hook for source errors (matching transform/sink behavior)
+                let event_sender = channels.event.clone();
+                let audit_sender_for_error = channels.audit.clone();
+                let source_id_for_error = source_id.clone();
+                let operation_for_error = source_config_map
+                    .get(source_id.as_str())
+                    .map(|cfg| cfg.source_type.as_str())
+                    .unwrap_or("source")
+                    .to_string();
+                let metrics_for_error = Arc::clone(&self.metrics);
+
+                let error_hook: ErrorHook = Arc::new(move |error_msg: String| {
+                    // 1. Record failure Audit (consistent with transform/sink)
+                    let audit = Audit::new(&source_id_for_error, "source", &operation_for_error)
+                        .failure(0, &error_msg);
+                    if audit_sender_for_error.try_send(audit).is_err() {
+                        tracing::debug!(
+                            source_id = %source_id_for_error,
+                            "Audit record dropped: channel full"
+                        );
+                    }
+
+                    // 2. Record Event (consistent with transform/sink)
+                    let event =
+                        Event::new("source_error", serde_json::json!({ "error": error_msg }))
+                            .with_severity(Severity::Warning) // Use Warning since source will retry
+                            .with_label("node_id", &source_id_for_error)
+                            .with_label("node_type", "source");
+                    let _ = event_sender.try_send(event);
+
+                    // 3. Record metrics
+                    metrics_for_error.record_error();
+                });
+                sender = sender.with_error_hook(error_hook);
             }
 
             let shutdown_rx = self.shutdown_tx.subscribe();
@@ -819,12 +854,9 @@ impl Engine {
                                         }
                                     }
 
-                                    // Send audit record for successful write (only if not an audit sink)
-                                    if !consumes_audit
-                                        && !consumes_event
-                                        && !consumes_dlq
-                                        && let Some(ref channels) = dlq_sender
-                                    {
+                                    // Send audit record for successful write
+                                    // Only skip if this is an audit sink (to avoid feedback loops)
+                                    if !consumes_audit && let Some(ref channels) = dlq_sender {
                                         let mut audit =
                                             Audit::new(&sink_id_clone, "sink", &operation)
                                                 .with_message_id(&message_id)
