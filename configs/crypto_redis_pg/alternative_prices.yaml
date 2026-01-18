@@ -10,7 +10,7 @@ pipeline:
   sources:
     - id: alternative_prices_api
       type: http_client
-      ttl: "120s"
+      ttl: "360s"
       config:
         urls:
           - name: "btc"
@@ -21,7 +21,7 @@ pipeline:
             url: "https://api.alternative.me/v2/ticker/solana/?structure=array"
           - name: "bnb"
             url: "https://api.alternative.me/v2/ticker/binancecoin/?structure=array"
-        interval: "60s"
+        interval: "180s"
         expect_body:
           path: "$.metadata.error"
           eq: null
@@ -49,7 +49,7 @@ pipeline:
                 to: "$.timestamp"
               - from: "crypto_price"
                 to: "$.category"
-              - from: "alternative.me"
+              - from: "alternativeme"
                 to: "$.source"
               - from: "$.data[0].symbol"
                 to: "$.tags.symbol"

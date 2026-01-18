@@ -1,0 +1,56 @@
+# =============================================================================
+# Global Crypto Metrics Pipeline (CoinMarketCap)
+# =============================================================================
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Global Metrics API
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: cmc_global_api
+      type: http_client
+      ttl: "2h"
+      config:
+        urls:
+          - name: "global"
+            url: "https://pro-api.coinmarketcap.com/v1/global-metrics/quotes/latest"
+        headers:
+          X-CMC_PRO_API_KEY: "${CMC_API_KEY}"
+        schedule: "25 * * * *"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Extract and Normalize
+  # ---------------------------------------------------------------------------
+  transforms:
+    - id: normalize_cmc_global_metric
+      inputs: [cmc_global_api]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        - type: split
+          config:
+            defaults:
+              category: "crypto_market"
+              source: "coinmarketcap"
+              node: "$META.source_node"
+              timestamp: "$META.timestamp"
+            outputs:
+              - name: "active_cryptocurrencies"
+                value: "$.data.active_cryptocurrencies"
+                unit: "count"
+              - name: "active_exchanges"
+                value: "$.data.active_exchanges"
+                unit: "count"
+
+              - name: "total_market_cap"
+                value: "$.data.quote.USD.total_market_cap"
+                unit: "USD"
+              - name: "total_volume_24h"
+                value: "$.data.quote.USD.total_volume_24h"
+                unit: "USD"
+
+              - name: "btc_market_cap_percent"
+                value: "$.data.btc_dominance"
+                unit: "percent"
+              - name: "eth_market_cap_percent"
+                value: "$.data.eth_dominance"
+                unit: "percent"

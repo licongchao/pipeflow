@@ -9,17 +9,17 @@ pipeline:
   sources:
     - id: coingecko_prices_api_usd
       type: http_client
-      ttl: "120s"
+      ttl: "240s"
       config:
         urls:
           - name: "markets"
             url: "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&symbols=btc,eth,sol,bnb"
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
-        interval: "60s"
+        interval: "120s"
     - id: coingecko_prices_api_btc
       type: http_client
-      ttl: 120
+      ttl: "120s"
       config:
         urls:
           - name: "eth_btc"

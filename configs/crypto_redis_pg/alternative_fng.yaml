@@ -10,12 +10,12 @@ pipeline:
   sources:
     - id: alternative_fng_api
       type: http_client
-      ttl: "30m"
+      ttl: "2h"
       config:
         urls:
           - name: "fng"
             url: "https://api.alternative.me/fng/"
-        schedule: "*/20 * * * *"
+        schedule: "1 * * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null
@@ -43,7 +43,7 @@ pipeline:
                 to: "$.timestamp"
               - from: "crypto_market"
                 to: "$.category"
-              - from: "alternative.me"
+              - from: "alternativeme"
                 to: "$.source"
               - from: "$.data[0].value_classification"
                 to: "$.tags.classification"

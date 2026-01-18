@@ -10,14 +10,14 @@ pipeline:
   sources:
     - id: coingecko_global_api
       type: http_client
-      ttl: "30m"
+      ttl: "2h"
       config:
         urls:
           - name: "global"
             url: "https://api.coingecko.com/api/v3/global"
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
-        schedule: "*/20 * * * *"
+        schedule: "2 * * * *"
 
   # ---------------------------------------------------------------------------
   # Transforms: Extract and Normalize

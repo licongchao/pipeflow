@@ -10,12 +10,12 @@ pipeline:
   sources:
     - id: alternative_global_api
       type: http_client
-      ttl: "30m"
+      ttl: "2h"
       config:
         urls:
           - name: "global"
             url: "https://api.alternative.me/v2/global/"
-        schedule: "*/20 * * * *"
+        schedule: "1 * * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null

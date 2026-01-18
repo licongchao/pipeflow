@@ -1,0 +1,52 @@
+# =============================================================================
+# Fear & Greed Index Pipeline (CoinMarketCap)
+# =============================================================================
+
+pipeline:
+  # ---------------------------------------------------------------------------
+  # Sources: Fear & Greed Index API
+  # ---------------------------------------------------------------------------
+  sources:
+    - id: cmc_fng_api
+      type: http_client
+      ttl: "2h"
+      config:
+        urls:
+          - name: "fng"
+            url: "https://pro-api.coinmarketcap.com/v3/fear-and-greed/latest"
+        interval: "1h"
+        headers:
+          X-CMC_PRO_API_KEY: "${CMC_API_KEY}"
+        expect_body:
+          path: "$.status.error_code"
+          eq: "0"
+
+  # ---------------------------------------------------------------------------
+  # Transforms: Normalize FNG data
+  # ---------------------------------------------------------------------------
+  transforms:
+    # Normalize for metrics
+    - id: normalize_cmc_fng_metric
+      inputs: [cmc_fng_api]
+      outputs: [pg_metrics, redis_metrics]
+      steps:
+        - type: remap
+          config:
+            keep_unmapped: false
+            mappings:
+              - from: "fng"
+                to: "$.name"
+              - from: "score"
+                to: "$.unit"
+              - from: "$.data.value"
+                to: "$.value"
+              - from: "$TIMESTAMP"
+                to: "$.timestamp"
+              - from: "crypto_market"
+                to: "$.category"
+              - from: "coinmarketcap"
+                to: "$.source"
+              - from: "$.data.value_classification"
+                to: "$.tags.classification"
+              - from: "$META.source_node"
+                to: "$.tags.node"
