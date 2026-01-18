@@ -12,7 +12,7 @@ BINARY_NAME  := pipeflow
 # =============================================================================
 # PHONY Targets
 # =============================================================================
-.PHONY: all fmt lint lint-rust lint-md check test test-all doc build release clean update help
+.PHONY: all fmt lint lint-rust lint-md check test test-all coverage bench doc build release clean update help
 
 # =============================================================================
 # Development Workflow
@@ -54,7 +54,20 @@ test:                                    ## Run unit tests
 
 test-all:                                ## Run all tests (unit + integration + doc)
 	@echo "Running all tests..."
-	@$(CARGO) test --all-targets --all-features -- --include-ignored
+	@$(CARGO) test --lib --bins --tests --examples --all-features -- --include-ignored
+
+coverage:                                ## Generate test coverage report (requires cargo-llvm-cov)
+	@echo "Generating coverage report..."
+	@if command -v cargo-llvm-cov >/dev/null 2>&1; then \
+		cargo llvm-cov --all-features --html; \
+		echo "Coverage report generated at target/llvm-cov/html/index.html"; \
+	else \
+		echo "cargo-llvm-cov not found. Install it with: cargo install cargo-llvm-cov"; \
+	fi
+
+bench:                                   ## Run performance benchmarks
+	@echo "Running benchmarks..."
+	@$(CARGO) bench
 
 # =============================================================================
 # Documentation

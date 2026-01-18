@@ -542,7 +542,11 @@ fn as_bool(v: &Value) -> Result<bool> {
 fn json_num(n: f64) -> Value {
     serde_json::Number::from_f64(n)
         .map(Value::Number)
-        .unwrap_or(Value::Null) // NaN or infinity becomes null in JSON usually, or use 0? using Null for safety
+        .unwrap_or_else(|| {
+            // NaN or Infinity cannot be represented in JSON
+            tracing::warn!(value = %n, "Compute expression produced NaN or Infinity, using null");
+            Value::Null
+        })
 }
 
 /// Compute step that evaluates mathematical expressions

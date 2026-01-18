@@ -28,6 +28,6 @@ pub trait Transform: Send + Sync {
     ///
     /// Returns:
     /// - `Ok(vec![...])` - emit transformed messages (can be 0, 1, or more)
-    /// - `Err(e)` - transform error (currently logged; DLQ routing is planned but not implemented)
+    /// - `Err(e)` - transform error, message routed to DLQ with error details logged
     async fn process(&self, msg: Message) -> Result<Vec<Message>>;
 }
