@@ -9,6 +9,15 @@ pub enum Error {
     #[error("Configuration error: {0}")]
     Config(String),
 
+    /// Configuration validation error
+    #[error("Config validation failed: {reason}")]
+    ConfigValidation {
+        /// Human-readable validation failure reason.
+        reason: String,
+        /// Optional config field path that triggered the error.
+        field: Option<String>,
+    },
+
     /// Transform processing error
     #[error("Transform error: {0}")]
     Transform(String),
@@ -45,6 +54,14 @@ impl Error {
         Self::Config(msg.into())
     }
 
+    /// Create a configuration validation error
+    pub fn config_validation(reason: impl Into<String>, field: Option<String>) -> Self {
+        Self::ConfigValidation {
+            reason: reason.into(),
+            field,
+        }
+    }
+
     /// Create a transform error
     pub fn transform(msg: impl Into<String>) -> Self {
         Self::Transform(msg.into())
@@ -74,6 +91,17 @@ mod tests {
         assert!(matches!(err, Error::Config(_)));
         assert!(err.to_string().contains("Configuration error"));
         assert!(err.to_string().contains("invalid config"));
+    }
+
+    #[test]
+    fn test_error_config_validation() {
+        let err = Error::config_validation(
+            "system.output_buffer_size must be greater than 0",
+            Some("system.output_buffer_size".to_string()),
+        );
+        assert!(matches!(err, Error::ConfigValidation { .. }));
+        assert!(err.to_string().contains("Config validation failed"));
+        assert!(err.to_string().contains("output_buffer_size"));
     }
 
     #[test]

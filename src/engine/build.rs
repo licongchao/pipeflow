@@ -16,6 +16,25 @@ fn parse_node_config<T: DeserializeOwned>(
         .map_err(|e| Error::config(format!("Invalid {} config: {}", node_type, e)))
 }
 
+macro_rules! feature_gated_build {
+    ($feature:literal, $config:expr, $node_type:literal, $block:block) => {{
+        #[cfg(feature = $feature)]
+        {
+            $block
+        }
+        #[cfg(not(feature = $feature))]
+        {
+            let _ = $config;
+            Err(Error::config(concat!(
+                $node_type,
+                " requires feature '",
+                $feature,
+                "'"
+            )))
+        }
+    }};
+}
+
 pub(crate) fn build_source(
     id: &str,
     source_type: &str,
@@ -23,78 +42,34 @@ pub(crate) fn build_source(
 ) -> Result<Arc<dyn Source>> {
     match source_type {
         "http_client" => {
-            #[cfg(feature = "http-client")]
-            {
+            feature_gated_build!("http-client", config, "Source type 'http_client'", {
                 use crate::source::http_client::{HttpClientConfig, HttpClientSource};
                 let cfg: HttpClientConfig = parse_node_config(config, "http_client")?;
                 Ok(Arc::new(HttpClientSource::new(id, cfg)?))
-            }
-            #[cfg(not(feature = "http-client"))]
-            {
-                let _ = config;
-                Err(Error::config(
-                    "Source type 'http_client' requires feature 'http-client'",
-                ))
-            }
+            })
         }
         "http_server" => {
-            #[cfg(feature = "http-server")]
-            {
+            feature_gated_build!("http-server", config, "Source type 'http_server'", {
                 use crate::source::http_server::{HttpServerConfig, HttpServerSource};
                 let cfg: HttpServerConfig = parse_node_config(config, "http_server")?;
                 Ok(Arc::new(HttpServerSource::new(id, cfg)?))
-            }
-            #[cfg(not(feature = "http-server"))]
-            {
-                let _ = config;
-                Err(Error::config(
-                    "Source type 'http_server' requires feature 'http-server'",
-                ))
-            }
+            })
         }
-        "sql" | "database" => {
-            #[cfg(feature = "database")]
-            {
-                use crate::source::sql::{SqlSource, SqlSourceConfig};
-                let cfg: SqlSourceConfig = parse_node_config(config, "sql")?;
-                Ok(Arc::new(SqlSource::new(id, cfg)?))
-            }
-            #[cfg(not(feature = "database"))]
-            {
-                let _ = config;
-                Err(Error::config(
-                    "Source type 'sql' requires feature 'database'",
-                ))
-            }
-        }
-        "redis" => {
-            #[cfg(feature = "redis")]
-            {
-                use crate::source::redis::{RedisSource, RedisSourceConfig};
-                let cfg: RedisSourceConfig = parse_node_config(config, "redis")?;
-                Ok(Arc::new(RedisSource::new(id, cfg)?))
-            }
-            #[cfg(not(feature = "redis"))]
-            {
-                let _ = config;
-                Err(Error::config(
-                    "Source type 'redis' requires feature 'redis'",
-                ))
-            }
-        }
-        "file" => {
-            #[cfg(feature = "file")]
-            {
-                use crate::source::file::{FileSource, FileSourceConfig};
-                let cfg: FileSourceConfig = parse_node_config(config, "file")?;
-                Ok(Arc::new(FileSource::new(id, cfg)?))
-            }
-            #[cfg(not(feature = "file"))]
-            {
-                let _ = config;
-                Err(Error::config("Source type 'file' requires feature 'file'"))
-            }
-        }
+        "sql" | "database" => feature_gated_build!("database", config, "Source type 'sql'", {
+            use crate::source::sql::{SqlSource, SqlSourceConfig};
+            let cfg: SqlSourceConfig = parse_node_config(config, "sql")?;
+            Ok(Arc::new(SqlSource::new(id, cfg)?))
+        }),
+        "redis" => feature_gated_build!("redis", config, "Source type 'redis'", {
+            use crate::source::redis::{RedisSource, RedisSourceConfig};
+            let cfg: RedisSourceConfig = parse_node_config(config, "redis")?;
+            Ok(Arc::new(RedisSource::new(id, cfg)?))
+        }),
+        "file" => feature_gated_build!("file", config, "Source type 'file'", {
+            use crate::source::file::{FileSource, FileSourceConfig};
+            let cfg: FileSourceConfig = parse_node_config(config, "file")?;
+            Ok(Arc::new(FileSource::new(id, cfg)?))
+        }),
         other => Err(Error::config(format!("Unknown source type: {}", other))),
     }
 }
@@ -168,76 +143,39 @@ pub(crate) async fn build_sink(
             let cfg: ConsoleSinkConfig = parse_node_config(&config.config, "console")?;
             Ok(Arc::new(ConsoleSink::new(&config.id, cfg)) as Arc<dyn Sink>)
         }
-        "file" => {
-            #[cfg(feature = "file")]
-            {
-                use crate::sink::file::{FileSink, FileSinkConfig};
-                let cfg: FileSinkConfig = parse_node_config(&config.config, "file")?;
-                Ok(Arc::new(FileSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
-            }
-            #[cfg(not(feature = "file"))]
-            {
-                Err(Error::config("Sink type 'file' requires feature 'file'"))
-            }
-        }
+        "file" => feature_gated_build!("file", config, "Sink type 'file'", {
+            use crate::sink::file::{FileSink, FileSinkConfig};
+            let cfg: FileSinkConfig = parse_node_config(&config.config, "file")?;
+            Ok(Arc::new(FileSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
+        }),
         "blackhole" => Ok(Arc::new(BlackholeSink::new(&config.id)) as Arc<dyn Sink>),
-        "sql" => {
-            #[cfg(feature = "database")]
-            {
-                use crate::sink::sql::{SqlSink, SqlSinkConfig};
-                let cfg: SqlSinkConfig = parse_node_config(&config.config, "sql")?;
-                Ok(Arc::new(SqlSink::new(&config.id, cfg, pg_registry).await?) as Arc<dyn Sink>)
-            }
-            #[cfg(not(feature = "database"))]
-            {
-                Err(Error::config("Sink type 'sql' requires feature 'database'"))
-            }
-        }
+        "sql" => feature_gated_build!("database", config, "Sink type 'sql'", {
+            use crate::sink::sql::{SqlSink, SqlSinkConfig};
+            let cfg: SqlSinkConfig = parse_node_config(&config.config, "sql")?;
+            Ok(Arc::new(SqlSink::new(&config.id, cfg, pg_registry).await?) as Arc<dyn Sink>)
+        }),
         "http_client" | "http" => {
-            #[cfg(feature = "http-client")]
-            {
+            feature_gated_build!("http-client", config, "Sink type 'http_client'", {
                 use crate::sink::http_client::{HttpClientSink, HttpClientSinkConfig};
                 let cfg: HttpClientSinkConfig = parse_node_config(&config.config, "http_client")?;
                 Ok(Arc::new(HttpClientSink::new(&config.id, cfg)?) as Arc<dyn Sink>)
-            }
-            #[cfg(not(feature = "http-client"))]
-            {
-                Err(Error::config(
-                    "Sink type 'http_client' requires feature 'http-client'",
-                ))
-            }
+            })
         }
-        "redis" => {
-            #[cfg(feature = "redis")]
-            {
-                use crate::sink::redis::{RedisSink, RedisSinkConfig};
-                let cfg: RedisSinkConfig = parse_node_config(&config.config, "redis")?;
-                Ok(Arc::new(RedisSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
-            }
-            #[cfg(not(feature = "redis"))]
-            {
-                Err(Error::config("Sink type 'redis' requires feature 'redis'"))
-            }
-        }
-        "notify" => {
-            #[cfg(feature = "notify")]
-            {
-                use crate::sink::notify::{NotifySink, NotifySinkConfig};
-                let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
-                Ok(Arc::new(NotifySink::new(
-                    &config.id,
-                    cfg,
-                    &system.notify,
-                    system.data_dir(),
-                )?) as Arc<dyn Sink>)
-            }
-            #[cfg(not(feature = "notify"))]
-            {
-                Err(Error::config(
-                    "Sink type 'notify' requires feature 'notify'",
-                ))
-            }
-        }
+        "redis" => feature_gated_build!("redis", config, "Sink type 'redis'", {
+            use crate::sink::redis::{RedisSink, RedisSinkConfig};
+            let cfg: RedisSinkConfig = parse_node_config(&config.config, "redis")?;
+            Ok(Arc::new(RedisSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
+        }),
+        "notify" => feature_gated_build!("notify", config, "Sink type 'notify'", {
+            use crate::sink::notify::{NotifySink, NotifySinkConfig};
+            let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
+            Ok(Arc::new(NotifySink::new(
+                &config.id,
+                cfg,
+                &system.notify,
+                system.data_dir(),
+            )?) as Arc<dyn Sink>)
+        }),
         other => Err(Error::config(format!("Unknown sink type: {}", other))),
     }
 }

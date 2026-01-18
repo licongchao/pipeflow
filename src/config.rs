@@ -11,6 +11,25 @@ use serde_json::Value as JsonValue;
 
 use crate::error::{Error, Result};
 
+macro_rules! merge_option_fields {
+    ($self:ident, $other:ident, $($field:ident),+ $(,)?) => {
+        $(
+            if $other.$field.is_some() {
+                $self.$field = $other.$field.clone();
+            }
+        )+
+    };
+}
+
+macro_rules! config_validation_error {
+    ($reason:expr) => {
+        Error::config_validation($reason, None)
+    };
+    ($field:expr, $reason:expr) => {
+        Error::config_validation($reason, Some($field.to_string()))
+    };
+}
+
 /// Root configuration
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -91,7 +110,7 @@ impl Config {
         });
 
         if let Some(err) = error {
-            return Err(Error::config(format!(
+            return Err(config_validation_error!(format!(
                 "Failed to expand environment variables: {}",
                 err
             )));
@@ -123,7 +142,7 @@ impl Config {
             entries.sort();
 
             if entries.is_empty() {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "No .yaml or .yml files found in directory: {:?}",
                     path
                 )));
@@ -230,19 +249,21 @@ impl Config {
 
     fn validate_inner(&self) -> Result<()> {
         if matches!(self.system.output_buffer_size, Some(0)) {
-            return Err(Error::config(
-                "system.output_buffer_size must be greater than 0",
+            return Err(config_validation_error!(
+                "system.output_buffer_size must be greater than 0"
             ));
         }
         if matches!(self.system.channel_size, Some(0)) {
-            return Err(Error::config("system.channel_size must be greater than 0"));
+            return Err(config_validation_error!(
+                "system.channel_size must be greater than 0"
+            ));
         }
         if let Some(silence) = &self.system.notify.silence
             && let Some(window) = silence.window
             && window.is_zero()
         {
-            return Err(Error::config(
-                "system.notify.silence.window must be greater than 0",
+            return Err(config_validation_error!(
+                "system.notify.silence.window must be greater than 0"
             ));
         }
         if let Some(active_window) = &self.system.notify.active_window {
@@ -265,7 +286,7 @@ impl Config {
         // Collect all node IDs and check for duplicates
         for source in &self.pipeline.sources {
             if matches!(source.output_buffer_size, Some(0)) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Source '{}' has output_buffer_size of 0 (must be greater than 0)",
                     source.id
                 )));
@@ -274,11 +295,14 @@ impl Config {
                 validate_source_ttl(&source.id, ttl)?;
             }
             if !ids.insert(source.id.as_str()) {
-                return Err(Error::config(format!("Duplicate source ID: {}", source.id)));
+                return Err(config_validation_error!(format!(
+                    "Duplicate source ID: {}",
+                    source.id
+                )));
             }
             source_ids.insert(source.id.as_str());
             if system_source_ids.contains(source.id.as_str()) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Source '{}' is reserved for system use",
                     source.id
                 )));
@@ -288,26 +312,26 @@ impl Config {
         let mut transform_ids: HashSet<&str> = HashSet::new();
         for transform in &self.pipeline.transforms {
             if matches!(transform.output_buffer_size, Some(0)) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Transform '{}' has output_buffer_size of 0 (must be greater than 0)",
                     transform.id
                 )));
             }
             if !ids.insert(transform.id.as_str()) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Duplicate transform ID: {}",
                     transform.id
                 )));
             }
             transform_ids.insert(transform.id.as_str());
             if transform.inputs.is_empty() {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Transform '{}' has no inputs defined",
                     transform.id
                 )));
             }
             if transform.outputs.is_empty() {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Transform '{}' has no outputs defined",
                     transform.id
                 )));
@@ -315,11 +339,14 @@ impl Config {
         }
         for sink in &self.pipeline.sinks {
             if !ids.insert(sink.id.as_str()) {
-                return Err(Error::config(format!("Duplicate sink ID: {}", sink.id)));
+                return Err(config_validation_error!(format!(
+                    "Duplicate sink ID: {}",
+                    sink.id
+                )));
             }
             sink_ids.insert(sink.id.as_str());
             if system_sink_ids.contains(sink.id.as_str()) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Sink '{}' is reserved for system use",
                     sink.id
                 )));
@@ -340,7 +367,7 @@ impl Config {
                 let is_transform = transform_ids.contains(input);
 
                 if !is_source && !is_transform {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Transform '{}' references unknown input '{}' (must be source or transform)",
                         transform.id, input
                     )));
@@ -348,7 +375,7 @@ impl Config {
 
                 // Prevent self-reference
                 if input == transform.id {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Transform '{}' cannot reference itself as input",
                         transform.id
                     )));
@@ -368,7 +395,7 @@ impl Config {
                 let is_transform = transform_ids.contains(output);
 
                 if !is_sink && !is_transform {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Transform '{}' references unknown output '{}' (must be sink or transform)",
                         transform.id, output
                     )));
@@ -376,7 +403,7 @@ impl Config {
 
                 // Prevent self-reference
                 if output == transform.id {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Transform '{}' cannot reference itself as output",
                         transform.id
                     )));
@@ -397,7 +424,7 @@ impl Config {
         // Check for unused sources
         for source in &self.pipeline.sources {
             if !used_source_ids.contains(source.id.as_str()) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Source '{}' is not used by any transform",
                     source.id
                 )));
@@ -407,7 +434,7 @@ impl Config {
         // Check for unused sinks
         for sink in &self.pipeline.sinks {
             if !used_sink_ids.contains(sink.id.as_str()) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Sink '{}' is not used by any transform",
                     sink.id
                 )));
@@ -417,7 +444,7 @@ impl Config {
         // Check for unused transforms
         for transform in &self.pipeline.transforms {
             if !used_transform_ids.contains(transform.id.as_str()) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Transform '{}' is not used by any transform or sink",
                     transform.id
                 )));
@@ -460,7 +487,7 @@ impl Config {
 
         for node in nodes {
             if let Some(cycle_node) = Self::dfs_detect_cycle(node, &graph, &mut state) {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Cycle detected in pipeline at node '{}'",
                     cycle_node
                 )));
@@ -642,15 +669,7 @@ impl SystemApiConfig {
 
     /// Merge another system API config into this one.
     pub fn merge(&mut self, other: &SystemApiConfig) {
-        if other.enabled.is_some() {
-            self.enabled = other.enabled;
-        }
-        if other.port.is_some() {
-            self.port = other.port;
-        }
-        if other.bind.is_some() {
-            self.bind = other.bind.clone();
-        }
+        merge_option_fields!(self, other, enabled, port, bind);
     }
 }
 
@@ -685,9 +704,7 @@ impl PostgresPoolConfig {
 
     /// Merge another postgres pool config into this one.
     pub fn merge(&mut self, other: &PostgresPoolConfig) {
-        if other.max_connections.is_some() {
-            self.max_connections = other.max_connections;
-        }
+        merge_option_fields!(self, other, max_connections);
     }
 }
 
@@ -779,21 +796,7 @@ pub struct SystemNotifyActiveWindowConfig {
 
 impl SystemNotifyActiveWindowConfig {
     fn merge(&mut self, other: &SystemNotifyActiveWindowConfig) {
-        if other.start.is_some() {
-            self.start = other.start.clone();
-        }
-        if other.end.is_some() {
-            self.end = other.end.clone();
-        }
-        if other.timezone.is_some() {
-            self.timezone = other.timezone.clone();
-        }
-        if other.days.is_some() {
-            self.days = other.days.clone();
-        }
-        if other.bypass_severity.is_some() {
-            self.bypass_severity = other.bypass_severity;
-        }
+        merge_option_fields!(self, other, start, end, timezone, days, bypass_severity);
     }
 }
 
@@ -810,12 +813,7 @@ pub struct SystemNotifySilenceConfig {
 
 impl SystemNotifySilenceConfig {
     fn merge(&mut self, other: &SystemNotifySilenceConfig) {
-        if other.window.is_some() {
-            self.window = other.window;
-        }
-        if other.key.is_some() {
-            self.key = other.key.clone();
-        }
+        merge_option_fields!(self, other, window, key);
     }
 }
 
@@ -824,13 +822,13 @@ fn validate_notify_active_window(
     config: &SystemNotifyActiveWindowConfig,
 ) -> Result<()> {
     let start = config.start.as_deref().ok_or_else(|| {
-        Error::config(format!(
+        config_validation_error!(format!(
             "{}.start is required when active_window is set",
             label
         ))
     })?;
     let end = config.end.as_deref().ok_or_else(|| {
-        Error::config(format!(
+        config_validation_error!(format!(
             "{}.end is required when active_window is set",
             label
         ))
@@ -839,7 +837,7 @@ fn validate_notify_active_window(
     let start_time = parse_notify_active_window_time(&format!("{}.start", label), start)?;
     let end_time = parse_notify_active_window_time(&format!("{}.end", label), end)?;
     if start_time == end_time {
-        return Err(Error::config(format!(
+        return Err(config_validation_error!(format!(
             "{}.start and {}.end must not be equal",
             label, label
         )));
@@ -847,13 +845,13 @@ fn validate_notify_active_window(
 
     if let Some(tz) = config.timezone.as_deref() {
         if tz.trim().is_empty() {
-            return Err(Error::config(format!(
+            return Err(config_validation_error!(format!(
                 "{}.timezone must be non-empty",
                 label
             )));
         }
         tz.parse::<Tz>().map_err(|e| {
-            Error::config(format!(
+            config_validation_error!(format!(
                 "{}.timezone has invalid value '{}': {}",
                 label, tz, e
             ))
@@ -863,7 +861,10 @@ fn validate_notify_active_window(
     if let Some(days) = config.days.as_ref()
         && days.is_empty()
     {
-        return Err(Error::config(format!("{}.days must not be empty", label)));
+        return Err(config_validation_error!(format!(
+            "{}.days must not be empty",
+            label
+        )));
     }
 
     Ok(())
@@ -872,10 +873,13 @@ fn validate_notify_active_window(
 fn parse_notify_active_window_time(label: &str, value: &str) -> Result<NaiveTime> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(Error::config(format!("{} must be non-empty", label)));
+        return Err(config_validation_error!(format!(
+            "{} must be non-empty",
+            label
+        )));
     }
     NaiveTime::parse_from_str(trimmed, "%H:%M").map_err(|e| {
-        Error::config(format!(
+        config_validation_error!(format!(
             "{} must be in HH:MM format (got '{}'): {}",
             label, value, e
         ))
@@ -886,7 +890,7 @@ fn validate_source_ttl(source_id: &str, ttl: &JsonValue) -> Result<()> {
     match ttl {
         JsonValue::String(s) => {
             if s.trim().is_empty() {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Source '{}' ttl must be non-empty",
                     source_id
                 )));
@@ -895,7 +899,7 @@ fn validate_source_ttl(source_id: &str, ttl: &JsonValue) -> Result<()> {
         JsonValue::Number(n) => {
             if let Some(i) = n.as_i64() {
                 if i < 0 {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Source '{}' ttl must be >= 0",
                         source_id
                     )));
@@ -904,26 +908,26 @@ fn validate_source_ttl(source_id: &str, ttl: &JsonValue) -> Result<()> {
                 // valid unsigned integer
             } else if let Some(f) = n.as_f64() {
                 if !f.is_finite() || f < 0.0 {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Source '{}' ttl must be a non-negative number",
                         source_id
                     )));
                 }
                 if f.fract() != 0.0 {
-                    return Err(Error::config(format!(
+                    return Err(config_validation_error!(format!(
                         "Source '{}' ttl must be whole seconds (use string durations for sub-second)",
                         source_id
                     )));
                 }
             } else {
-                return Err(Error::config(format!(
+                return Err(config_validation_error!(format!(
                     "Source '{}' ttl must be a valid number",
                     source_id
                 )));
             }
         }
         _ => {
-            return Err(Error::config(format!(
+            return Err(config_validation_error!(format!(
                 "Source '{}' ttl must be a string or number",
                 source_id
             )));

@@ -196,7 +196,8 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     engine.build().await.unwrap();
 
-    let node_channels = engine.create_node_channels();
+    let config_maps = super::tasks::ConfigMaps::new(&engine.config);
+    let node_channels = engine.create_node_channels(&config_maps);
 
     // Verify channels created for each source (including system sources) and transforms.
     assert_eq!(node_channels.len(), 6);
@@ -234,7 +235,8 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     engine.build().await.unwrap();
 
-    let node_channels = engine.create_node_channels();
+    let config_maps = super::tasks::ConfigMaps::new(&engine.config);
+    let node_channels = engine.create_node_channels(&config_maps);
 
     assert_eq!(node_channels.len(), 5);
     assert!(node_channels.contains_key("src1"));
@@ -279,7 +281,8 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     engine.build().await.unwrap();
 
-    let node_channels = engine.create_node_channels();
+    let config_maps = super::tasks::ConfigMaps::new(&engine.config);
+    let node_channels = engine.create_node_channels(&config_maps);
 
     // Both sources should have channels created (including system sources) and transforms.
     assert_eq!(node_channels.len(), 6);

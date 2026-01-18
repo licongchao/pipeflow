@@ -15,6 +15,7 @@ pub mod http_client;
 pub mod notify;
 #[cfg(feature = "redis")]
 pub mod redis;
+mod rotation;
 #[cfg(feature = "database")]
 pub mod sql;
 pub mod system;

@@ -5,15 +5,14 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::time::Instant;
-use tokio::fs::{File, OpenOptions};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
+use tokio::fs::OpenOptions;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Mutex;
 use tracing::info;
-use uuid::Uuid;
 
 use crate::common::message::SharedMessage;
 use crate::error::{Error, Result};
+use crate::sink::rotation::{RotatingFileWriter, RotationConfig};
 use crate::sink::{Sink, SinkDecision};
 
 /// Output format for the file sink
@@ -60,6 +59,15 @@ pub struct FileRotationConfig {
     pub max_age_seconds: Option<u64>,
 }
 
+impl From<&FileRotationConfig> for RotationConfig {
+    fn from(config: &FileRotationConfig) -> Self {
+        Self {
+            max_size_bytes: config.max_size_bytes,
+            max_age_seconds: config.max_age_seconds,
+        }
+    }
+}
+
 fn default_append() -> bool {
     true
 }
@@ -67,20 +75,11 @@ fn default_append() -> bool {
 /// File sink that writes messages in the configured format
 pub struct FileSink {
     id: String,
-    writer: Mutex<WriterState>,
+    writer: Mutex<RotatingFileWriter>,
     format: FileFormat,
     /// Track if header has been written (for TSV/CSV)
     header_state: Mutex<HeaderState>,
     include_header: bool,
-    rotation: Option<FileRotationConfig>,
-    path: PathBuf,
-}
-
-#[derive(Debug)]
-struct WriterState {
-    inner: BufWriter<File>,
-    current_size: u64,
-    last_rotation: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -118,7 +117,7 @@ impl FileSink {
         let id = id.into();
         let mode = if config.append { "append" } else { "overwrite" };
         let format = config.format;
-        let writer = BufWriter::new(file);
+        let rotation = config.rotation.as_ref().map(RotationConfig::from);
 
         let mut header_state = HeaderState::default();
         let mut current_size = 0;
@@ -172,123 +171,16 @@ impl FileSink {
             "FileSink created"
         );
 
-        let writer_state = WriterState {
-            inner: writer,
-            current_size,
-            last_rotation: Instant::now(),
-        };
+        let writer =
+            RotatingFileWriter::new(id.clone(), path.clone(), file, rotation, current_size);
 
         Ok(Self {
             id,
-            writer: Mutex::new(writer_state),
+            writer: Mutex::new(writer),
             format,
             header_state: Mutex::new(header_state),
             include_header: config.include_header,
-            rotation: config.rotation,
-            path,
         })
-    }
-
-    async fn rotate(&self, state: &mut WriterState) -> Result<()> {
-        let Some(rotation) = &self.rotation else {
-            return Ok(());
-        };
-
-        let now = Instant::now();
-        let mut should_rotate = false;
-
-        if let Some(max_size) = rotation.max_size_bytes
-            && state.current_size >= max_size
-        {
-            info!(sink_id = %self.id, current_size = state.current_size, max_size, "Rotating file due to size");
-            should_rotate = true;
-        }
-
-        if !should_rotate
-            && let Some(max_age) = rotation.max_age_seconds
-            && now.duration_since(state.last_rotation).as_secs() >= max_age
-        {
-            info!(sink_id = %self.id, age = ?now.duration_since(state.last_rotation), max_age, "Rotating file due to age");
-            should_rotate = true;
-        }
-
-        if !should_rotate {
-            return Ok(());
-        }
-
-        // Perform rotation
-        state
-            .inner
-            .flush()
-            .await
-            .map_err(|e| Error::sink(format!("Failed to flush before rotation: {}", e)))?;
-
-        // We need to close the file to rename it.
-        // Dropping BufWriter closes it, but we receive `&mut WriterState` which holds it.
-        // We can replace it with a temporary one or re-open.
-        // Since we are async, we can't easily "drop" the file inside MutexGuard without replacing it.
-        // But we are going to replace it anyway.
-
-        let timestamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        let new_name = format!(
-            "{}.{}-{}",
-            self.path.to_string_lossy(),
-            timestamp,
-            Uuid::now_v7()
-        );
-        let new_path = PathBuf::from(new_name);
-
-        // Rename current file
-        tokio::fs::rename(&self.path, &new_path)
-            .await
-            .map_err(|e| Error::sink(format!("Failed to rename rotated file: {}", e)))?;
-
-        info!(sink_id = %self.id, old = ?self.path, new = ?new_path, "Rotated file");
-
-        // Re-open original path
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(false) // New file, truncate? No, create_new is false, truncate handles it?
-            .truncate(true) // We want a fresh file at the original path
-            .open(&self.path)
-            .await
-            .map_err(|e| Error::sink(format!("Failed to open new file after rotation: {}", e)))?;
-
-        state.inner = BufWriter::new(file);
-        state.current_size = 0;
-        state.last_rotation = now;
-
-        // Reset header state
-        let mut header_state = self.header_state.lock().await;
-        header_state.written = false;
-        // Keep fields, they are same
-
-        Ok(())
-    }
-}
-
-impl FileSink {
-    /// Write a line to the file with newline and flush
-    async fn write_line(state: &mut WriterState, line: &str) -> Result<()> {
-        state
-            .inner
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| Error::sink(format!("Failed to write to file: {}", e)))?;
-        state
-            .inner
-            .write_all(b"\n")
-            .await
-            .map_err(|e| Error::sink(format!("Failed to write newline: {}", e)))?;
-        state
-            .inner
-            .flush()
-            .await
-            .map_err(|e| Error::sink(format!("Failed to flush file: {}", e)))?;
-
-        state.current_size += line.len() as u64 + 1;
-        Ok(())
     }
 }
 
@@ -323,12 +215,15 @@ impl Sink for FileSink {
                 .map_err(|e| Error::sink(format!("Failed to serialize message: {}", e)))?
         };
 
-        let mut state = self.writer.lock().await;
-
-        self.rotate(&mut state).await?;
+        let mut writer = self.writer.lock().await;
+        let rotated = writer.rotate_if_needed().await?;
+        if rotated {
+            let mut header_state = self.header_state.lock().await;
+            header_state.written = false;
+        }
 
         if let Some(header) = header_line {
-            Self::write_line(&mut state, &header).await?;
+            writer.write_line(&header).await?;
         } else if self.include_header
             && let Some(separator) = separator_for(self.format)
         {
@@ -339,12 +234,12 @@ impl Sink for FileSink {
                 && let Some(ref fields) = header_state.fields
             {
                 let header = format_header(fields, separator);
-                Self::write_line(&mut state, &header).await?;
+                writer.write_line(&header).await?;
                 header_state.written = true;
             }
         }
 
-        Self::write_line(&mut state, &line).await?;
+        writer.write_line(&line).await?;
         tracing::debug!(sink_id = %self.id, "Written message to file");
 
         Ok(SinkDecision::default())

@@ -74,6 +74,12 @@ impl Event {
     }
 }
 
+impl Default for Event {
+    fn default() -> Self {
+        Self::new("", serde_json::Value::Null)
+    }
+}
+
 // ============================================================================
 // Audit data structure
 // ============================================================================
@@ -162,6 +168,12 @@ impl Audit {
     }
 }
 
+impl Default for Audit {
+    fn default() -> Self {
+        Self::new("", "", "")
+    }
+}
+
 // ============================================================================
 // Notify data structure (used by sink::notify for message parsing)
 // ============================================================================
@@ -212,6 +224,12 @@ impl Notify {
     pub fn with_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.labels.insert(key.into(), value.into());
         self
+    }
+}
+
+impl Default for Notify {
+    fn default() -> Self {
+        Self::new(default_notify_name(), Severity::Info, "")
     }
 }
 

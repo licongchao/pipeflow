@@ -2,409 +2,34 @@
 //!
 //! Periodically fetches data from an HTTP endpoint and emits it as messages.
 
-use std::collections::HashMap;
-use std::net::IpAddr;
-use std::str::FromStr;
+mod config;
+mod request;
+mod scheduler;
+
+pub use config::{ExpectBodyConfig, HttpClientConfig, HttpClientEndpointConfig, RetryConfig};
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Local;
 use cron::Schedule;
-use reqwest::Client;
-use reqwest::Url;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use tokio::sync::broadcast;
 
-use crate::common::http::AuthConfig;
 use crate::common::message::{Message, SharedMessage};
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::source::{MessageSender, Source};
-use crate::transform::json_path::CompiledPath;
+use config::CompiledExpectBody;
+use request::{HttpClientEndpoint, HttpRequestor};
+use scheduler::next_schedule_delay;
 
-/// Response body validation configuration
-///
-/// Supports JSONPath-based value checks and keyword search.
-/// At least one validation method must be specified.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct ExpectBodyConfig {
-    /// JSONPath to extract value for comparison
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// Expected value (requires `path`). Use `null` to check for null/missing values.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_explicit_null"
-    )]
-    pub eq: Option<serde_json::Value>,
-    /// Value that must NOT match (requires `path`). Use `null` to check for non-null values.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_explicit_null"
-    )]
-    pub ne: Option<serde_json::Value>,
-    /// Keyword that must exist in response body
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub contains: Option<String>,
-    /// Keyword that must NOT exist in response body
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_contains: Option<String>,
-}
-
-/// Custom deserializer that treats explicit `null` as `Some(Value::Null)` instead of `None`.
-/// This allows distinguishing between "field absent" and "field set to null".
-fn deserialize_explicit_null<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<serde_json::Value>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::Deserialize;
-    // Deserialize as Value first, which will capture null as Value::Null
-    let value = serde_json::Value::deserialize(deserializer)?;
-    // Wrap it in Some, so explicit null becomes Some(Null)
-    Ok(Some(value))
-}
-
-impl ExpectBodyConfig {
-    fn validate(&self) -> Result<()> {
-        let has_path = self.path.is_some();
-        let has_eq_ne = self.eq.is_some() || self.ne.is_some();
-        let has_keyword = self.contains.is_some() || self.not_contains.is_some();
-
-        if !has_path && has_eq_ne {
-            return Err(Error::config(
-                "http_client expect_body requires 'path' when 'eq' or 'ne' is specified",
-            ));
-        }
-
-        if !has_path && !has_keyword {
-            return Err(Error::config(
-                "http_client expect_body requires at least 'path', 'contains', or 'not_contains'",
-            ));
-        }
-
-        if has_path && !has_eq_ne {
-            return Err(Error::config(
-                "http_client expect_body requires 'eq' or 'ne' when 'path' is specified",
-            ));
-        }
-
-        Ok(())
-    }
-}
-
-/// Compiled expect_body for runtime validation
-#[derive(Debug)]
-struct CompiledExpectBody {
-    path: Option<CompiledPath>,
-    eq: Option<serde_json::Value>,
-    ne: Option<serde_json::Value>,
-    contains: Option<String>,
-    not_contains: Option<String>,
-}
-
-impl CompiledExpectBody {
-    fn compile(config: &ExpectBodyConfig) -> Result<Self> {
-        config.validate()?;
-        let path = config
-            .path
-            .as_deref()
-            .map(CompiledPath::compile)
-            .transpose()?;
-        Ok(Self {
-            path,
-            eq: config.eq.clone(),
-            ne: config.ne.clone(),
-            contains: config.contains.clone(),
-            not_contains: config.not_contains.clone(),
-        })
-    }
-
-    fn validate(&self, body_text: &str, payload: &serde_json::Value) -> Result<()> {
-        // Keyword validation
-        if let Some(ref kw) = self.contains
-            && !body_text.contains(kw)
-        {
-            return Err(Error::source(format!(
-                "Response body does not contain expected keyword: {}",
-                kw
-            )));
-        }
-        if let Some(ref kw) = self.not_contains
-            && body_text.contains(kw)
-        {
-            return Err(Error::source(format!(
-                "Response body contains unexpected keyword: {}",
-                kw
-            )));
-        }
-
-        // JSONPath validation
-        if let Some(ref path) = self.path {
-            let actual = path
-                .extract(payload)
-                .cloned()
-                .unwrap_or(serde_json::Value::Null);
-
-            if let Some(ref expected) = self.eq
-                && &actual != expected
-            {
-                return Err(Error::source(format!(
-                    "Response body validation failed: {} expected {:?}, got {:?}",
-                    path, expected, actual
-                )));
-            }
-            if let Some(ref not_expected) = self.ne
-                && &actual == not_expected
-            {
-                return Err(Error::source(format!(
-                    "Response body validation failed: {} should not equal {:?}",
-                    path, not_expected
-                )));
-            }
-        }
-
-        Ok(())
-    }
-}
-
-/// Configuration for the HTTP client source
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct HttpClientEndpointConfig {
-    /// Endpoint name (used for tagging)
-    pub name: String,
-    /// Target URL to poll
-    pub url: String,
-}
-
-/// Configuration for the HTTP client source
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct HttpClientConfig {
-    /// Target URLs to poll
-    #[serde(default)]
-    pub urls: Vec<HttpClientEndpointConfig>,
-    /// Polling interval (e.g., "30s", "5m", "1h")
-    #[serde(default = "default_interval", with = "humantime_serde")]
-    pub interval: Duration,
-    /// Cron schedule for timed runs (e.g., "0 0 * * *" for daily midnight)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<String>,
-    /// HTTP method (GET, POST, etc.)
-    #[serde(default = "default_method")]
-    pub method: String,
-    /// Optional request headers
-    #[serde(default)]
-    pub headers: HashMap<String, String>,
-    /// Max error response body length to include in errors
-    #[serde(default = "default_error_body_limit")]
-    pub error_body_limit: usize,
-    /// Optional authentication configuration
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth: Option<AuthConfig>,
-    /// Expected success status codes (default: accept all 2xx)
-    /// Example: [200, 201] to only accept those specific codes
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expect_status: Option<Vec<u16>>,
-    /// Response body validation via JSONPath or keyword search
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expect_body: Option<ExpectBodyConfig>,
-}
-
-fn default_interval() -> Duration {
-    Duration::from_secs(60)
-}
-
-fn default_method() -> String {
-    "GET".to_string()
-}
-
-fn default_error_body_limit() -> usize {
-    2048
-}
-
-impl Default for HttpClientConfig {
-    fn default() -> Self {
-        Self {
-            urls: Vec::new(),
-            interval: Duration::from_secs(60),
-            schedule: None,
-            method: "GET".to_string(),
-            headers: HashMap::new(),
-            error_body_limit: default_error_body_limit(),
-            auth: None,
-            expect_status: None,
-            expect_body: None,
-        }
-    }
-}
-
-impl HttpClientConfig {
-    fn validate_and_normalize(&mut self) -> Result<Vec<(String, Url)>> {
-        if self.urls.is_empty() {
-            return Err(Error::config(
-                "http_client source requires non-empty 'urls' in config",
-            ));
-        }
-
-        if self.interval.is_zero() {
-            return Err(Error::config(
-                "http_client source requires 'interval' to be > 0",
-            ));
-        }
-
-        self.method = self.method.trim().to_uppercase();
-        if self.method.is_empty() {
-            return Err(Error::config(
-                "http_client source requires non-empty 'method'",
-            ));
-        }
-
-        const SUPPORTED_METHODS: &[&str] = &["GET", "POST", "PUT", "DELETE"];
-        if !SUPPORTED_METHODS.contains(&self.method.as_str()) {
-            return Err(Error::config(format!(
-                "http_client source has unsupported 'method': {}",
-                self.method
-            )));
-        }
-
-        if self.error_body_limit == 0 {
-            return Err(Error::config(
-                "http_client source requires 'error_body_limit' to be > 0",
-            ));
-        }
-
-        // Validate expect_status codes are in valid range
-        if let Some(ref codes) = self.expect_status {
-            if codes.is_empty() {
-                return Err(Error::config(
-                    "http_client expect_status must not be empty if specified",
-                ));
-            }
-            for code in codes {
-                if !(100..=599).contains(code) {
-                    return Err(Error::config(format!(
-                        "http_client expect_status has invalid HTTP status code: {}",
-                        code
-                    )));
-                }
-            }
-        }
-
-        let mut parsed_urls = Vec::with_capacity(self.urls.len());
-        for (idx, entry) in self.urls.iter_mut().enumerate() {
-            let name = entry.name.trim();
-            if name.is_empty() {
-                return Err(Error::config(format!(
-                    "http_client source has empty 'name' in 'urls' at index {}",
-                    idx
-                )));
-            }
-            let url = entry.url.trim();
-            if url.is_empty() {
-                return Err(Error::config(format!(
-                    "http_client source has empty entry in 'urls' at index {}",
-                    idx
-                )));
-            }
-            let parsed = Url::parse(url).map_err(|e| {
-                Error::config(format!(
-                    "http_client source has invalid 'urls' entry: {}",
-                    e
-                ))
-            })?;
-            entry.name = name.to_string();
-            entry.url = url.to_string();
-            parsed_urls.push((entry.name.clone(), parsed));
-        }
-
-        Ok(parsed_urls)
-    }
-
-    fn parse_schedule(&self) -> Result<Option<Schedule>> {
-        let Some(ref schedule) = self.schedule else {
-            return Ok(None);
-        };
-        let normalized = normalize_schedule(schedule);
-        Schedule::from_str(&normalized)
-            .map(Some)
-            .map_err(|e| Error::config(format!("http_client source has invalid 'schedule': {}", e)))
-    }
-
-    fn build_headers(&self) -> Result<HeaderMap> {
-        let mut headers = HeaderMap::new();
-
-        // Default Accept: application/json (can be overridden by user headers)
-        let has_accept = self
-            .headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("accept"));
-        if !has_accept {
-            headers.insert(
-                reqwest::header::ACCEPT,
-                HeaderValue::from_static("application/json"),
-            );
-        }
-
-        for (key, value) in &self.headers {
-            let name = HeaderName::from_bytes(key.as_bytes()).map_err(|e| {
-                Error::config(format!(
-                    "http_client source has invalid header name '{}': {}",
-                    key, e
-                ))
-            })?;
-            let val = HeaderValue::from_str(value).map_err(|e| {
-                // Intentionally do not include the header value to avoid leaking secrets.
-                Error::config(format!(
-                    "http_client source has invalid header value for '{}': {}",
-                    key, e
-                ))
-            })?;
-            headers.insert(name, val);
-        }
-
-        // Apply authentication if configured
-        if let Some(ref auth) = self.auth {
-            auth.apply_to_headers(&mut headers)?;
-        }
-
-        Ok(headers)
-    }
-}
-
-fn normalize_schedule(schedule: &str) -> String {
-    if schedule.split_whitespace().count() == 5 {
-        format!("0 {}", schedule)
-    } else {
-        schedule.to_string()
-    }
-}
-
-/// Per-URL endpoint configuration for HTTP client source
-#[derive(Debug)]
-struct HttpClientEndpoint {
-    name: String,
-    url: Url,
-    client: Client,
-}
 /// HTTP client source that polls an API endpoint
 #[derive(Debug)]
 pub struct HttpClientSource {
     id: String,
     config: HttpClientConfig,
     endpoints: Vec<HttpClientEndpoint>,
-    headers: HeaderMap,
     schedule: Option<Schedule>,
-    expect_status: Option<Vec<u16>>,
-    expect_body: Option<CompiledExpectBody>,
-}
-
-/// Check if a host refers to loopback (localhost or 127.0.0.1/::1).
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    requestor: HttpRequestor,
 }
 
 impl HttpClientSource {
@@ -417,28 +42,7 @@ impl HttpClientSource {
 
         let mut endpoints = Vec::with_capacity(parsed_urls.len());
         for (name, parsed_url) in parsed_urls {
-            // NOTE: reqwest honors HTTP(S)_PROXY env vars by default. In some developer/CI
-            // environments, that can accidentally route loopback (127.0.0.1/localhost)
-            // requests through a proxy and break local integration tests.
-            //
-            // We only bypass proxies for loopback destinations; non-loopback URLs keep
-            // default proxy behavior.
-            let bypass_proxy = parsed_url.host_str().is_some_and(is_loopback_host);
-
-            let mut builder = Client::builder().timeout(Duration::from_secs(30));
-            if cfg!(test) || bypass_proxy {
-                builder = builder.no_proxy();
-            }
-
-            let client = builder
-                .build()
-                .map_err(|e| Error::source(format!("Failed to create HTTP client: {}", e)))?;
-
-            endpoints.push(HttpClientEndpoint {
-                name,
-                url: parsed_url,
-                client,
-            });
+            endpoints.push(HttpClientEndpoint::new(name, parsed_url)?);
         }
 
         // Compile expect_body if configured
@@ -448,126 +52,30 @@ impl HttpClientSource {
             .map(CompiledExpectBody::compile)
             .transpose()?;
 
-        Ok(Self {
-            id: id.into(),
-            expect_status: config.expect_status.clone(),
+        let id = id.into();
+        let requestor = HttpRequestor::new(
+            id.clone(),
+            config.method.clone(),
+            headers,
+            config.expect_status.clone(),
             expect_body,
+            config.error_body_limit,
+        );
+
+        Ok(Self {
             config,
             endpoints,
-            headers,
             schedule,
+            id,
+            requestor,
         })
     }
 
     /// Execute an HTTP request and return the response as JSON
     async fn fetch(&self, endpoint: &HttpClientEndpoint) -> Result<serde_json::Value> {
-        fn truncate_for_error(s: &str, max_chars: usize) -> String {
-            match s.char_indices().nth(max_chars) {
-                Some((idx, _)) => format!("{}...(truncated)", &s[..idx]),
-                None => s.to_string(),
-            }
-        }
-
-        tracing::debug!(
-            source_id = %self.id,
-            method = %self.config.method,
-            url = %endpoint.url,
-            name = %endpoint.name,
-            "Sending HTTP request"
-        );
-
-        let mut request = match self.config.method.as_str() {
-            "GET" => endpoint.client.get(endpoint.url.clone()),
-            "POST" => endpoint.client.post(endpoint.url.clone()),
-            "PUT" => endpoint.client.put(endpoint.url.clone()),
-            "DELETE" => endpoint.client.delete(endpoint.url.clone()),
-            other => unreachable!(
-                "Method '{}' should have been validated at construction",
-                other
-            ),
-        };
-
-        if !self.headers.is_empty() {
-            request = request.headers(self.headers.clone());
-        }
-
-        let response = request.send().await.map_err(|e| {
-            tracing::debug!(
-                source_id = %self.id,
-                method = %self.config.method,
-                url = %endpoint.url,
-                name = %endpoint.name,
-                error = %e,
-                result = "failed",
-                "HTTP request failed to send"
-            );
-            Error::source(format!("HTTP request to {} failed: {}", endpoint.url, e))
-        })?;
-
-        let status = response.status();
-
-        // Status code validation
-        let is_status_ok = match &self.expect_status {
-            Some(codes) => codes.contains(&status.as_u16()),
-            None => status.is_success(),
-        };
-
-        // Get body as text (needed for keyword validation and error messages)
-        let body_text = response
-            .text()
+        self.requestor
+            .fetch(endpoint, self.config.retry.as_ref())
             .await
-            .unwrap_or_else(|e| format!("<failed to read response body: {}>", e));
-
-        if !is_status_ok {
-            let body = truncate_for_error(&body_text, self.config.error_body_limit);
-
-            tracing::debug!(
-                source_id = %self.id,
-                method = %self.config.method,
-                url = %endpoint.url,
-                name = %endpoint.name,
-                status = %status,
-                result = "failed",
-                "HTTP request returned unexpected status"
-            );
-
-            return Err(Error::source(format!(
-                "HTTP request to {} returned status {}: {}",
-                endpoint.url, status, body
-            )));
-        }
-
-        tracing::debug!(
-            source_id = %self.id,
-            method = %self.config.method,
-            url = %endpoint.url,
-            name = %endpoint.name,
-            status = %status,
-            result = "success",
-            "HTTP request succeeded"
-        );
-
-        // Parse JSON
-        let payload: serde_json::Value = serde_json::from_str(&body_text).map_err(|e| {
-            tracing::debug!(
-                source_id = %self.id,
-                url = %endpoint.url,
-                name = %endpoint.name,
-                error = %e,
-                "Failed to parse response as JSON"
-            );
-            Error::source(format!(
-                "Failed to parse response from {} as JSON: {}",
-                endpoint.url, e
-            ))
-        })?;
-
-        // Body validation
-        if let Some(ref expect) = self.expect_body {
-            expect.validate(&body_text, &payload)?;
-        }
-
-        Ok(payload)
     }
 
     /// Fetch data and send it downstream. Returns `false` if the channel is closed.
@@ -578,12 +86,14 @@ impl HttpClientSource {
                 Ok(payload) => batch.push((
                     endpoint.name.clone(),
                     endpoint.url.as_str().to_string(),
+                    request::redact_url(&endpoint.url),
                     payload,
                 )),
                 Err(e) => {
+                    let redacted_url = request::redact_url(&endpoint.url);
                     tracing::warn!(
                         source_id = %self.id,
-                        url = %endpoint.url,
+                        url = %redacted_url,
                         name = %endpoint.name,
                         error = %e,
                         "HTTP fetch failed, will retry on next interval"
@@ -604,7 +114,7 @@ impl HttpClientSource {
             .map(|s| s.to_string())
             .unwrap_or_default();
 
-        for (name, url, payload) in batch {
+        for (name, url, redacted_url, payload) in batch {
             let message: SharedMessage = Arc::new(
                 Message::new(&self.id, payload)
                     .with_tag("name", name.clone())
@@ -622,7 +132,7 @@ impl HttpClientSource {
             }
             tracing::debug!(
                 source_id = %self.id,
-                url = %url,
+                url = %redacted_url,
                 name = %name,
                 "Fetched and sent message"
             );
@@ -689,13 +199,7 @@ impl Source for HttpClientSource {
 
         if let Some(ref schedule) = self.schedule {
             loop {
-                let now = Local::now();
-                let next = schedule.upcoming(Local).next().ok_or_else(|| {
-                    Error::source("HTTP client schedule produced no future dates")
-                })?;
-                let delay = (next - now).to_std().map_err(|e| {
-                    Error::source(format!("HTTP client schedule delay error: {}", e))
-                })?;
+                let (next, delay) = next_schedule_delay(schedule)?;
 
                 tracing::debug!(
                     source_id = %self.id,
@@ -758,7 +262,9 @@ impl Source for HttpClientSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::http::AuthConfig;
     use futures::FutureExt;
+    use std::collections::HashMap;
     use std::time::Instant;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1859,9 +1365,18 @@ mod tests {
         };
         let source = HttpClientSource::new("test", cfg).unwrap();
         // Default Accept header should be application/json
-        assert!(source.headers.contains_key(reqwest::header::ACCEPT));
+        assert!(
+            source
+                .requestor
+                .headers()
+                .contains_key(reqwest::header::ACCEPT)
+        );
         assert_eq!(
-            source.headers.get(reqwest::header::ACCEPT).unwrap(),
+            source
+                .requestor
+                .headers()
+                .get(reqwest::header::ACCEPT)
+                .unwrap(),
             "application/json"
         );
     }
@@ -1878,7 +1393,11 @@ mod tests {
         let source = HttpClientSource::new("test", cfg).unwrap();
         // User-provided Accept header should override default
         assert_eq!(
-            source.headers.get(reqwest::header::ACCEPT).unwrap(),
+            source
+                .requestor
+                .headers()
+                .get(reqwest::header::ACCEPT)
+                .unwrap(),
             "text/html"
         );
     }
@@ -1895,7 +1414,11 @@ mod tests {
         let source = HttpClientSource::new("test", cfg).unwrap();
         // Case-insensitive match should still override
         assert_eq!(
-            source.headers.get(reqwest::header::ACCEPT).unwrap(),
+            source
+                .requestor
+                .headers()
+                .get(reqwest::header::ACCEPT)
+                .unwrap(),
             "application/xml"
         );
     }
@@ -1947,5 +1470,311 @@ mod tests {
             Some("1m")
         );
         assert_eq!(msg2.meta.tags.get("schedule").map(|s| s.as_str()), Some(""));
+    }
+
+    // ========== RetryConfig Tests ==========
+
+    #[test]
+    fn test_retry_config_default() {
+        let cfg = RetryConfig::default();
+        assert_eq!(cfg.max_retries, 3);
+        assert_eq!(cfg.initial_delay, Duration::from_secs(1));
+        assert_eq!(cfg.max_delay, Duration::from_secs(30));
+        assert!((cfg.backoff_factor - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_retry_config_validate_success() {
+        let cfg = RetryConfig::default();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn test_retry_config_validate_zero_initial_delay() {
+        let cfg = RetryConfig {
+            initial_delay: Duration::ZERO,
+            ..Default::default()
+        };
+        let result = cfg.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("initial_delay"));
+    }
+
+    #[test]
+    fn test_retry_config_validate_zero_max_delay() {
+        let cfg = RetryConfig {
+            max_delay: Duration::ZERO,
+            ..Default::default()
+        };
+        let result = cfg.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("max_delay"));
+    }
+
+    #[test]
+    fn test_retry_config_validate_max_less_than_initial() {
+        let cfg = RetryConfig {
+            initial_delay: Duration::from_secs(10),
+            max_delay: Duration::from_secs(5),
+            ..Default::default()
+        };
+        let result = cfg.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("max_delay"));
+    }
+
+    #[test]
+    fn test_retry_config_validate_backoff_less_than_one() {
+        let cfg = RetryConfig {
+            backoff_factor: 0.5,
+            ..Default::default()
+        };
+        let result = cfg.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("backoff_factor"));
+    }
+
+    #[test]
+    fn test_retry_config_delay_for_attempt() {
+        let cfg = RetryConfig {
+            initial_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(30),
+            backoff_factor: 2.0,
+            ..Default::default()
+        };
+
+        // attempt 0: 1s * 2^0 = 1s
+        assert_eq!(cfg.delay_for_attempt(0), Duration::from_secs(1));
+        // attempt 1: 1s * 2^1 = 2s
+        assert_eq!(cfg.delay_for_attempt(1), Duration::from_secs(2));
+        // attempt 2: 1s * 2^2 = 4s
+        assert_eq!(cfg.delay_for_attempt(2), Duration::from_secs(4));
+        // attempt 3: 1s * 2^3 = 8s
+        assert_eq!(cfg.delay_for_attempt(3), Duration::from_secs(8));
+        // attempt 4: 1s * 2^4 = 16s
+        assert_eq!(cfg.delay_for_attempt(4), Duration::from_secs(16));
+        // attempt 5: 1s * 2^5 = 32s, capped at 30s
+        assert_eq!(cfg.delay_for_attempt(5), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn test_retry_config_delay_capped_at_max() {
+        let cfg = RetryConfig {
+            initial_delay: Duration::from_secs(10),
+            max_delay: Duration::from_secs(15),
+            backoff_factor: 2.0,
+            ..Default::default()
+        };
+
+        // attempt 0: 10s
+        assert_eq!(cfg.delay_for_attempt(0), Duration::from_secs(10));
+        // attempt 1: 20s, capped at 15s
+        assert_eq!(cfg.delay_for_attempt(1), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn test_retry_config_deserialize_defaults() {
+        let yaml = "{}";
+        let cfg: RetryConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.max_retries, 3);
+        assert_eq!(cfg.initial_delay, Duration::from_secs(1));
+        assert_eq!(cfg.max_delay, Duration::from_secs(30));
+        assert!((cfg.backoff_factor - 2.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_retry_config_deserialize_custom() {
+        let yaml = r#"
+            max_retries: 5
+            initial_delay: "500ms"
+            max_delay: "1m"
+            backoff_factor: 1.5
+        "#;
+        let cfg: RetryConfig = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(cfg.max_retries, 5);
+        assert_eq!(cfg.initial_delay, Duration::from_millis(500));
+        assert_eq!(cfg.max_delay, Duration::from_secs(60));
+        assert!((cfg.backoff_factor - 1.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_http_client_config_with_retry() {
+        let yaml = r#"
+            urls:
+              - name: "default"
+                url: "https://api.example.com"
+            retry:
+              max_retries: 5
+              initial_delay: "2s"
+        "#;
+        let cfg: HttpClientConfig = serde_yaml::from_str(yaml).unwrap();
+        assert!(cfg.retry.is_some());
+        let retry = cfg.retry.unwrap();
+        assert_eq!(retry.max_retries, 5);
+        assert_eq!(retry.initial_delay, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_http_client_source_with_retry() {
+        let cfg = HttpClientConfig {
+            urls: single_endpoint("https://example.com".to_string()),
+            retry: Some(RetryConfig::default()),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_http_client_source_with_invalid_retry() {
+        let cfg = HttpClientConfig {
+            urls: single_endpoint("https://example.com".to_string()),
+            retry: Some(RetryConfig {
+                initial_delay: Duration::ZERO,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let result = HttpClientSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("initial_delay"));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_with_retry_on_5xx() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        // First two requests return 500, third succeeds
+        Mock::given(method("GET"))
+            .and(path("/retry"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("Server Error"))
+            .up_to_n_times(2)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/retry"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            urls: single_endpoint(format!("{}/retry", mock_server.uri())),
+            retry: Some(RetryConfig {
+                max_retries: 3,
+                initial_delay: Duration::from_millis(10),
+                max_delay: Duration::from_millis(100),
+                backoff_factor: 2.0,
+            }),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test_retry", config).unwrap();
+        let result = source.fetch(&source.endpoints[0]).await;
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap()["success"], true);
+    }
+
+    #[tokio::test]
+    async fn test_fetch_no_retry_on_4xx() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        // 404 should not be retried
+        Mock::given(method("GET"))
+            .and(path("/not-found"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("Not Found"))
+            .expect(1) // Should only be called once
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            urls: single_endpoint(format!("{}/not-found", mock_server.uri())),
+            retry: Some(RetryConfig {
+                max_retries: 3,
+                initial_delay: Duration::from_millis(10),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch(&source.endpoints[0]).await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("404"));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_retry_exhausted() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        // All requests return 503
+        Mock::given(method("GET"))
+            .and(path("/always-fail"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("Service Unavailable"))
+            .expect(3) // Should be called max_retries + 1 times
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            urls: single_endpoint(format!("{}/always-fail", mock_server.uri())),
+            retry: Some(RetryConfig {
+                max_retries: 2,
+                initial_delay: Duration::from_millis(10),
+                max_delay: Duration::from_millis(50),
+                backoff_factor: 2.0,
+            }),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch(&source.endpoints[0]).await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("503"));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_retry_on_429() {
+        let Some(mock_server) = start_mock_server().await else {
+            return;
+        };
+
+        // First request returns 429 (rate limit), second succeeds
+        Mock::given(method("GET"))
+            .and(path("/rate-limit"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("Too Many Requests"))
+            .up_to_n_times(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/rate-limit"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": "ok"
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let config = HttpClientConfig {
+            urls: single_endpoint(format!("{}/rate-limit", mock_server.uri())),
+            retry: Some(RetryConfig {
+                max_retries: 2,
+                initial_delay: Duration::from_millis(10),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let source = HttpClientSource::new("test", config).unwrap();
+        let result = source.fetch(&source.endpoints[0]).await;
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap()["data"], "ok");
     }
 }

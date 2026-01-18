@@ -615,11 +615,22 @@ impl Step for ComputeStep {
 
         tracing::debug!(
             output = %self.output,
-            result = ?final_val,
+            result_kind = %value_kind(&final_val),
             "Compute step evaluated expression"
         );
 
         Ok(Some(msg))
+    }
+}
+
+fn value_kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "bool",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 

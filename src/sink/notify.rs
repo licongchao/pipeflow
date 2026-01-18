@@ -12,16 +12,6 @@ use chrono::{
     DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc, Weekday,
 };
 use chrono_tz::Tz;
-#[cfg(feature = "notify")]
-use lettre::message::Mailbox;
-#[cfg(feature = "notify")]
-use lettre::transport::smtp::authentication::Credentials;
-#[cfg(feature = "notify")]
-use lettre::{AsyncSmtpTransport, AsyncTransport, Message as EmailMessage, Tokio1Executor};
-#[cfg(feature = "http-client")]
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-#[cfg(feature = "http-client")]
-use reqwest::{Client, Method, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -33,6 +23,16 @@ use crate::config::{
 use crate::error::{Error, Result};
 use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
+
+mod email;
+mod provider;
+mod telegram;
+mod webhook;
+
+use email::EmailProvider;
+use provider::NotifyProvider;
+use telegram::TelegramProvider;
+use webhook::WebhookProvider;
 
 fn default_timeout() -> Duration {
     Duration::from_secs(30)
@@ -479,33 +479,6 @@ pub enum SmtpSecurity {
     None,
 }
 
-struct WebhookBackend {
-    client: Client,
-    url: Url,
-    method: Method,
-    headers: HeaderMap,
-    body: WebhookBody,
-    message: Option<ValueSource>,
-}
-
-struct TelegramBackend {
-    client: Client,
-    bot_token: String,
-    chat_id: String,
-    api_base_url: Url,
-    parse_mode: Option<String>,
-    disable_web_page_preview: Option<bool>,
-    message: Option<ValueSource>,
-}
-
-struct EmailBackend {
-    mailer: AsyncSmtpTransport<Tokio1Executor>,
-    from: Mailbox,
-    to: Vec<Mailbox>,
-    subject: Option<ValueSource>,
-    message: Option<ValueSource>,
-}
-
 struct SilenceState {
     window: Duration,
     data_dir: std::path::PathBuf,
@@ -537,15 +510,9 @@ enum ActiveWindowDecision {
     Delay(Duration),
 }
 
-enum NotifyBackend {
-    Webhook(WebhookBackend),
-    Telegram(TelegramBackend),
-    Email(EmailBackend),
-}
-
 struct NotifySinkInner {
     id: String,
-    backend: NotifyBackend,
+    backend: Box<dyn NotifyProvider>,
     silence: Option<SilenceState>,
     active_window: Option<ActiveWindowState>,
     min_severity: Option<Severity>,
@@ -593,7 +560,7 @@ impl NotifySink {
                 let (silence, active_window, min_severity) =
                     build_common(&cfg, system_notify, &data_dir)?;
                 (
-                    NotifyBackend::Webhook(Self::build_webhook(cfg)?),
+                    Box::new(WebhookProvider::new(cfg)?) as Box<dyn NotifyProvider>,
                     silence,
                     active_window,
                     min_severity,
@@ -603,7 +570,7 @@ impl NotifySink {
                 let (silence, active_window, min_severity) =
                     build_common(&cfg, system_notify, &data_dir)?;
                 (
-                    NotifyBackend::Telegram(Self::build_telegram(cfg)?),
+                    Box::new(TelegramProvider::new(cfg)?) as Box<dyn NotifyProvider>,
                     silence,
                     active_window,
                     min_severity,
@@ -613,7 +580,7 @@ impl NotifySink {
                 let (silence, active_window, min_severity) =
                     build_common(&cfg, system_notify, &data_dir)?;
                 (
-                    NotifyBackend::Email(Self::build_email(cfg)?),
+                    Box::new(EmailProvider::new(cfg)?) as Box<dyn NotifyProvider>,
                     silence,
                     active_window,
                     min_severity,
@@ -740,275 +707,6 @@ impl NotifySink {
             days,
             bypass_severity: bypass_severity.or(system_bypass),
         }))
-    }
-
-    fn build_webhook(cfg: WebhookNotifyConfig) -> Result<WebhookBackend> {
-        if cfg.url.is_empty() {
-            return Err(Error::config("notify webhook requires non-empty 'url'"));
-        }
-
-        let method = cfg.method.trim().to_uppercase();
-        const SUPPORTED_METHODS: &[&str] = &["POST", "PUT", "PATCH"];
-        if !SUPPORTED_METHODS.contains(&method.as_str()) {
-            return Err(Error::config(format!(
-                "notify webhook has unsupported 'method': {} (supported: POST, PUT, PATCH)",
-                method
-            )));
-        }
-
-        let url = Url::parse(&cfg.url)
-            .map_err(|e| Error::config(format!("notify webhook has invalid 'url': {}", e)))?;
-        let method = Method::from_bytes(method.as_bytes())
-            .map_err(|e| Error::config(format!("notify webhook invalid method: {}", e)))?;
-
-        let mut headers = HeaderMap::new();
-        for (key, value) in &cfg.headers {
-            let name = HeaderName::from_bytes(key.as_bytes()).map_err(|e| {
-                Error::config(format!(
-                    "notify webhook invalid header name '{}': {}",
-                    key, e
-                ))
-            })?;
-            let val = HeaderValue::from_str(value).map_err(|e| {
-                Error::config(format!(
-                    "notify webhook invalid header value for '{}': {}",
-                    key, e
-                ))
-            })?;
-            headers.insert(name, val);
-        }
-
-        let bypass_proxy = url.host_str().is_some_and(is_loopback_host);
-        let mut builder = Client::builder().timeout(cfg.timeout);
-        if cfg!(test) || bypass_proxy {
-            builder = builder.no_proxy();
-        }
-        let client = builder.build()?;
-        let message = compile_template(cfg.message, "webhook message")?;
-
-        Ok(WebhookBackend {
-            client,
-            url,
-            method,
-            headers,
-            body: cfg.body,
-            message,
-        })
-    }
-
-    fn build_telegram(cfg: TelegramNotifyConfig) -> Result<TelegramBackend> {
-        if cfg.bot_token.trim().is_empty() {
-            return Err(Error::config(
-                "notify telegram requires non-empty 'bot_token'",
-            ));
-        }
-        if cfg.chat_id.trim().is_empty() {
-            return Err(Error::config(
-                "notify telegram requires non-empty 'chat_id'",
-            ));
-        }
-
-        if cfg.api_base_url.trim().is_empty() {
-            return Err(Error::config(
-                "notify telegram requires non-empty 'api_base_url'",
-            ));
-        }
-
-        let mut base_url = cfg.api_base_url;
-        if !base_url.ends_with('/') {
-            base_url.push('/');
-        }
-        let api_base_url = Url::parse(&base_url).map_err(|e| {
-            Error::config(format!("notify telegram has invalid 'api_base_url': {}", e))
-        })?;
-
-        let bypass_proxy = api_base_url.host_str().is_some_and(is_loopback_host);
-        let mut builder = Client::builder().timeout(cfg.timeout);
-        if cfg!(test) || bypass_proxy {
-            builder = builder.no_proxy();
-        }
-        let client = builder.build()?;
-        let message = compile_template(cfg.message, "telegram message")?;
-
-        Ok(TelegramBackend {
-            client,
-            bot_token: cfg.bot_token.trim().to_string(),
-            chat_id: cfg.chat_id.trim().to_string(),
-            api_base_url,
-            parse_mode: cfg.parse_mode,
-            disable_web_page_preview: cfg.disable_web_page_preview,
-            message,
-        })
-    }
-
-    fn build_email(cfg: EmailNotifyConfig) -> Result<EmailBackend> {
-        if cfg.smtp.server.trim().is_empty() {
-            return Err(Error::config(
-                "notify email requires non-empty 'smtp.server'",
-            ));
-        }
-        if cfg.to.is_empty() {
-            return Err(Error::config(
-                "notify email requires at least one recipient in 'to'",
-            ));
-        }
-
-        if cfg.smtp.username.is_some() != cfg.smtp.password.is_some() {
-            return Err(Error::config(
-                "notify email requires both 'smtp.username' and 'smtp.password' when using auth",
-            ));
-        }
-
-        let mut builder = match cfg.smtp.security {
-            SmtpSecurity::StartTls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(
-                &cfg.smtp.server,
-            )
-            .map_err(|e| Error::config(format!("notify email invalid smtp server: {}", e)))?,
-            SmtpSecurity::None => {
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&cfg.smtp.server)
-            }
-        };
-
-        if let Some(port) = cfg.smtp.port {
-            builder = builder.port(port);
-        }
-
-        if let (Some(username), Some(password)) = (cfg.smtp.username, cfg.smtp.password) {
-            builder = builder.credentials(Credentials::new(username, password));
-        }
-
-        let mailer = builder.build();
-
-        let from: Mailbox = cfg
-            .from
-            .parse()
-            .map_err(|e| Error::config(format!("notify email invalid 'from' address: {}", e)))?;
-
-        let mut to = Vec::with_capacity(cfg.to.len());
-        for address in cfg.to {
-            let mailbox: Mailbox = address.parse().map_err(|e| {
-                Error::config(format!(
-                    "notify email invalid recipient address '{}': {}",
-                    address, e
-                ))
-            })?;
-            to.push(mailbox);
-        }
-
-        let subject = compile_template(cfg.subject, "email subject")?;
-        let message = compile_template(cfg.message, "email message")?;
-
-        Ok(EmailBackend {
-            mailer,
-            from,
-            to,
-            subject,
-            message,
-        })
-    }
-
-    async fn send_webhook(backend: &WebhookBackend, msg: &Message) -> Result<()> {
-        let render_msg = message_for_template(msg);
-        let text = backend
-            .message
-            .as_ref()
-            .map(|s| s.resolve_to_string(render_msg.as_ref(), || default_message_text(msg)))
-            .unwrap_or_else(|| default_message_text(msg));
-
-        let body = match backend.body {
-            WebhookBody::Payload => msg.payload.clone(),
-            WebhookBody::Full => serde_json::json!({
-                "meta": msg.meta,
-                "payload": msg.payload,
-                "text": text,
-            }),
-        };
-
-        let response = backend
-            .client
-            .request(backend.method.clone(), backend.url.clone())
-            .headers(backend.headers.clone())
-            .json(&body)
-            .send()
-            .await?;
-
-        if !response.status().is_success() {
-            return Err(Error::sink(format!(
-                "notify webhook request failed: {}",
-                response.status()
-            )));
-        }
-
-        Ok(())
-    }
-
-    async fn send_telegram(backend: &TelegramBackend, msg: &Message) -> Result<()> {
-        let render_msg = message_for_template(msg);
-        let text = backend
-            .message
-            .as_ref()
-            .map(|s| s.resolve_to_string(render_msg.as_ref(), || default_message_text(msg)))
-            .unwrap_or_else(|| default_message_text(msg));
-
-        // Use format!("./bot{}/sendMessage") to force the path to be treated as relative,
-        // preventing the tokenizer from interpreting "bot<id>:<token>" as a URL scheme.
-        let url = backend
-            .api_base_url
-            .join(&format!("./bot{}/sendMessage", backend.bot_token))
-            .map_err(|e| Error::sink(format!("notify telegram invalid api base url: {}", e)))?;
-        let mut payload = serde_json::json!({
-            "chat_id": backend.chat_id,
-            "text": text,
-        });
-
-        if let Some(parse_mode) = backend.parse_mode.as_ref() {
-            payload["parse_mode"] = Value::String(parse_mode.clone());
-        }
-        if let Some(disable) = backend.disable_web_page_preview {
-            payload["disable_web_page_preview"] = Value::Bool(disable);
-        }
-
-        let response = backend.client.post(url).json(&payload).send().await?;
-        if !response.status().is_success() {
-            return Err(Error::sink(format!(
-                "notify telegram request failed: {}",
-                response.status()
-            )));
-        }
-
-        Ok(())
-    }
-
-    async fn send_email(backend: &EmailBackend, msg: &Message) -> Result<()> {
-        let render_msg = message_for_template(msg);
-        let subject = backend
-            .subject
-            .as_ref()
-            .map(|s| s.resolve_to_string(render_msg.as_ref(), || default_subject(msg)))
-            .unwrap_or_else(|| default_subject(msg));
-        let body = backend
-            .message
-            .as_ref()
-            .map(|s| s.resolve_to_string(render_msg.as_ref(), || default_message_text(msg)))
-            .unwrap_or_else(|| default_message_text(msg));
-
-        let mut builder = EmailMessage::builder().from(backend.from.clone());
-        for recipient in &backend.to {
-            builder = builder.to(recipient.clone());
-        }
-
-        let email = builder
-            .subject(subject)
-            .body(body)
-            .map_err(|e| Error::sink(format!("notify email build failed: {}", e)))?;
-
-        backend
-            .mailer
-            .send(email)
-            .await
-            .map_err(|e| Error::sink(format!("notify email send failed: {}", e)))?;
-
-        Ok(())
     }
 
     /// Clean up expired silence files
@@ -1384,11 +1082,7 @@ impl NotifySinkInner {
             });
         }
 
-        match &self.backend {
-            NotifyBackend::Webhook(backend) => NotifySink::send_webhook(backend, &msg).await,
-            NotifyBackend::Telegram(backend) => NotifySink::send_telegram(backend, &msg).await,
-            NotifyBackend::Email(backend) => NotifySink::send_email(backend, &msg).await,
-        }?;
+        self.backend.send(&msg).await?;
 
         Ok(SinkDecision::default())
     }
@@ -1506,6 +1200,7 @@ mod tests {
     use crate::config::{SystemNotifyConfig, SystemNotifySilenceConfig};
     use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc, Weekday};
     use chrono_tz::UTC;
+    use reqwest::Url;
     use serde_json::json;
     use std::collections::HashSet;
 
