@@ -280,4 +280,147 @@ mod tests {
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("path"));
     }
+
+    #[test]
+    fn test_auth_is_valid_basic() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
+        let mut headers = HeaderMap::new();
+        let credentials = BASE64.encode("user:pass");
+        headers.insert(
+            "authorization",
+            format!("Basic {}", credentials).parse().unwrap(),
+        );
+
+        let auth = AuthConfig::Basic {
+            username: "user".to_string(),
+            password: "pass".to_string(),
+        };
+        assert!(auth_is_valid(&headers, &auth));
+
+        // Wrong credentials
+        let wrong_auth = AuthConfig::Basic {
+            username: "user".to_string(),
+            password: "wrong".to_string(),
+        };
+        assert!(!auth_is_valid(&headers, &wrong_auth));
+
+        // Missing header
+        let empty_headers = HeaderMap::new();
+        assert!(!auth_is_valid(&empty_headers, &auth));
+    }
+
+    #[test]
+    fn test_auth_is_valid_bearer() {
+        let mut headers = HeaderMap::new();
+        headers.insert("authorization", "Bearer my-secret-token".parse().unwrap());
+
+        let auth = AuthConfig::Bearer {
+            token: "my-secret-token".to_string(),
+        };
+        assert!(auth_is_valid(&headers, &auth));
+
+        // Wrong token
+        let wrong_auth = AuthConfig::Bearer {
+            token: "wrong-token".to_string(),
+        };
+        assert!(!auth_is_valid(&headers, &wrong_auth));
+
+        // Missing header
+        let empty_headers = HeaderMap::new();
+        assert!(!auth_is_valid(&empty_headers, &auth));
+    }
+
+    #[test]
+    fn test_auth_is_valid_api_key() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-api-key", "secret-key-123".parse().unwrap());
+
+        let auth = AuthConfig::ApiKey {
+            header: "x-api-key".to_string(),
+            key: "secret-key-123".to_string(),
+        };
+        assert!(auth_is_valid(&headers, &auth));
+
+        // Wrong key
+        let wrong_auth = AuthConfig::ApiKey {
+            header: "x-api-key".to_string(),
+            key: "wrong-key".to_string(),
+        };
+        assert!(!auth_is_valid(&headers, &wrong_auth));
+
+        // Wrong header name
+        let wrong_header_auth = AuthConfig::ApiKey {
+            header: "x-other-key".to_string(),
+            key: "secret-key-123".to_string(),
+        };
+        assert!(!auth_is_valid(&headers, &wrong_header_auth));
+    }
+
+    #[test]
+    fn test_auth_is_valid_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-custom-auth", "expected-value".parse().unwrap());
+
+        let auth = AuthConfig::Header {
+            name: "x-custom-auth".to_string(),
+            value: "expected-value".to_string(),
+        };
+        assert!(auth_is_valid(&headers, &auth));
+
+        // Wrong value
+        let wrong_auth = AuthConfig::Header {
+            name: "x-custom-auth".to_string(),
+            value: "wrong-value".to_string(),
+        };
+        assert!(!auth_is_valid(&headers, &wrong_auth));
+    }
+
+    #[test]
+    fn test_new_with_valid_auth() {
+        // Valid basic auth
+        let cfg = HttpServerConfig {
+            bind: "127.0.0.1:8080".to_string(),
+            path: "/webhook".to_string(),
+            auth: Some(AuthConfig::Basic {
+                username: "user".to_string(),
+                password: "pass".to_string(),
+            }),
+        };
+        assert!(HttpServerSource::new("test", cfg).is_ok());
+
+        // Valid api key auth
+        let cfg = HttpServerConfig {
+            bind: "127.0.0.1:8080".to_string(),
+            path: "/webhook".to_string(),
+            auth: Some(AuthConfig::ApiKey {
+                header: "x-api-key".to_string(),
+                key: "secret".to_string(),
+            }),
+        };
+        assert!(HttpServerSource::new("test", cfg).is_ok());
+
+        // Valid header auth
+        let cfg = HttpServerConfig {
+            bind: "127.0.0.1:8080".to_string(),
+            path: "/webhook".to_string(),
+            auth: Some(AuthConfig::Header {
+                name: "x-custom".to_string(),
+                value: "value".to_string(),
+            }),
+        };
+        assert!(HttpServerSource::new("test", cfg).is_ok());
+    }
+
+    #[test]
+    fn test_new_rejects_empty_path() {
+        let cfg = HttpServerConfig {
+            bind: "127.0.0.1:8080".to_string(),
+            path: "  ".to_string(),
+            auth: None,
+        };
+        let result = HttpServerSource::new("test", cfg);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("path"));
+    }
 }

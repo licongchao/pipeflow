@@ -630,4 +630,151 @@ mod tests {
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("interval"));
     }
+    #[tokio::test]
+    async fn test_sqlite_type_conversion() {
+        // Setup in-memory DB
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+
+        // Create table with types
+        sqlx::query(
+            "CREATE TABLE test_types (
+            t_text TEXT,
+            t_int INTEGER,
+            t_real REAL,
+            t_bool BOOLEAN,
+            t_blob BLOB
+        )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Insert data
+        sqlx::query("INSERT INTO test_types VALUES (?, ?, ?, ?, ?)")
+            .bind("hello")
+            .bind(42)
+            .bind(std::f64::consts::PI)
+            .bind(true)
+            .bind(vec![0xDE, 0xAD, 0xBE, 0xEF])
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Query row
+        let row = sqlx::query("SELECT * FROM test_types")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        // Convert to JSON
+        let json = sqlite_row_to_json(&row);
+        let obj = json.as_object().unwrap();
+
+        assert_eq!(obj["t_text"], Value::String("hello".to_string()));
+        assert_eq!(obj["t_int"], Value::Number(42.into()));
+        assert_eq!(obj["t_real"], value_from_f64(std::f64::consts::PI));
+        assert_eq!(obj["t_bool"], Value::Bool(true));
+        assert_eq!(obj["t_blob"], Value::String("0xdeadbeef".to_string()));
+    }
+
+    #[test]
+    fn test_value_from_f64_finite() {
+        // Normal values
+        let result = value_from_f64(2.5);
+        assert!(result.is_number());
+
+        let result = value_from_f64(0.0);
+        assert!(result.is_number());
+
+        let result = value_from_f64(-100.5);
+        assert!(result.is_number());
+    }
+
+    #[test]
+    fn test_value_from_f64_non_finite() {
+        // NaN returns Null
+        let result = value_from_f64(f64::NAN);
+        assert!(result.is_null());
+
+        // Infinity returns Null
+        let result = value_from_f64(f64::INFINITY);
+        assert!(result.is_null());
+
+        // Negative infinity returns Null
+        let result = value_from_f64(f64::NEG_INFINITY);
+        assert!(result.is_null());
+    }
+
+    #[test]
+    fn test_hex_string() {
+        // Empty bytes
+        let result = hex_string(&[]);
+        assert_eq!(result, "0x");
+
+        // Single byte
+        let result = hex_string(&[0xAB]);
+        assert_eq!(result, "0xab");
+
+        // Multiple bytes
+        let result = hex_string(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        assert_eq!(result, "0xdeadbeef");
+
+        // All zeros
+        let result = hex_string(&[0x00, 0x00]);
+        assert_eq!(result, "0x0000");
+    }
+
+    #[tokio::test]
+    async fn test_sqlite_null_handling() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+
+        sqlx::query("CREATE TABLE test_null (val TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        sqlx::query("INSERT INTO test_null VALUES (NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let row = sqlx::query("SELECT * FROM test_null")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let json = sqlite_row_to_json(&row);
+        let obj = json.as_object().unwrap();
+
+        assert!(obj["val"].is_null());
+    }
+
+    #[tokio::test]
+    async fn test_sqlite_date_time_handling() {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+
+        sqlx::query("CREATE TABLE test_dates (d DATE, t TIME, dt DATETIME)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO test_dates VALUES ('2024-01-15', '10:30:00', '2024-01-15 10:30:00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let row = sqlx::query("SELECT * FROM test_dates")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        let json = sqlite_row_to_json(&row);
+        let obj = json.as_object().unwrap();
+
+        assert!(obj["d"].is_string());
+        assert!(obj["t"].is_string());
+        assert!(obj["dt"].is_string());
+    }
 }

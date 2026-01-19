@@ -24,8 +24,10 @@ use crate::error::{Error, Result};
 use crate::sink::{Sink, SinkDecision};
 use crate::transform::value::ValueSource;
 
-mod email;
-mod provider;
+/// Email notification module
+pub mod email;
+/// Notification provider trait module
+pub mod provider;
 mod telegram;
 mod webhook;
 
@@ -1468,5 +1470,197 @@ mod tests {
         assert_eq!(count, 1);
         assert!(!expired_path.exists());
         assert!(fresh_path.exists());
+    }
+
+    #[test]
+    fn test_severity_label_all() {
+        assert_eq!(severity_label(Severity::Debug), "debug");
+        assert_eq!(severity_label(Severity::Info), "info");
+        assert_eq!(severity_label(Severity::Warning), "warning");
+        assert_eq!(severity_label(Severity::Error), "error");
+        assert_eq!(severity_label(Severity::Critical), "critical");
+    }
+
+    #[test]
+    fn test_format_label_value_types() {
+        // String is preserved
+        let result = format_label_value(&Value::String("hello".to_string()));
+        assert_eq!(result, "hello");
+
+        // Number is serialized
+        let result = format_label_value(&Value::Number(42.into()));
+        assert_eq!(result, "42");
+
+        // Boolean is serialized
+        let result = format_label_value(&Value::Bool(true));
+        assert_eq!(result, "true");
+
+        // Null is serialized
+        let result = format_label_value(&Value::Null);
+        assert_eq!(result, "null");
+    }
+
+    #[test]
+    fn test_build_labels_text_scenarios() {
+        // Empty labels
+        let empty = serde_json::Map::new();
+        assert!(build_labels_text(&empty).is_none());
+
+        // Single label
+        let mut one = serde_json::Map::new();
+        one.insert("env".to_string(), Value::String("prod".to_string()));
+        let result = build_labels_text(&one);
+        assert_eq!(result, Some("env: prod".to_string()));
+
+        // Multiple labels (sorted)
+        let mut multi = serde_json::Map::new();
+        multi.insert("b_key".to_string(), Value::String("value_b".to_string()));
+        multi.insert("a_key".to_string(), Value::String("value_a".to_string()));
+        let result = build_labels_text(&multi);
+        assert_eq!(result, Some("a_key: value_a\nb_key: value_b".to_string()));
+    }
+
+    #[test]
+    fn test_default_message_text_notify() {
+        let notify = Notify::new("disk_usage", Severity::Warning, "Disk 85% full")
+            .with_label("host", "server1")
+            .with_label("disk", "/dev/sda");
+
+        let msg = Message::new("source", serde_json::to_value(notify).unwrap());
+        let text = default_message_text(&msg);
+
+        assert!(text.contains("[warning]"));
+        assert!(text.contains("disk_usage"));
+        assert!(text.contains("Disk 85% full"));
+        assert!(text.contains("labels:"));
+        assert!(text.contains("host="));
+        assert!(text.contains("disk="));
+    }
+
+    #[test]
+    fn test_default_message_text_plain() {
+        // String payload
+        let msg = Message::new("source", Value::String("Plain message".to_string()));
+        assert_eq!(default_message_text(&msg), "Plain message");
+
+        // JSON payload
+        let msg = Message::new("source", serde_json::json!({"key": "value"}));
+        assert_eq!(default_message_text(&msg), r#"{"key":"value"}"#);
+    }
+
+    #[test]
+    fn test_default_subject_notify() {
+        let notify = Notify::new("cpu_high", Severity::Error, "CPU 95%");
+        let msg = Message::new("source", serde_json::to_value(notify).unwrap());
+        let subject = default_subject(&msg);
+
+        assert_eq!(subject, "[error] cpu_high");
+    }
+
+    #[test]
+    fn test_default_subject_non_notify() {
+        let msg = Message::new("source", Value::String("hello".to_string()));
+        assert_eq!(default_subject(&msg), "Pipeflow notification");
+    }
+
+    #[test]
+    fn test_default_silence_key_notify() {
+        let notify = Notify::new("disk_full", Severity::Critical, "No space left")
+            .with_label("host", "web01");
+
+        let msg = Message::new("source", serde_json::to_value(notify).unwrap());
+        let key = default_silence_key(&msg);
+
+        assert!(key.contains("critical"));
+        assert!(key.contains("disk_full"));
+        assert!(key.contains("No space left"));
+        assert!(key.contains("host=web01"));
+    }
+
+    #[test]
+    fn test_default_silence_key_plain() {
+        let msg = Message::new("source", Value::String("alert".to_string()));
+        assert_eq!(default_silence_key(&msg), "alert");
+    }
+
+    #[test]
+    fn test_is_loopback_host() {
+        // Localhost
+        assert!(is_loopback_host("localhost"));
+        assert!(is_loopback_host("LOCALHOST"));
+
+        // IPv4 loopback
+        assert!(is_loopback_host("127.0.0.1"));
+
+        // IPv6 loopback
+        assert!(is_loopback_host("::1"));
+
+        // Non-loopback
+        assert!(!is_loopback_host("192.168.1.1"));
+        assert!(!is_loopback_host("example.com"));
+        assert!(!is_loopback_host("10.0.0.1"));
+    }
+
+    #[test]
+    fn test_parse_notify_valid() {
+        let notify = Notify::new("test", Severity::Info, "message");
+        let msg = Message::new("source", serde_json::to_value(notify.clone()).unwrap());
+        let parsed = parse_notify(&msg);
+
+        assert!(parsed.is_some());
+        let parsed = parsed.unwrap();
+        assert_eq!(parsed.name, "test");
+        assert_eq!(parsed.severity, Severity::Info);
+        assert_eq!(parsed.message, "message");
+    }
+
+    #[test]
+    fn test_parse_notify_invalid() {
+        // Not a Notify struct
+        let msg = Message::new("source", Value::String("not notify".to_string()));
+        assert!(parse_notify(&msg).is_none());
+
+        // Object without required fields
+        let msg = Message::new("source", serde_json::json!({"key": "value"}));
+        assert!(parse_notify(&msg).is_none());
+    }
+
+    #[test]
+    fn test_resolve_silence_key_with_empty_template_result() {
+        let notify = Notify::new("test", Severity::Info, "msg");
+        let msg = Message::new("source", serde_json::to_value(notify).unwrap());
+
+        // Template that resolves to empty string
+        let template = ValueSource::Static(Value::String("".to_string()));
+        let key = resolve_silence_key(Some(&template), &msg);
+
+        // Should fall back to default
+        assert!(key.contains("test"));
+        assert!(key.contains("info"));
+    }
+
+    #[test]
+    fn test_default_timeout() {
+        assert_eq!(default_timeout(), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn test_default_webhook_body() {
+        assert!(matches!(default_webhook_body(), WebhookBody::Full));
+    }
+
+    #[test]
+    fn test_default_telegram_api_base() {
+        assert_eq!(default_telegram_api_base(), "https://api.telegram.org");
+    }
+
+    #[test]
+    fn test_default_security() {
+        assert!(matches!(default_security(), SmtpSecurity::StartTls));
+    }
+
+    #[test]
+    fn test_default_method() {
+        assert_eq!(default_method(), "POST");
     }
 }

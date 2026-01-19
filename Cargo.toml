@@ -84,7 +84,9 @@ test-utils = []
 [dev-dependencies]
 wiremock = "0.6"
 tokio-test = "0.4"
-pipeflow = { path = ".", features = ["test-utils", "http-server"] }
+pipeflow = { path = ".", features = ["test-utils", "http-server", "redis", "notify"] }
+redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
+serde_json = "1"
 futures = "0.3.31"
 tempfile = "3.24.0"
 anyhow = "1.0.100"

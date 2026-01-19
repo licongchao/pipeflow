@@ -571,4 +571,201 @@ mod tests {
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("schedule"));
     }
+
+    #[test]
+    fn test_redis_source_config_empty_url_error() {
+        let mut config = RedisSourceConfig {
+            url: "  ".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("requires 'url'"));
+    }
+
+    #[test]
+    fn test_redis_source_config_empty_key_error() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("  ".to_string()),
+            keys: None,
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("non-empty 'key'"));
+    }
+
+    #[test]
+    fn test_redis_source_config_empty_keys_list_error() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: None,
+            keys: Some(vec![]),
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("non-empty 'keys' list"));
+    }
+
+    #[test]
+    fn test_redis_source_config_keys_with_only_whitespace_error() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: None,
+            keys: Some(vec!["  ".to_string(), "".to_string()]),
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("only empty strings"));
+    }
+
+    #[test]
+    fn test_redis_source_config_oneshot_mode() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::ZERO, // oneshot mode allows zero interval
+            schedule: None,
+            mode: "oneshot".to_string(),
+            parse_json: true,
+        };
+
+        let (mode, key_config) = config.validate_and_normalize().unwrap();
+        assert_eq!(mode, RedisReadMode::Oneshot);
+        assert!(matches!(key_config, KeyConfig::Single(_)));
+    }
+
+    #[test]
+    fn test_redis_source_config_poll_zero_interval_error() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::ZERO,
+            schedule: None,
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("interval"));
+    }
+
+    #[test]
+    fn test_normalize_schedule_adds_seconds() {
+        // 5-part cron should get "0 " prefix
+        let result = normalize_schedule("0 * * * *");
+        assert_eq!(result, "0 0 * * * *");
+
+        // 6-part cron should remain unchanged
+        let result = normalize_schedule("30 0 * * * *");
+        assert_eq!(result, "30 0 * * * *");
+    }
+
+    #[test]
+    fn test_redis_source_config_valid_schedule() {
+        let config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::ZERO,
+            schedule: Some("0 0 * * *".to_string()),
+            mode: "poll".to_string(),
+            parse_json: true,
+        };
+
+        let result = RedisSource::new("test", config);
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn test_redis_source_parse_value_json() {
+        let config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "oneshot".to_string(),
+            parse_json: true,
+        };
+        let source = RedisSource::new("test", config).unwrap();
+
+        // Valid JSON
+        let value = source.parse_value(r#"{"key": "value"}"#.to_string());
+        assert!(value.is_object());
+        assert_eq!(value["key"], "value");
+
+        // JSON array
+        let value = source.parse_value(r#"[1, 2, 3]"#.to_string());
+        assert!(value.is_array());
+
+        // JSON number
+        let value = source.parse_value("42".to_string());
+        assert_eq!(value, 42);
+
+        // Invalid JSON falls back to string
+        let value = source.parse_value("not json".to_string());
+        assert_eq!(value, "not json");
+    }
+
+    #[test]
+    fn test_redis_source_parse_value_no_json() {
+        let config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "oneshot".to_string(),
+            parse_json: false,
+        };
+        let source = RedisSource::new("test", config).unwrap();
+
+        // Even valid JSON should be treated as string
+        let value = source.parse_value(r#"{"key": "value"}"#.to_string());
+        assert!(value.is_string());
+        assert_eq!(value.as_str().unwrap(), r#"{"key": "value"}"#);
+    }
+
+    #[test]
+    fn test_redis_source_config_mode_normalization() {
+        let mut config = RedisSourceConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some("test".to_string()),
+            keys: None,
+            interval: Duration::from_secs(5),
+            schedule: None,
+            mode: "  POLL  ".to_string(), // uppercase with whitespace
+            parse_json: true,
+        };
+
+        let (mode, _) = config.validate_and_normalize().unwrap();
+        assert_eq!(mode, RedisReadMode::Poll);
+    }
+
+    #[test]
+    fn test_redis_source_default_values() {
+        assert_eq!(default_interval(), Duration::from_secs(5));
+        assert_eq!(default_mode(), "poll");
+        assert!(default_parse_json());
+    }
 }

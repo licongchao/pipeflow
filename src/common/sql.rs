@@ -125,4 +125,51 @@ mod tests {
         let registry = PgPoolRegistry::new(config);
         assert_eq!(registry.len(), 0);
     }
+    #[tokio::test]
+    async fn test_sql_pool_connect_sqlite() {
+        let pool = SqlPool::connect(SqlDriver::Sqlite, ":memory:").await;
+        assert!(pool.is_ok());
+    }
+
+    #[test]
+    fn test_sql_driver_serde() {
+        // Serialize
+        let sqlite_json = serde_json::to_string(&SqlDriver::Sqlite).unwrap();
+        assert_eq!(sqlite_json, "\"sqlite\"");
+
+        let postgres_json = serde_json::to_string(&SqlDriver::Postgres).unwrap();
+        assert_eq!(postgres_json, "\"postgres\"");
+
+        // Deserialize
+        let sqlite: SqlDriver = serde_json::from_str("\"sqlite\"").unwrap();
+        assert_eq!(sqlite, SqlDriver::Sqlite);
+
+        let postgres: SqlDriver = serde_json::from_str("\"postgres\"").unwrap();
+        assert_eq!(postgres, SqlDriver::Postgres);
+    }
+
+    #[test]
+    fn test_sql_driver_default() {
+        assert_eq!(SqlDriver::default(), SqlDriver::Sqlite);
+    }
+
+    #[tokio::test]
+    async fn test_sql_pool_connect_sqlite_file() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        // SQLite needs a file URL with ?mode=rwc to create the file
+        let connection_url = format!("sqlite:{}?mode=rwc", db_path.display());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&connection_url)
+            .await;
+        assert!(pool.is_ok());
+    }
+
+    #[test]
+    fn test_pg_pool_registry_is_empty() {
+        let config = PostgresPoolConfig::default();
+        let registry = PgPoolRegistry::new(config);
+        assert!(registry.is_empty());
+    }
 }

@@ -108,3 +108,72 @@ impl NotifyProvider for TelegramProvider {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn test_telegram_provider_config_validation() {
+        // Test missing bot token
+        let config = TelegramNotifyConfig {
+            bot_token: "".to_string(),
+            chat_id: "123".to_string(),
+            api_base_url: "https://api.telegram.org".to_string(),
+            parse_mode: None,
+            disable_web_page_preview: None,
+            message: None,
+            timeout: Duration::from_secs(10),
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(TelegramProvider::new(config).is_err());
+
+        // Test missing chat_id
+        let config = TelegramNotifyConfig {
+            bot_token: "token".to_string(),
+            chat_id: "".to_string(),
+            api_base_url: "https://api.telegram.org".to_string(),
+            parse_mode: None,
+            disable_web_page_preview: None,
+            message: None,
+            timeout: Duration::from_secs(10),
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(TelegramProvider::new(config).is_err());
+
+        // Test missing api_base_url
+        let config = TelegramNotifyConfig {
+            bot_token: "token".to_string(),
+            chat_id: "123".to_string(),
+            api_base_url: "".to_string(),
+            parse_mode: None,
+            disable_web_page_preview: None,
+            message: None,
+            timeout: Duration::from_secs(10),
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(TelegramProvider::new(config).is_err());
+
+        // Test valid config
+        let config = TelegramNotifyConfig {
+            bot_token: "token".to_string(),
+            chat_id: "123".to_string(),
+            api_base_url: "https://api.telegram.org".to_string(),
+            parse_mode: Some("Markdown".to_string()),
+            disable_web_page_preview: Some(true),
+            message: Some("test message".to_string()),
+            timeout: Duration::from_secs(10),
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(TelegramProvider::new(config).is_ok());
+    }
+}

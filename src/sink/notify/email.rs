@@ -13,7 +13,8 @@ use super::{
     message_for_template,
 };
 
-pub(crate) struct EmailProvider {
+/// Email notification provider implementation
+pub struct EmailProvider {
     mailer: AsyncSmtpTransport<Tokio1Executor>,
     from: Mailbox,
     to: Vec<Mailbox>,
@@ -22,7 +23,8 @@ pub(crate) struct EmailProvider {
 }
 
 impl EmailProvider {
-    pub(crate) fn new(cfg: EmailNotifyConfig) -> Result<Self> {
+    /// Create a new EmailProvider
+    pub fn new(cfg: EmailNotifyConfig) -> Result<Self> {
         if cfg.smtp.server.trim().is_empty() {
             return Err(Error::config(
                 "notify email requires non-empty 'smtp.server'",
@@ -120,5 +122,109 @@ impl NotifyProvider for EmailProvider {
             .map_err(|e| Error::sink(format!("notify email send failed: {}", e)))?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sink::notify::SmtpConfig;
+
+    #[test]
+    fn test_email_provider_config_validation() {
+        // Test missing server
+        let config = EmailNotifyConfig {
+            smtp: SmtpConfig {
+                server: "".to_string(),
+                username: None,
+                password: None,
+                port: None,
+                security: SmtpSecurity::None,
+            },
+            from: "from@example.com".to_string(),
+            to: vec!["to@example.com".to_string()],
+            subject: None,
+            message: None,
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(EmailProvider::new(config).is_err());
+
+        // Test missing recipients
+        let config = EmailNotifyConfig {
+            smtp: SmtpConfig {
+                server: "smtp.example.com".to_string(),
+                username: None,
+                password: None,
+                port: None,
+                security: SmtpSecurity::None,
+            },
+            from: "from@example.com".to_string(),
+            to: vec![],
+            subject: None,
+            message: None,
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(EmailProvider::new(config).is_err());
+
+        // Test incomplete auth
+        let config = EmailNotifyConfig {
+            smtp: SmtpConfig {
+                server: "smtp.example.com".to_string(),
+                username: Some("user".to_string()),
+                password: None,
+                port: None,
+                security: SmtpSecurity::None,
+            },
+            from: "from@example.com".to_string(),
+            to: vec!["to@example.com".to_string()],
+            subject: None,
+            message: None,
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(EmailProvider::new(config).is_err());
+
+        // Test invalid from address
+        let config = EmailNotifyConfig {
+            smtp: SmtpConfig {
+                server: "smtp.example.com".to_string(),
+                username: None,
+                password: None,
+                port: None,
+                security: SmtpSecurity::None,
+            },
+            from: "invalid-email".to_string(),
+            to: vec!["to@example.com".to_string()],
+            subject: None,
+            message: None,
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(EmailProvider::new(config).is_err());
+
+        // Test valid config
+        let config = EmailNotifyConfig {
+            smtp: SmtpConfig {
+                server: "smtp.example.com".to_string(),
+                username: Some("user".to_string()),
+                password: Some("pass".to_string()),
+                port: Some(587),
+                security: SmtpSecurity::None,
+            },
+            from: "from@example.com".to_string(),
+            to: vec!["to@example.com".to_string()],
+            subject: Some("Subject".to_string()),
+            message: Some("Message".to_string()),
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        };
+        assert!(EmailProvider::new(config).is_ok());
     }
 }

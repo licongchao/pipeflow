@@ -543,4 +543,188 @@ mod tests {
         let resolved_zero = ttl_zero.resolve(&msg).unwrap();
         assert_eq!(resolved_zero, None);
     }
+
+    #[test]
+    fn test_parse_ttl_string_variants() {
+        // Numeric seconds string
+        assert_eq!(parse_ttl_string("120"), Ok(Some(Duration::from_secs(120))));
+
+        // Zero string
+        assert_eq!(parse_ttl_string("0"), Ok(None));
+
+        // Humantime duration
+        assert_eq!(parse_ttl_string("2m"), Ok(Some(Duration::from_secs(120))));
+        assert_eq!(parse_ttl_string("1h"), Ok(Some(Duration::from_secs(3600))));
+
+        // Zero duration
+        assert_eq!(parse_ttl_string("0s"), Ok(None));
+
+        // Empty string is error
+        assert!(parse_ttl_string("").is_err());
+        assert!(parse_ttl_string("   ").is_err());
+
+        // Invalid string
+        assert!(parse_ttl_string("invalid").is_err());
+    }
+
+    #[test]
+    fn test_parse_ttl_value_types() {
+        // String value
+        let result = parse_ttl_value(&Value::String("60s".to_string()));
+        assert_eq!(result.unwrap(), Some(Duration::from_secs(60)));
+
+        // Integer value
+        let result = parse_ttl_value(&Value::Number(120.into()));
+        assert_eq!(result.unwrap(), Some(Duration::from_secs(120)));
+
+        // Zero integer
+        let result = parse_ttl_value(&Value::Number(0.into()));
+        assert_eq!(result.unwrap(), None);
+
+        // Negative integer is error
+        let result = parse_ttl_value(&Value::Number((-1).into()));
+        assert!(result.is_err());
+
+        // Floating point
+        let result = parse_ttl_value(&serde_json::json!(60.0));
+        assert_eq!(result.unwrap(), Some(Duration::from_secs(60)));
+
+        // Fractional float is error
+        let result = parse_ttl_value(&serde_json::json!(60.5));
+        assert!(result.is_err());
+
+        // Boolean is unsupported
+        let result = parse_ttl_value(&Value::Bool(true));
+        assert!(result.is_err());
+
+        // Null is unsupported
+        let result = parse_ttl_value(&Value::Null);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_json_value_to_string() {
+        // String value is preserved
+        let result = json_value_to_string(&Value::String("hello".to_string()));
+        assert_eq!(result, "hello");
+
+        // Number is serialized
+        let result = json_value_to_string(&Value::Number(42.into()));
+        assert_eq!(result, "42");
+
+        // Boolean is serialized
+        let result = json_value_to_string(&Value::Bool(true));
+        assert_eq!(result, "true");
+
+        // Object is serialized as JSON
+        let result = json_value_to_string(&serde_json::json!({"key": "value"}));
+        assert_eq!(result, r#"{"key":"value"}"#);
+
+        // Array is serialized as JSON
+        let result = json_value_to_string(&serde_json::json!([1, 2, 3]));
+        assert_eq!(result, "[1,2,3]");
+
+        // Null is serialized
+        let result = json_value_to_string(&Value::Null);
+        assert_eq!(result, "null");
+    }
+
+    #[test]
+    fn test_redis_sink_config_empty_url_error() {
+        let mut config = RedisSinkConfig {
+            url: "  ".to_string(),
+            key: Some(RedisValueConfig {
+                from: Some("k".into()),
+                value: None,
+            }),
+            value: Some(RedisValueConfig {
+                from: Some("v".into()),
+                value: None,
+            }),
+            items: None,
+            ttl: None,
+        };
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("requires 'url'"));
+    }
+
+    #[test]
+    fn test_redis_sink_config_dynamic_ttl_empty_from_error() {
+        let mut config = RedisSinkConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some(RedisValueConfig {
+                from: Some("k".into()),
+                value: None,
+            }),
+            value: Some(RedisValueConfig {
+                from: Some("v".into()),
+                value: None,
+            }),
+            items: None,
+            ttl: Some(RedisTtlConfig::Dynamic(RedisTtlOptions {
+                from: "  ".to_string(),
+                default: None,
+            })),
+        };
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("ttl.from"));
+    }
+
+    #[test]
+    fn test_redis_sink_config_invalid_ttl_error() {
+        let mut config = RedisSinkConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some(RedisValueConfig {
+                from: Some("k".into()),
+                value: None,
+            }),
+            value: Some(RedisValueConfig {
+                from: Some("v".into()),
+                value: None,
+            }),
+            items: None,
+            ttl: Some(RedisTtlConfig::Static("invalid".to_string())),
+        };
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("ttl"));
+    }
+
+    #[test]
+    fn test_redis_sink_config_invalid_default_ttl_error() {
+        let mut config = RedisSinkConfig {
+            url: "redis://localhost:6379/0".to_string(),
+            key: Some(RedisValueConfig {
+                from: Some("k".into()),
+                value: None,
+            }),
+            value: Some(RedisValueConfig {
+                from: Some("v".into()),
+                value: None,
+            }),
+            items: None,
+            ttl: Some(RedisTtlConfig::Dynamic(RedisTtlOptions {
+                from: "$.ttl".to_string(),
+                default: Some("invalid".to_string()),
+            })),
+        };
+        let err = config.validate_and_normalize().unwrap_err();
+        assert!(err.to_string().contains("ttl.default"));
+    }
+
+    #[test]
+    fn test_redis_value_config_compile() {
+        // With from
+        let config = RedisValueConfig {
+            from: Some("$.key".to_string()),
+            value: None,
+        };
+        assert!(config.compile().is_ok());
+
+        // With value
+        let config = RedisValueConfig {
+            from: None,
+            value: Some(Value::String("static".to_string())),
+        };
+        assert!(config.compile().is_ok());
+    }
 }

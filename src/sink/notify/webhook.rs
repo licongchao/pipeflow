@@ -114,3 +114,67 @@ impl NotifyProvider for WebhookProvider {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    fn default_config() -> WebhookNotifyConfig {
+        WebhookNotifyConfig {
+            url: "http://example.com".to_string(),
+            method: "POST".to_string(),
+            headers: HashMap::new(),
+            timeout: Duration::from_secs(30),
+            body: WebhookBody::Full,
+            message: None,
+            min_severity: None,
+            active_window: None,
+            silence: None,
+        }
+    }
+
+    #[test]
+    fn test_webhook_config_validation() {
+        // Empty URL
+        let cfg = WebhookNotifyConfig {
+            url: "".to_string(),
+            ..default_config()
+        };
+        assert!(WebhookProvider::new(cfg).is_err());
+
+        // Invalid Method
+        let cfg = WebhookNotifyConfig {
+            url: "http://localhost".to_string(),
+            method: "INVALID".to_string(),
+            ..default_config()
+        };
+        assert!(WebhookProvider::new(cfg).is_err());
+
+        // Invalid URL
+        let cfg = WebhookNotifyConfig {
+            url: "not_a_url".to_string(),
+            ..default_config()
+        };
+        assert!(WebhookProvider::new(cfg).is_err());
+
+        // Invalid Header Name
+        let mut headers = HashMap::new();
+        headers.insert("Invalid Name".to_string(), "val".to_string());
+        let cfg = WebhookNotifyConfig {
+            url: "http://localhost".to_string(),
+            headers,
+            ..default_config()
+        };
+        assert!(WebhookProvider::new(cfg).is_err());
+
+        // Valid
+        let cfg = WebhookNotifyConfig {
+            url: "http://localhost".to_string(),
+            ..default_config()
+        };
+        let provider = WebhookProvider::new(cfg);
+        assert!(provider.is_ok());
+    }
+}
