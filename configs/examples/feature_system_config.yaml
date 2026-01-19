@@ -4,6 +4,11 @@
 
 system:
   data_dir: "./data"
+  retry:
+    max_retries: 3
+    initial_delay: "1s"
+    max_delay: "30s"
+    backoff_factor: 2.0
   sinks:
     dlq:
       enabled: true

@@ -6,6 +6,7 @@
 #[cfg(any(feature = "http-client", feature = "http-server"))]
 pub mod http;
 pub mod message;
+pub mod retry;
 #[cfg(feature = "database")]
 pub(crate) mod sql;
 pub mod types;

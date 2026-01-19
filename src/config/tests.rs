@@ -427,6 +427,27 @@ shutdown_timeout: 8s
 }
 
 #[test]
+fn test_system_retry_config_parses() {
+    let yaml = r#"
+system:
+  retry:
+    max_retries: 5
+    initial_delay: "2s"
+    max_delay: "15s"
+    backoff_factor: 1.5
+pipeline: {}
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    config.validate().unwrap();
+
+    let retry = config.system.retry.as_ref().unwrap();
+    assert_eq!(retry.max_retries, 5);
+    assert_eq!(retry.initial_delay, Duration::from_secs(2));
+    assert_eq!(retry.max_delay, Duration::from_secs(15));
+    assert!((retry.backoff_factor - 1.5).abs() < f64::EPSILON);
+}
+
+#[test]
 fn test_system_notify_silence_merge_overrides() {
     let base = Config::from_yaml(
         r#"

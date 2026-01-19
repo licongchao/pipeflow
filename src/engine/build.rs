@@ -39,12 +39,15 @@ pub(crate) fn build_source(
     id: &str,
     source_type: &str,
     config: &serde_yaml::Value,
+    system: &crate::config::SystemConfig,
 ) -> Result<Arc<dyn Source>> {
+    let _ = system;
     match source_type {
         "http_client" => {
             feature_gated_build!("http-client", config, "Source type 'http_client'", {
                 use crate::source::http_client::{HttpClientConfig, HttpClientSource};
-                let cfg: HttpClientConfig = parse_node_config(config, "http_client")?;
+                let mut cfg: HttpClientConfig = parse_node_config(config, "http_client")?;
+                cfg.apply_system_retry(system.retry.as_ref());
                 Ok(Arc::new(HttpClientSource::new(id, cfg)?))
             })
         }

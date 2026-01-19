@@ -9,6 +9,7 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
+use crate::common::retry::RetryConfig;
 use crate::error::{Error, Result};
 
 macro_rules! merge_option_fields {
@@ -178,6 +179,9 @@ impl Config {
         if other.system.metrics_log_interval.is_some() {
             self.system.metrics_log_interval = other.system.metrics_log_interval;
         }
+        if other.system.retry.is_some() {
+            self.system.retry = other.system.retry;
+        }
         self.system.sinks.merge(&other.system.sinks);
         self.system.notify.merge(&other.system.notify);
         self.system.api.merge(&other.system.api);
@@ -268,6 +272,22 @@ impl Config {
         }
         if let Some(active_window) = &self.system.notify.active_window {
             validate_notify_active_window("system.notify.active_window", active_window)?;
+        }
+        if let Some(retry) = &self.system.retry
+            && let Err(err) = retry.validate()
+        {
+            let reason = match err {
+                Error::Config(msg) => {
+                    let trimmed = msg.strip_prefix("retry ").unwrap_or(&msg);
+                    format!("system.retry {}", trimmed)
+                }
+                Error::ConfigValidation { reason, .. } => {
+                    let trimmed = reason.strip_prefix("retry ").unwrap_or(reason.as_str());
+                    format!("system.retry {}", trimmed)
+                }
+                _ => err.to_string(),
+            };
+            return Err(config_validation_error!(reason));
         }
 
         let mut ids: HashSet<&str> = HashSet::new();
@@ -576,6 +596,11 @@ pub struct SystemConfig {
         with = "humantime_serde::option"
     )]
     pub metrics_log_interval: Option<Duration>,
+    /// Default retry policy for nodes that support retry (e.g. http_client sources).
+    ///
+    /// If a node omits its retry block, it inherits this policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryConfig>,
     /// Base directory for persistent data storage (default: "./data").
     ///
     /// The default value is `None` so directory-based config merging can distinguish.

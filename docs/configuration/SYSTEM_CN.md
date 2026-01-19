@@ -33,6 +33,20 @@ system:
         max_age_seconds: 86400
 ```
 
+## 重试默认值 (Retry Defaults)
+
+`system.retry` 用于配置支持重试的节点默认策略（当前为 `http_client` source）。
+当节点未设置 `retry` 时会继承此策略；两者都未设置则不重试。
+
+```yaml
+system:
+  retry:
+    max_retries: 3
+    initial_delay: 1s
+    max_delay: 30s
+    backoff_factor: 2.0
+```
+
 ## 通知默认值 (Notification Defaults)
 
 系统级通知默认值可以在 `system.notify.silence` 和 `system.notify.active_window` 下配置。设置后，notify sinks 可以覆盖特定字段或省略这些块以继承系统默认值。

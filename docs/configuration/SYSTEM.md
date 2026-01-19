@@ -33,6 +33,21 @@ system:
         max_age_seconds: 86400
 ```
 
+## Retry Defaults
+
+`system.retry` defines a default retry policy for nodes that support retry (currently `http_client`
+sources). If a node omits its `retry` block, it inherits this policy. If both are missing, no retry
+is performed.
+
+```yaml
+system:
+  retry:
+    max_retries: 3
+    initial_delay: 1s
+    max_delay: 30s
+    backoff_factor: 2.0
+```
+
 ## Notification Defaults
 
 System-level notify defaults can be configured under `system.notify.silence` and

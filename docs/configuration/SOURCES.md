@@ -42,6 +42,7 @@ These fields live alongside `id` and `type` (not inside `config`).
 | `auth`             | —       | Optional auth config (see HTTP Auth section)                                                                                                          |
 | `expect_status`    | —       | Optional list of accepted status codes                                                                                                                |
 | `expect_body`      | —       | Optional body validation rules                                                                                                                        |
+| `retry`            | —       | Optional retry policy; inherits from `system.retry` when omitted                                                                                      |
 
 Each interval/schedule cycle fetches all URLs and emits one message per URL. Each message includes `$META.tags.name` and `$META.tags.url` for disambiguation.
 
@@ -61,6 +62,15 @@ Each `urls` entry supports:
 | `ne`           | —       | Not-equal value (requires `path`)           |
 | `contains`     | —       | Response body must contain this keyword     |
 | `not_contains` | —       | Response body must NOT contain this keyword |
+
+`retry` supports:
+
+| Field            | Default | Description                                   |
+| ---------------- | ------- | --------------------------------------------- |
+| `max_retries`    | `3`     | Maximum number of retry attempts              |
+| `initial_delay`  | `1s`    | Initial delay before the first retry          |
+| `max_delay`      | `30s`   | Maximum delay between retries                 |
+| `backoff_factor` | `2.0`   | Exponential backoff multiplier (>= 1.0)       |
 
 ## HTTP Server Source
 

@@ -1615,6 +1615,49 @@ mod tests {
     }
 
     #[test]
+    fn test_http_client_config_inherits_system_retry() {
+        let system_retry = RetryConfig {
+            max_retries: 4,
+            initial_delay: Duration::from_secs(2),
+            max_delay: Duration::from_secs(10),
+            backoff_factor: 2.5,
+        };
+        let mut cfg = HttpClientConfig::default();
+        cfg.apply_system_retry(Some(&system_retry));
+
+        let retry = cfg.retry.as_ref().unwrap();
+        assert_eq!(retry.max_retries, 4);
+        assert_eq!(retry.initial_delay, Duration::from_secs(2));
+        assert_eq!(retry.max_delay, Duration::from_secs(10));
+        assert!((retry.backoff_factor - 2.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_http_client_config_keeps_local_retry() {
+        let system_retry = RetryConfig {
+            max_retries: 5,
+            initial_delay: Duration::from_secs(1),
+            max_delay: Duration::from_secs(10),
+            backoff_factor: 2.0,
+        };
+        let mut cfg = HttpClientConfig {
+            retry: Some(RetryConfig {
+                max_retries: 1,
+                initial_delay: Duration::from_secs(5),
+                max_delay: Duration::from_secs(5),
+                backoff_factor: 2.0,
+            }),
+            ..Default::default()
+        };
+        cfg.apply_system_retry(Some(&system_retry));
+
+        let retry = cfg.retry.as_ref().unwrap();
+        assert_eq!(retry.max_retries, 1);
+        assert_eq!(retry.initial_delay, Duration::from_secs(5));
+        assert_eq!(retry.max_delay, Duration::from_secs(5));
+    }
+
+    #[test]
     fn test_http_client_source_with_retry() {
         let cfg = HttpClientConfig {
             urls: single_endpoint("https://example.com".to_string()),

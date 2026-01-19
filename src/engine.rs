@@ -171,7 +171,7 @@ impl Engine {
             .map(|cfg| (cfg.id.clone(), cfg.source_type.clone(), cfg.config.clone()))
             .collect();
         for (id, source_type, config) in source_configs {
-            let source = build_source(&id, &source_type, &config)?;
+            let source = build_source(&id, &source_type, &config, &self.config.system)?;
             self.sources.insert(id, source);
         }
 

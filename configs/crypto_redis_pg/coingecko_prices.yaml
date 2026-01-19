@@ -17,6 +17,7 @@ pipeline:
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
         interval: "120s"
+
     - id: coingecko_prices_api_btc
       type: http_client
       ttl: "120s"

@@ -42,6 +42,7 @@
 | `auth`             | —      | 可选认证配置 (见 HTTP Auth 部分)                                                                                  |
 | `expect_status`    | —      | 可选的接受状态码列表                                                                                              |
 | `expect_body`      | —      | 可选的响应体验证规则                                                                                              |
+| `retry`            | —      | 可选重试策略；未设置时继承 `system.retry`                                                                         |
 
 每个 interval/schedule 周期会请求全部 URL，并为每个 URL 发送一条消息。消息会附带 `$META.tags.name` 和 `$META.tags.url` 以便区分来源。
 
@@ -61,6 +62,15 @@
 | `ne`           | —      | 不等于值 (需要 `path`)         |
 | `contains`     | —      | 响应体必须包含此关键字         |
 | `not_contains` | —      | 响应体必须 **不** 包含此关键字 |
+
+`retry` 支持:
+
+| 字段             | 默认值 | 描述                   |
+| ---------------- | ------ | ---------------------- |
+| `max_retries`    | `3`    | 最大重试次数           |
+| `initial_delay`  | `1s`   | 首次重试前的延迟       |
+| `max_delay`      | `30s`  | 重试间隔的最大延迟     |
+| `backoff_factor` | `2.0`  | 指数退避系数 (>= 1.0)  |
 
 ## HTTP Server Source (HTTP 服务端源)
 

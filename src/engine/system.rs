@@ -256,17 +256,6 @@ pub async fn route_overflow_to_system(
     audit
         .labels
         .insert("dropped_count".to_string(), dropped_count.to_string());
-    audit.labels.insert(
-        "error_summary".to_string(),
-        format_error_summary(
-            node_id,
-            node_type,
-            Some("buffer_overflow"),
-            None,
-            None,
-            &error_msg,
-        ),
-    );
     channels.send_audit(audit).await;
 }
 
@@ -346,4 +335,37 @@ pub async fn build_system_sink(
     )
     .await?;
     Ok(Some(Arc::new(sink) as Arc<dyn Sink>))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::message::Message;
+    use crate::common::types::{Audit, Event};
+
+    #[tokio::test]
+    async fn test_audit_overflow_redundancy() {
+        let (dlq_tx, _dlq_rx) = mpsc::channel::<Message>(10);
+        let (event_tx, _event_rx) = mpsc::channel::<Event>(10);
+        let (audit_tx, mut audit_rx) = mpsc::channel::<Audit>(10);
+
+        let channels = SystemChannels {
+            dlq: dlq_tx,
+            event: event_tx,
+            audit: audit_tx,
+        };
+
+        route_overflow_to_system(&channels, "test_node", "transform", 100).await;
+
+        let audit = audit_rx.recv().await.expect("Should receive audit");
+
+        // Verification: "error_summary" should NOT be in labels
+        assert!(
+            !audit.labels.contains_key("error_summary"),
+            "Audit labels should not contain redundant 'error_summary'"
+        );
+
+        // It should still have dropped_count
+        assert_eq!(audit.labels.get("dropped_count"), Some(&"100".to_string()));
+    }
 }

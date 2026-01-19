@@ -38,8 +38,8 @@ pipeline:
                 value: "$.crypto_price:USD:btc:coingecko.value" # Extract value from JSON stored in Redis
                 symbol: "BTC"
                 currency: "USD"
-                threshold_low: 8700
-                threshold_high: 9500
+                threshold_low: 87000
+                threshold_high: 95000
 
               - name: "ETH/USD"
                 value: "$.crypto_price:USD:eth:coingecko.value"

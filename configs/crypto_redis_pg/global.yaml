@@ -26,6 +26,14 @@ system:
   # Set to "0s" to disable logging.
   metrics_log_interval: 60s
 
+  # Default retry policy for nodes that support retry (e.g., http_client sources)
+  # If a node doesn't set retry, it inherits this. If both missing, no retry.
+  retry:
+    max_retries: 3
+    initial_delay: "1s"
+    max_delay: "30s"
+    backoff_factor: 2.0
+
   # Base directory for persistent data storage (default: "./data")
   # System sinks (DLQ/Event/Audit) will write to subdirectories here.
   data_dir: "data"
