@@ -9,14 +9,14 @@ pipeline:
   sources:
     - id: cmc_global_api
       type: http_client
-      ttl: "2h"
+      ttl: "24h"
       config:
         urls:
           - name: "global"
             url: "https://pro-api.coinmarketcap.com/v1/global-metrics/quotes/latest"
         headers:
           X-CMC_PRO_API_KEY: "${CMC_API_KEY}"
-        schedule: "25 * * * *"
+        schedule: "1 0,9 * * *"
 
   # ---------------------------------------------------------------------------
   # Transforms: Extract and Normalize

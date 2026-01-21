@@ -10,7 +10,7 @@ pipeline:
   sources:
     - id: alternative_prices_api
       type: http_client
-      ttl: "360s"
+      ttl: "12h"
       config:
         urls:
           - name: "btc"
@@ -21,7 +21,7 @@ pipeline:
             url: "https://api.alternative.me/v2/ticker/solana/?structure=array"
           - name: "bnb"
             url: "https://api.alternative.me/v2/ticker/binancecoin/?structure=array"
-        interval: "180s"
+        schedule: "*/10 7-23 * * *"
         expect_body:
           path: "$.metadata.error"
           eq: null

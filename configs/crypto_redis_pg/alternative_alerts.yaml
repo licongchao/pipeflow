@@ -12,8 +12,8 @@ pipeline:
       config:
         url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
         keys:
-          - "crypto_market:score:fng:alternative.me"
-        interval: "60s"
+          - "crypto_market:score:fng:alternativeme"
+        schedule: "2 9 * * *"
 
   # ---------------------------------------------------------------------------
   # Transforms: Check thresholds (25-75)
@@ -28,7 +28,7 @@ pipeline:
           config:
             outputs:
               - name: "FNG"
-                value: "$.crypto_market:score:fng:alternative.me.value"
+                value: "$.crypto_market:score:fng:alternativeme.value"
                 symbol: "Crypto"
                 currency: "FNG"
                 threshold_low: 25

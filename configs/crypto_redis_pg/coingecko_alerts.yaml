@@ -52,15 +52,15 @@ pipeline:
                 value: "$.crypto_price:BTC:eth:coingecko.value"
                 symbol: "ETH"
                 currency: "BTC"
-                threshold_low: 0.034
-                threshold_high: 0.035
+                threshold_low: 0.032
+                threshold_high: 0.036
 
               - name: "BNB/BTC"
                 value: "$.crypto_price:BTC:bnb:coingecko.value"
                 symbol: "BNB"
                 currency: "BTC"
                 threshold_low: 0.0094
-                threshold_high: 0.01
+                threshold_high: 0.0102
 
         # 2. Filter out missing values (in case Redis key didn't exist)
         - type: filter

@@ -9,12 +9,12 @@ pipeline:
   sources:
     - id: cmc_prices_api_usd
       type: http_client
-      ttl: "120s"
+      ttl: "12h"
       config:
         urls:
           - name: "quotes_usd"
             url: "https://pro-api.coinmarketcap.com/v2/cryptocurrency/quotes/latest?symbol=BTC,ETH,SOL,BNB"
-        interval: "60s"
+        schedule: "*/10 7-23 * * *"
         headers:
           X-CMC_PRO_API_KEY: "${CMC_API_KEY}"
         expect_body:
@@ -23,12 +23,12 @@ pipeline:
 
     - id: cmc_prices_api_btc
       type: http_client
-      ttl: "120s"
+      ttl: "12h"
       config:
         urls:
           - name: "quotes_btc"
             url: "https://pro-api.coinmarketcap.com/v2/cryptocurrency/quotes/latest?symbol=ETH,BNB&convert=BTC"
-        interval: "60s"
+        schedule: "*/10 7-23 * * *"
         headers:
           X-CMC_PRO_API_KEY: "${CMC_API_KEY}"
         expect_body:

@@ -9,25 +9,25 @@ pipeline:
   sources:
     - id: coingecko_prices_api_usd
       type: http_client
-      ttl: "240s"
+      ttl: "12h"
       config:
         urls:
           - name: "markets"
             url: "https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&symbols=btc,eth,sol,bnb"
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
-        interval: "120s"
+        schedule: "*/10 7-23 * * *"
 
     - id: coingecko_prices_api_btc
       type: http_client
-      ttl: "120s"
+      ttl: "12h"
       config:
         urls:
           - name: "eth_btc"
             url: "https://api.coingecko.com/api/v3/coins/markets?vs_currency=btc&symbols=eth,bnb"
         headers:
           x-cg-demo-api-key: "${CG_API_KEY}"
-        interval: "60s"
+        schedule: "*/10 7-23 * * *"
 
   # ---------------------------------------------------------------------------
   # Transforms: Normalize price data
