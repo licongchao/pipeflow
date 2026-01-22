@@ -8,31 +8,31 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 
 ### Beginner
 
-| File                         | Description                                           |
-| ---------------------------- | ----------------------------------------------------- |
-| `source_http_poll.yaml`      | Basic HTTP polling with console output.               |
-| `source_http_server.yaml`    | HTTP webhook input with console output.               |
-| `source_file.yaml`           | Read lines from a file and print them to the console. |
-| `source_sql.yaml`            | Poll a SQLite database and print each row.            |
-| `source_redis.yaml`          | Redis GET polling with SET + TTL output.              |
-| `sink_notify.yaml`           | Route system notifications to notify sinks.           |
+| File                         | Description                                               |
+| ---------------------------- | --------------------------------------------------------- |
+| `source_http_poll.yaml`      | Basic HTTP polling with console output.                   |
+| `source_http_server.yaml`    | HTTP webhook input with console output.                   |
+| `source_file.yaml`           | Read lines from a file and print them to the console.     |
+| `source_sql.yaml`            | Poll a SQLite database and print each row.                |
+| `source_redis.yaml`          | Redis GET polling with SET + TTL output.                  |
+| `sink_notify.yaml`           | Route system notifications to notify sinks.               |
 | `feature_system_config.yaml` | System configuration (DLQ routing, Event logs, Rotation). |
 
 ### Intermediate
 
-| File                    | Description                                                                   |
-| ----------------------- | ----------------------------------------------------------------------------- |
-| `sink_file.yaml`        | HTTP polling with filter + remap transforms, file output.                     |
-| `pipeline_complex.yaml` | Multi-source fan-out to multiple sinks demonstrating DAG topology.            |
-| `sink_sql.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT.               |
-| `transform_window.yaml` | Window aggregation (time/count based) example.                                |
-| `transform_split.yaml`  | Split transform example (array/static outputs + defaults).                    |
+| File                    | Description                                                        |
+| ----------------------- | ------------------------------------------------------------------ |
+| `sink_file.yaml`        | HTTP polling with filter + remap transforms, file output.          |
+| `pipeline_complex.yaml` | Multi-source fan-out to multiple sinks demonstrating DAG topology. |
+| `sink_sql.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT.    |
+| `transform_window.yaml` | Window aggregation (time/count based) example.                     |
+| `transform_split.yaml`  | Split transform example (array/static outputs + defaults).         |
 
 ### Advanced / Real-World
 
-| File                      | Description                                                                   |
-| ------------------------- | ----------------------------------------------------------------------------- |
-| `configs/crypto_redis_pg/` | Real-world crypto metrics pipeline to Redis and Postgres with tagged metrics. |
+| File                    | Description                                                                   |
+| ----------------------- | ----------------------------------------------------------------------------- |
+| `configs/crypto_crawl/` | Real-world market metrics pipeline to Redis and Postgres with tagged metrics. |
 
 ## How to Run
 
@@ -50,7 +50,7 @@ cargo run -- config validate configs/examples/source_http_poll.yaml
 cargo run -- config show configs/examples/source_http_poll.yaml --format yaml
 
 # Run from a directory (merges all YAML files)
-cargo run -- run configs/crypto_redis_pg/
+cargo run -- run configs/crypto_crawl/
 ```
 
 ## Configuration Reference
