@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: coingecko_prices_api_usd
       type: http_client
+      to: [normalize_coingecko_price_metric_usd]
       ttl: "12h"
       config:
         urls:
@@ -20,6 +21,7 @@ pipeline:
 
     - id: coingecko_prices_api_btc
       type: http_client
+      to: [normalize_coingecko_price_metric_btc]
       ttl: "12h"
       config:
         urls:
@@ -34,8 +36,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: normalize_coingecko_price_metric_usd
-      inputs: [coingecko_prices_api_usd]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: split
           config:
@@ -53,8 +54,7 @@ pipeline:
               tags.node: "$META.source_node"
 
     - id: normalize_coingecko_price_metric_btc
-      inputs: [coingecko_prices_api_btc]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: split
           config:

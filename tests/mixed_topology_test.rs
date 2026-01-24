@@ -44,6 +44,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -51,8 +52,7 @@ pipeline:
         interval: "300ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [console_sink, file_sink]
+      to: [console_sink, file_sink]
   sinks:
     # First sink: console (output goes to stdout, not captured)
     - id: console_sink
@@ -119,6 +119,7 @@ pipeline:
   sources:
     - id: poller
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -126,8 +127,7 @@ pipeline:
         interval: "200ms"
   transforms:
     - id: pass_through
-      inputs: [poller]
-      outputs: [console, file]
+      to: [console, file]
   sinks:
     - id: console
       type: console
@@ -192,6 +192,7 @@ pipeline:
   sources:
     - id: src
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -199,8 +200,7 @@ pipeline:
         interval: "300ms"
   transforms:
     - id: pass_through
-      inputs: [src]
-      outputs: [pretty_console, overwrite_file]
+      to: [pretty_console, overwrite_file]
   sinks:
     # Console with pretty format
     - id: pretty_console
@@ -290,6 +290,7 @@ pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -297,6 +298,7 @@ pipeline:
         interval: "200ms"
     - id: src2
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -304,8 +306,7 @@ pipeline:
         interval: "200ms"
   transforms:
     - id: pass_through
-      inputs: [src1, src2]
-      outputs: [file_sink]
+      to: [file_sink]
   sinks:
     # File sink receives from BOTH sources
     - id: file_sink
@@ -410,6 +411,7 @@ pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [to_sink_a]
       config:
         urls:
           - name: "default"
@@ -417,6 +419,7 @@ pipeline:
         interval: "200ms"
     - id: src2
       type: http_client
+      to: [to_sink_a, to_sink_b]
       config:
         urls:
           - name: "default"
@@ -424,6 +427,7 @@ pipeline:
         interval: "200ms"
     - id: src3
       type: http_client
+      to: [to_sink_b]
       config:
         urls:
           - name: "default"
@@ -431,11 +435,9 @@ pipeline:
         interval: "200ms"
   transforms:
     - id: to_sink_a
-      inputs: [src1, src2]
-      outputs: [sink_a]
+      to: [sink_a]
     - id: to_sink_b
-      inputs: [src2, src3]
-      outputs: [sink_b]
+      to: [sink_b]
   sinks:
     - id: sink_a
       type: file

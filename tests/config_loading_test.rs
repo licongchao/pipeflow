@@ -36,7 +36,7 @@ async fn test_config_from_directory_merge_and_run() {
         cfg_dir.join("00_system.yaml"),
         r#"
 system:
-  output_buffer_size: 128
+  channel_size: 128
 "#,
     )
     .expect("Write system config");
@@ -45,8 +45,7 @@ system:
     fs::write(
         cfg_dir.join("01_sources.yaml"),
         r#"
-pipeline:
-  transforms: []
+pipeline: {}
 "#,
     )
     .expect("Write sources config");
@@ -57,10 +56,12 @@ pipeline:
         format!(
             r#"
 pipeline:
+  internal:
+    event:
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [source::system::event]
-      outputs: [sink1]
+      to: [sink1]
       steps:
         - type: remap
           config:
@@ -81,7 +82,7 @@ pipeline:
 
     // Directory load runs normalize + validate internally.
     let config = Config::from_file(&cfg_dir).expect("Config should load from directory");
-    assert_eq!(config.system.output_buffer_size(), 128);
+    assert_eq!(config.system.channel_size(), 128);
 
     assert_eq!(config.pipeline.transforms.len(), 1);
     assert_eq!(config.pipeline.sinks.len(), 1);
@@ -104,7 +105,7 @@ pipeline:
     });
 
     let event = Event::new("dir_merge", serde_json::json!({"hello": "world"}));
-    channels.event.send(event).await.expect("Send event");
+    channels.send_event(event).await;
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
@@ -127,16 +128,18 @@ async fn test_pipeline_config_loads_and_runs_end_to_end() {
     let output_path = temp_dir.path().join("out.jsonl");
     let config_path = temp_dir.path().join("pipeline.yaml");
 
-    // Define a pipeline with explicit transform inputs and outputs.
+    // Define a pipeline driven by internal events.
     fs::write(
         &config_path,
         format!(
             r#"
 pipeline:
+  internal:
+    event:
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [source::system::event]
-      outputs: [out]
+      to: [out]
       steps:
         - type: remap
           config:
@@ -178,7 +181,7 @@ pipeline:
     });
 
     let event = Event::new("outputs", serde_json::json!({}));
-    channels.event.send(event).await.expect("Send event");
+    channels.send_event(event).await;
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 

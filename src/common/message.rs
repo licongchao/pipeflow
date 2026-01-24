@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Shared message wrapper for efficient passing through broadcast channels.
+/// Shared message wrapper for efficient fan-out.
 /// Using Arc avoids cloning the entire Message (which may contain large payloads)
-/// when broadcasting to multiple subscribers.
+/// when sending to multiple downstream targets.
 pub type SharedMessage = Arc<Message>;
 
 /// Message flowing through the pipeline
@@ -31,7 +31,7 @@ pub struct MessageMeta {
     pub source_node: String,
     /// Optional correlation ID for tracing message chains
     pub correlation_id: Option<Uuid>,
-    /// Chain depth to prevent infinite loops in system routing
+    /// Chain depth to prevent infinite loops in internal routing
     pub chain_depth: u8,
     /// Custom key-value tags
     #[serde(default)]
@@ -39,6 +39,9 @@ pub struct MessageMeta {
     /// Optional TTL value from source config (string or number)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<Value>,
+    /// Internal routing targets (not serialized)
+    #[serde(skip)]
+    pub route_targets: Option<Vec<String>>,
 }
 
 impl Message {
@@ -61,6 +64,7 @@ impl Message {
                 chain_depth: self.meta.chain_depth.saturating_add(1),
                 tags: HashMap::new(),
                 ttl: self.meta.ttl.clone(),
+                route_targets: None,
             },
             payload,
         }
@@ -84,7 +88,13 @@ impl MessageMeta {
             chain_depth: 0,
             tags: HashMap::new(),
             ttl: None,
+            route_targets: None,
         }
+    }
+
+    /// Take routing targets, clearing them from the message.
+    pub fn take_route_targets(&mut self) -> Option<Vec<String>> {
+        self.route_targets.take()
     }
 
     /// Add a tag to the metadata

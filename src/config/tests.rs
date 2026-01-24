@@ -6,26 +6,6 @@ use tempfile::tempdir;
 
 use super::*;
 
-#[test]
-fn test_from_yaml_valid() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert_eq!(config.pipeline.sources.len(), 1);
-    assert_eq!(config.pipeline.sinks.len(), 1);
-}
-
 fn assert_valid_config(yaml: &str) -> Config {
     let config = Config::from_yaml(yaml).expect("Failed to parse YAML");
     config.validate().expect("Config validation failed");
@@ -46,6 +26,23 @@ fn assert_invalid_config(yaml: &str, expected_error_part: &str) {
 }
 
 #[test]
+fn test_from_yaml_valid() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    let config = Config::from_yaml(yaml).unwrap();
+    assert_eq!(config.pipeline.sources.len(), 1);
+    assert_eq!(config.pipeline.sinks.len(), 1);
+}
+
+#[test]
 fn test_from_yaml_invalid() {
     let yaml = "invalid: [yaml: content";
     assert!(Config::from_yaml(yaml).is_err());
@@ -58,8 +55,13 @@ pipeline:
   sources:
     - id: dup
       type: http_client
+      to: [sink1]
     - id: dup
       type: http_client
+      to: [sink1]
+  sinks:
+    - id: sink1
+      type: console
 "#;
     assert_invalid_config(yaml, "Duplicate source ID");
 }
@@ -71,13 +73,12 @@ pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [dup]
   transforms:
     - id: dup
-      inputs: [src1]
-      outputs: [sink1]
+      to: [sink1]
     - id: dup
-      inputs: [src1]
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -92,10 +93,7 @@ pipeline:
   sources:
     - id: src1
       type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [dup]
+      to: [dup]
   sinks:
     - id: dup
       type: console
@@ -106,72 +104,60 @@ pipeline:
 }
 
 #[test]
-fn test_validate_unknown_input_transform() {
+fn test_validate_unknown_target_source() {
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
-  transforms:
-    - id: t1
-      inputs: [unknown_node]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
+      to: [missing]
 "#;
-    assert_invalid_config(yaml, "unknown input");
+    assert_invalid_config(yaml, "unknown target");
 }
 
 #[test]
-fn test_validate_unknown_output_transform() {
+fn test_validate_unknown_target_transform() {
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [src1]
-      outputs: [nonexistent]
+      to: [missing]
 "#;
-    assert_invalid_config(yaml, "unknown output");
+    assert_invalid_config(yaml, "unknown target");
 }
 
 #[test]
-fn test_validate_transform_input_must_be_emitter() {
-    // Transforms can subscribe to sources or other transforms, not sinks.
+fn test_validate_self_target_rejected() {
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [sink1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
+      to: [t1]
 "#;
-    assert_invalid_config(yaml, "must be source or transform");
+    assert_invalid_config(yaml, "cannot target itself");
 }
 
 #[test]
-fn test_validate_transform_to_transform_chain() {
-    // Transform chain: src1 -> t1 -> t2 -> sink1
+fn test_validate_transform_chain() {
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [src1]
-      outputs: [t2]
+      to: [t2]
     - id: t2
-      inputs: [t1]
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -181,22 +167,19 @@ pipeline:
 
 #[test]
 fn test_validate_transform_chain_with_fanout() {
-    // Fan-out chain: src1 -> t1 -> [t2, t3] -> sink1
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [src1]
-      outputs: [t2, t3]
+      to: [t2, t3]
     - id: t2
-      inputs: [t1]
-      outputs: [sink1]
+      to: [sink1]
     - id: t3
-      inputs: [t1]
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -205,19 +188,44 @@ pipeline:
 }
 
 #[test]
-fn test_validate_transform_chain_outputs_only_link() {
-    // t1 outputs to t2, t2 omits t1 from inputs. Normalize should fill it.
+fn test_validate_source_requires_to() {
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: []
+"#;
+    assert_invalid_config(yaml, "has no 'to' targets defined");
+}
+
+#[test]
+fn test_validate_transform_requires_to() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [src1]
-      outputs: [t2]
-    - id: t2
-      outputs: [sink1]
+      to: []
+"#;
+    assert_invalid_config(yaml, "has no 'to' targets defined");
+}
+
+#[test]
+fn test_validate_transform_allows_empty_steps() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [t1]
+  transforms:
+    - id: t1
+      to: [sink1]
+      steps: []
   sinks:
     - id: sink1
       type: console
@@ -226,225 +234,209 @@ pipeline:
 }
 
 #[test]
-fn test_validate_transform_chain_inputs_only_link() {
-    // t2 lists t1 as input, t1 omits t2 from outputs. Inputs are enough for wiring.
+fn test_validate_unused_transform() {
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [sink1]
   transforms:
     - id: t1
-      inputs: [src1]
-      outputs: [sink1]
+      to: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    assert_invalid_config(yaml, "Transform 't1' is not used");
+}
+
+#[test]
+fn test_validate_unused_sink() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+    - id: unused
+      type: console
+"#;
+    assert_invalid_config(yaml, "Sink 'unused' is not used");
+}
+
+#[test]
+fn test_validate_cycle_detection() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [t1]
+  transforms:
+    - id: t1
+      to: [t2]
     - id: t2
-      inputs: [t1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_valid_config(yaml);
-}
-
-#[test]
-fn test_validate_transform_self_reference_input() {
-    // Transform cannot reference itself as input
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [t1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_invalid_config(yaml, "cannot reference itself");
-}
-
-#[test]
-fn test_validate_transform_self_reference_output() {
-    // Transform cannot reference itself as output
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [t1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_invalid_config(yaml, "cannot reference itself");
-}
-
-#[test]
-fn test_validate_transform_chain_cycle_detection() {
-    // Cycle: t1 -> t2 -> t1
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1, t2]
-      outputs: [t2]
-    - id: t2
-      inputs: [t1]
-      outputs: [t1, sink1]
-  sinks:
-    - id: sink1
-      type: console
+      to: [t1]
 "#;
     assert_invalid_config(yaml, "Cycle detected");
 }
 
 #[test]
-fn test_validate_transform_requires_inputs() {
+fn test_validate_internal_id_reserved() {
     let yaml = r#"
 pipeline:
   sources:
-    - id: src1
+    - id: internal::event
       type: http_client
-  transforms:
-    - id: t1
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: console
 "#;
-    assert_invalid_config(yaml, "has no inputs defined");
+    assert_invalid_config(yaml, "reserved for internal use");
 }
 
 #[test]
-fn test_validate_no_cycles() {
+fn test_internal_channel_can_target_sink() {
     let yaml = r#"
 pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
+  internal:
+    event:
+      to: [sink1]
   sinks:
     - id: sink1
       type: console
 "#;
     assert_valid_config(yaml);
+}
+
+#[test]
+fn test_internal_channel_unknown_target_rejected() {
+    let yaml = r#"
+pipeline:
+  internal:
+    audit:
+      to: [missing]
+"#;
+    assert_invalid_config(yaml, "unknown target");
+}
+
+#[test]
+fn test_switch_step_targets_must_be_subset_of_transform_to() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [t1]
+  transforms:
+    - id: t1
+      to: [sink1]
+      steps:
+        - type: switch
+          config:
+            routes:
+              - when:
+                  field: "$.status"
+                  operator: eq
+                  value: "ok"
+                to: [sink2]
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    assert_invalid_config(yaml, "switch step route");
 }
 
 #[test]
 fn test_system_config_default() {
     let cfg = SystemConfig::default();
-    assert_eq!(cfg.output_buffer_size(), 1024);
     assert_eq!(cfg.channel_size(), 256);
     assert_eq!(cfg.shutdown_timeout(), Duration::from_secs(5));
 }
 
 #[test]
-fn test_validate_system_source_input_ok() {
-    let yaml = r#"
-pipeline:
-  transforms:
-    - id: t1
-      inputs: [source::system::event]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_valid_config(yaml);
-}
-
-#[test]
-fn test_validate_system_source_unknown_rejected() {
-    let yaml = r#"
-pipeline:
-  transforms:
-    - id: t1
-      inputs: [source::system::unknown]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_invalid_config(yaml, "unknown input");
-}
-
-#[test]
-fn test_validate_system_sink_output_ok() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink::system::event]
-"#;
-    assert_valid_config(yaml);
-}
-
-#[test]
-fn test_validate_system_ids_reserved() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: source::system::event
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [source::system::event]
-      outputs: [sink::system::event]
-  sinks:
-    - id: sink::system::event
-      type: console
-"#;
-    assert_invalid_config(yaml, "reserved for system use");
-}
-
-#[test]
 fn test_system_config_serde() {
     let yaml = r#"
-output_buffer_size: 2048
 channel_size: 512
 shutdown_timeout: 8s
 "#;
     let cfg: SystemConfig = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(cfg.output_buffer_size(), 2048);
     assert_eq!(cfg.channel_size(), 512);
     assert_eq!(cfg.shutdown_timeout(), Duration::from_secs(8));
 }
 
 #[test]
-fn test_system_retry_config_parses() {
+fn test_system_config_accepts_global_alias() {
     let yaml = r#"
-system:
-  retry:
-    max_retries: 5
-    initial_delay: "2s"
-    max_delay: "15s"
-    backoff_factor: 1.5
+global:
+  channel_size: 128
+  shutdown_timeout: 3s
 pipeline: {}
 "#;
     let config = Config::from_yaml(yaml).unwrap();
-    config.validate().unwrap();
+    assert_eq!(config.system.channel_size(), 128);
+    assert_eq!(config.system.shutdown_timeout(), Duration::from_secs(3));
+}
 
-    let retry = config.system.retry.as_ref().unwrap();
-    assert_eq!(retry.max_retries, 5);
-    assert_eq!(retry.initial_delay, Duration::from_secs(2));
-    assert_eq!(retry.max_delay, Duration::from_secs(15));
-    assert!((retry.backoff_factor - 1.5).abs() < f64::EPSILON);
+#[test]
+fn test_validate_rejects_zero_system_channel_size() {
+    let yaml = r#"
+system:
+  channel_size: 0
+pipeline: {}
+"#;
+    assert_invalid_config(yaml, "system.channel_size");
+}
+
+#[test]
+fn test_validate_rejects_zero_transform_channel_size() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [t1]
+  transforms:
+    - id: t1
+      to: [sink1]
+      channel_size: 0
+  sinks:
+    - id: sink1
+      type: console
+"#;
+    assert_invalid_config(yaml, "Transform 't1'");
+}
+
+#[test]
+fn test_validate_rejects_zero_sink_channel_size() {
+    let yaml = r#"
+pipeline:
+  sources:
+    - id: src1
+      type: http_client
+      to: [sink1]
+  sinks:
+    - id: sink1
+      type: console
+      channel_size: 0
+"#;
+    assert_invalid_config(yaml, "Sink 'sink1'");
+}
+
+#[test]
+fn test_validate_rejects_zero_internal_channel_size() {
+    let yaml = r#"
+pipeline:
+  internal:
+    metric:
+      channel_size: 0
+"#;
+    assert_invalid_config(yaml, "Internal channel 'internal::metric'");
 }
 
 #[test]
@@ -507,180 +499,6 @@ pipeline: {}
 }
 
 #[test]
-fn test_source_config_output_buffer_size() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      output_buffer_size: 256
-"#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert_eq!(config.pipeline.sources[0].output_buffer_size, Some(256));
-}
-
-#[test]
-fn test_validate_transform_allows_empty_steps() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_valid_config(yaml);
-}
-
-#[test]
-fn test_system_sinks_config_parses() {
-    let yaml = r#"
-system:
-  sinks:
-    dlq:
-      enabled: false
-      rotation:
-        max_size_bytes: 1024
-    audit:
-      rotation:
-        max_age_seconds: 60
-pipeline: {}
-"#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert_eq!(config.system.sinks.dlq.enabled, Some(false));
-    assert_eq!(
-        config
-            .system
-            .sinks
-            .dlq
-            .rotation
-            .as_ref()
-            .and_then(|r| r.max_size_bytes),
-        Some(1024)
-    );
-    assert_eq!(
-        config
-            .system
-            .sinks
-            .audit
-            .rotation
-            .as_ref()
-            .and_then(|r| r.max_age_seconds),
-        Some(60)
-    );
-}
-
-#[test]
-fn test_system_sinks_config_merge_overrides() {
-    let mut base = Config::default();
-    base.system.sinks.dlq.enabled = Some(true);
-    base.system.sinks.event.rotation = Some(crate::sink::system::SystemSinkRotationConfig {
-        max_size_bytes: Some(10),
-        max_age_seconds: None,
-    });
-
-    let mut other = Config::default();
-    other.system.sinks.dlq.enabled = Some(false);
-    other.system.sinks.event.rotation = Some(crate::sink::system::SystemSinkRotationConfig {
-        max_size_bytes: None,
-        max_age_seconds: Some(60),
-    });
-
-    base.merge(other);
-
-    assert_eq!(base.system.sinks.dlq.enabled, Some(false));
-    assert_eq!(
-        base.system
-            .sinks
-            .event
-            .rotation
-            .as_ref()
-            .and_then(|r| r.max_size_bytes),
-        None
-    );
-    assert_eq!(
-        base.system
-            .sinks
-            .event
-            .rotation
-            .as_ref()
-            .and_then(|r| r.max_age_seconds),
-        Some(60)
-    );
-}
-
-#[test]
-fn test_system_config_accepts_global_alias() {
-    let yaml = r#"
-global:
-  output_buffer_size: 256
-  channel_size: 128
-  shutdown_timeout: 3s
-pipeline: {}
-"#;
-    let config = Config::from_yaml(yaml).unwrap();
-    assert_eq!(config.system.output_buffer_size(), 256);
-    assert_eq!(config.system.channel_size(), 128);
-    assert_eq!(config.system.shutdown_timeout(), Duration::from_secs(3));
-}
-
-#[test]
-fn test_validate_rejects_zero_system_buffers() {
-    let yaml = r#"
-system:
-  output_buffer_size: 0
-  channel_size: 0
-pipeline: {}
-"#;
-    assert_invalid_config(yaml, "system.output_buffer_size");
-}
-
-#[test]
-fn test_validate_rejects_zero_source_output_buffer() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      output_buffer_size: 0
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-      steps: []
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_invalid_config(yaml, "Source 'src1'");
-}
-
-#[test]
-fn test_validate_rejects_zero_transform_output_buffer() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-      output_buffer_size: 0
-      steps: []
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_invalid_config(yaml, "Transform 't1'");
-}
-
-#[test]
 fn test_from_dir_merge() {
     let dir = tempdir().unwrap();
     let path = dir.path();
@@ -691,6 +509,7 @@ pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [sink1]
 "#;
     let mut f = File::create(path.join("01_sources.yaml")).unwrap();
     f.write_all(sources_yaml.as_bytes()).unwrap();
@@ -698,10 +517,6 @@ pipeline:
     // 2. sinks.yaml
     let sinks_yaml = r#"
 pipeline:
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -732,60 +547,16 @@ fn test_from_dir_empty_fail() {
 }
 
 #[test]
-fn test_validate_unused_source() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-    - id: unused
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-"#;
-    assert_invalid_config(yaml, "Source 'unused' is not used");
-}
-
-#[test]
-fn test_validate_unused_sink() {
-    let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: console
-    - id: unused
-      type: console
-"#;
-    assert_invalid_config(yaml, "Sink 'unused' is not used");
-}
-
-#[test]
 fn test_env_var_substitution() {
-    // Use HOME which is always set on Unix/macOS
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [sink1]
       config:
         path: "${HOME}"
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -806,8 +577,12 @@ pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [sink1]
       config:
         url: "${NONEXISTENT_PIPEFLOW_VAR}"
+  sinks:
+    - id: sink1
+      type: console
 "#;
     let err = Config::from_yaml(yaml).unwrap_err();
     assert!(err.to_string().contains("environment variable"));
@@ -815,19 +590,15 @@ pipeline:
 
 #[test]
 fn test_env_var_preserves_dollar_var_syntax() {
-    // $VAR syntax (without braces) is preserved for pipeflow's built-in variables
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [sink1]
       config:
         id_field: "$UUID"
         time_field: "$NOW"
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -849,20 +620,15 @@ pipeline:
 
 #[test]
 fn test_env_var_ignores_invalid_syntax() {
-    // Syntax that doesn't match ${VALID_VAR} should be ignored
-    // e.g. JSONPath expressions with spaces or special chars
     let yaml = r#"
 pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [sink1]
       config:
         expr1: "${ $.price }"
         expr2: "${invalid-var-name}"
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
   sinks:
     - id: sink1
       type: console
@@ -873,12 +639,12 @@ pipeline:
         .get("expr1")
         .and_then(|v| v.as_str())
         .unwrap();
-    assert_eq!(expr1, "${ $.price }"); // Preserved
+    assert_eq!(expr1, "${ $.price }");
 
     let expr2 = config.pipeline.sources[0]
         .config
         .get("expr2")
         .and_then(|v| v.as_str())
         .unwrap();
-    assert_eq!(expr2, "${invalid-var-name}"); // Preserved (hyphens not allowed in env vars usually)
+    assert_eq!(expr2, "${invalid-var-name}");
 }

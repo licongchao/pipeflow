@@ -55,6 +55,9 @@ pub struct PipelineConfig {
     /// Sink definitions
     #[serde(default)]
     pub sinks: Vec<SinkConfig>,
+    /// Internal channel configuration
+    #[serde(default)]
+    pub internal: InternalConfig,
 }
 
 impl Config {
@@ -167,9 +170,6 @@ impl Config {
     /// Merge another configuration into this one
     pub fn merge(&mut self, other: Config) {
         // Merge system config (override)
-        if other.system.output_buffer_size.is_some() {
-            self.system.output_buffer_size = other.system.output_buffer_size;
-        }
         if other.system.channel_size.is_some() {
             self.system.channel_size = other.system.channel_size;
         }
@@ -182,7 +182,6 @@ impl Config {
         if other.system.retry.is_some() {
             self.system.retry = other.system.retry;
         }
-        self.system.sinks.merge(&other.system.sinks);
         self.system.notify.merge(&other.system.notify);
         self.system.api.merge(&other.system.api);
         self.system.database.merge(&other.system.database);
@@ -191,53 +190,31 @@ impl Config {
         self.pipeline.sources.extend(other.pipeline.sources);
         self.pipeline.transforms.extend(other.pipeline.transforms);
         self.pipeline.sinks.extend(other.pipeline.sinks);
+        self.pipeline.internal.merge(&other.pipeline.internal);
     }
 
     /// Normalize configuration.
     pub fn normalize(&mut self) -> Result<()> {
-        // Infer transform-to-transform inputs from upstream outputs so users can
-        // declare the link on either side.
-        let mut transform_index = HashMap::with_capacity(self.pipeline.transforms.len());
-        for (idx, transform) in self.pipeline.transforms.iter().enumerate() {
-            transform_index.insert(transform.id.clone(), idx);
-        }
-
-        let mut edges = Vec::new();
-        for transform in &self.pipeline.transforms {
-            for output in &transform.outputs {
-                if transform_index.contains_key(output) {
-                    edges.push((transform.id.clone(), output.clone()));
-                }
-            }
-        }
-
-        for (upstream, downstream) in edges {
-            if upstream == downstream {
-                continue;
-            }
-            if let Some(&idx) = transform_index.get(&downstream) {
-                let inputs = &mut self.pipeline.transforms[idx].inputs;
-                if !inputs.iter().any(|id| id == &upstream) {
-                    inputs.push(upstream);
-                }
-            }
-        }
-
         Ok(())
     }
 
-    /// Return all edges in the pipeline (source -> transform, transform -> sink).
-    ///
-    /// Sources only emit, transforms connect sources to sinks.
+    /// Return all edges in the pipeline (from -> to).
     pub fn input_edges(&self) -> Vec<(&str, &str)> {
         let mut edges = Vec::new();
 
-        for transform in &self.pipeline.transforms {
-            for input in &transform.inputs {
-                edges.push((input.as_str(), transform.id.as_str()));
+        for source in &self.pipeline.sources {
+            for target in &source.to {
+                edges.push((source.id.as_str(), target.as_str()));
             }
-            for output in &transform.outputs {
-                edges.push((transform.id.as_str(), output.as_str()));
+        }
+        for transform in &self.pipeline.transforms {
+            for target in &transform.to {
+                edges.push((transform.id.as_str(), target.as_str()));
+            }
+        }
+        for (internal_id, internal_cfg) in self.pipeline.internal.iter() {
+            for target in &internal_cfg.to {
+                edges.push((internal_id, target.as_str()));
             }
         }
 
@@ -252,11 +229,6 @@ impl Config {
     }
 
     fn validate_inner(&self) -> Result<()> {
-        if matches!(self.system.output_buffer_size, Some(0)) {
-            return Err(config_validation_error!(
-                "system.output_buffer_size must be greater than 0"
-            ));
-        }
         if matches!(self.system.channel_size, Some(0)) {
             return Err(config_validation_error!(
                 "system.channel_size must be greater than 0"
@@ -293,24 +265,15 @@ impl Config {
         let mut ids: HashSet<&str> = HashSet::new();
         let mut source_ids: HashSet<&str> = HashSet::new();
         let mut sink_ids: HashSet<&str> = HashSet::new();
+        let mut transform_ids: HashSet<&str> = HashSet::new();
 
-        let system_source_ids: HashSet<&str> = crate::source::system::VALID_SYSTEM_SOURCE_IDS
-            .iter()
-            .copied()
-            .collect();
-        let system_sink_ids: HashSet<&str> = crate::sink::system::VALID_SYSTEM_SINK_IDS
+        let internal_ids: HashSet<&str> = crate::internal::VALID_INTERNAL_IDS
             .iter()
             .copied()
             .collect();
 
         // Collect all node IDs and check for duplicates
         for source in &self.pipeline.sources {
-            if matches!(source.output_buffer_size, Some(0)) {
-                return Err(config_validation_error!(format!(
-                    "Source '{}' has output_buffer_size of 0 (must be greater than 0)",
-                    source.id
-                )));
-            }
             if let Some(ttl) = &source.ttl {
                 validate_source_ttl(&source.id, ttl)?;
             }
@@ -321,19 +284,24 @@ impl Config {
                 )));
             }
             source_ids.insert(source.id.as_str());
-            if system_source_ids.contains(source.id.as_str()) {
+            if internal_ids.contains(source.id.as_str()) {
                 return Err(config_validation_error!(format!(
-                    "Source '{}' is reserved for system use",
+                    "Source '{}' is reserved for internal use",
+                    source.id
+                )));
+            }
+            if source.to.is_empty() {
+                return Err(config_validation_error!(format!(
+                    "Source '{}' has no 'to' targets defined",
                     source.id
                 )));
             }
         }
-        // Collect transform IDs for chain validation
-        let mut transform_ids: HashSet<&str> = HashSet::new();
+
         for transform in &self.pipeline.transforms {
-            if matches!(transform.output_buffer_size, Some(0)) {
+            if matches!(transform.channel_size, Some(0)) {
                 return Err(config_validation_error!(format!(
-                    "Transform '{}' has output_buffer_size of 0 (must be greater than 0)",
+                    "Transform '{}' has channel_size of 0 (must be greater than 0)",
                     transform.id
                 )));
             }
@@ -344,20 +312,28 @@ impl Config {
                 )));
             }
             transform_ids.insert(transform.id.as_str());
-            if transform.inputs.is_empty() {
+            if internal_ids.contains(transform.id.as_str()) {
                 return Err(config_validation_error!(format!(
-                    "Transform '{}' has no inputs defined",
+                    "Transform '{}' is reserved for internal use",
                     transform.id
                 )));
             }
-            if transform.outputs.is_empty() {
+            if transform.to.is_empty() {
                 return Err(config_validation_error!(format!(
-                    "Transform '{}' has no outputs defined",
+                    "Transform '{}' has no 'to' targets defined",
                     transform.id
                 )));
             }
+            validate_transform_steps(transform)?;
         }
+
         for sink in &self.pipeline.sinks {
+            if matches!(sink.channel_size, Some(0)) {
+                return Err(config_validation_error!(format!(
+                    "Sink '{}' has channel_size of 0 (must be greater than 0)",
+                    sink.id
+                )));
+            }
             if !ids.insert(sink.id.as_str()) {
                 return Err(config_validation_error!(format!(
                     "Duplicate sink ID: {}",
@@ -365,107 +341,112 @@ impl Config {
                 )));
             }
             sink_ids.insert(sink.id.as_str());
-            if system_sink_ids.contains(sink.id.as_str()) {
+            if internal_ids.contains(sink.id.as_str()) {
                 return Err(config_validation_error!(format!(
-                    "Sink '{}' is reserved for system use",
+                    "Sink '{}' is reserved for internal use",
                     sink.id
                 )));
             }
         }
 
-        // Track used nodes to detect orphans
-        let mut used_source_ids: HashSet<&str> = HashSet::new();
-        let mut used_sink_ids: HashSet<&str> = HashSet::new();
-        let mut used_transform_ids: HashSet<&str> = HashSet::new();
-
-        // Validate input references (sources or other transforms)
-        for transform in &self.pipeline.transforms {
-            for input_str in &transform.inputs {
-                let input = input_str.as_str();
-                // Input must be a source, system source, or another transform
-                let is_source = source_ids.contains(input) || system_source_ids.contains(input);
-                let is_transform = transform_ids.contains(input);
-
-                if !is_source && !is_transform {
-                    return Err(config_validation_error!(format!(
-                        "Transform '{}' references unknown input '{}' (must be source or transform)",
-                        transform.id, input
-                    )));
-                }
-
-                // Prevent self-reference
-                if input == transform.id {
-                    return Err(config_validation_error!(format!(
-                        "Transform '{}' cannot reference itself as input",
-                        transform.id
-                    )));
-                }
-
-                if source_ids.contains(input) {
-                    used_source_ids.insert(input);
-                }
-                if is_transform {
-                    used_transform_ids.insert(input);
-                }
-            }
-            for output_str in &transform.outputs {
-                let output = output_str.as_str();
-                // Output must be a sink, system sink, or another transform
-                let is_sink = sink_ids.contains(output) || system_sink_ids.contains(output);
-                let is_transform = transform_ids.contains(output);
-
-                if !is_sink && !is_transform {
-                    return Err(config_validation_error!(format!(
-                        "Transform '{}' references unknown output '{}' (must be sink or transform)",
-                        transform.id, output
-                    )));
-                }
-
-                // Prevent self-reference
-                if output == transform.id {
-                    return Err(config_validation_error!(format!(
-                        "Transform '{}' cannot reference itself as output",
-                        transform.id
-                    )));
-                }
-
-                if sink_ids.contains(output) {
-                    used_sink_ids.insert(output);
-                }
-                if is_sink {
-                    used_transform_ids.insert(transform.id.as_str());
-                }
-                if is_transform {
-                    used_transform_ids.insert(output);
-                }
+        for (internal_id, internal_cfg) in self.pipeline.internal.iter() {
+            if matches!(internal_cfg.channel_size, Some(0)) {
+                return Err(config_validation_error!(format!(
+                    "Internal channel '{}' has channel_size of 0 (must be greater than 0)",
+                    internal_id
+                )));
             }
         }
 
-        // Check for unused sources
+        let mut target_ids: HashSet<&str> = HashSet::new();
+        target_ids.extend(transform_ids.iter().copied());
+        target_ids.extend(sink_ids.iter().copied());
+        target_ids.extend(internal_ids.iter().copied());
+
+        let validate_targets =
+            |label: &str, node_id: &str, targets: &[String], allow_empty: bool| -> Result<()> {
+                if targets.is_empty() && !allow_empty {
+                    return Err(config_validation_error!(format!(
+                        "{} '{}' has no 'to' targets defined",
+                        label, node_id
+                    )));
+                }
+
+                let mut seen = HashSet::new();
+                for target in targets {
+                    let target_id = target.as_str();
+                    if !seen.insert(target_id) {
+                        return Err(config_validation_error!(format!(
+                            "{} '{}' has duplicate target '{}'",
+                            label, node_id, target_id
+                        )));
+                    }
+                    if node_id == target_id {
+                        return Err(config_validation_error!(format!(
+                            "{} '{}' cannot target itself",
+                            label, node_id
+                        )));
+                    }
+                    if !target_ids.contains(target_id) {
+                        return Err(config_validation_error!(format!(
+                            "{} '{}' references unknown target '{}'",
+                            label, node_id, target_id
+                        )));
+                    }
+                }
+                Ok(())
+            };
+
         for source in &self.pipeline.sources {
-            if !used_source_ids.contains(source.id.as_str()) {
-                return Err(config_validation_error!(format!(
-                    "Source '{}' is not used by any transform",
-                    source.id
-                )));
+            validate_targets("Source", &source.id, &source.to, false)?;
+        }
+        for transform in &self.pipeline.transforms {
+            validate_targets("Transform", &transform.id, &transform.to, false)?;
+        }
+        for (internal_id, internal_cfg) in self.pipeline.internal.iter() {
+            validate_targets("Internal", internal_id, &internal_cfg.to, true)?;
+        }
+
+        // Track used nodes to detect orphans
+        let mut used_sink_ids: HashSet<String> = HashSet::new();
+        let mut used_transform_ids: HashSet<String> = HashSet::new();
+
+        let mut mark_targets = |targets: &[String]| {
+            for target in targets {
+                let target_id = target.as_str();
+                if transform_ids.contains(target_id) {
+                    used_transform_ids.insert(target.clone());
+                } else if sink_ids.contains(target_id) {
+                    used_sink_ids.insert(target.clone());
+                }
             }
+        };
+
+        for source in &self.pipeline.sources {
+            mark_targets(&source.to);
+        }
+        for transform in &self.pipeline.transforms {
+            mark_targets(&transform.to);
+        }
+        for (_, internal_cfg) in self.pipeline.internal.iter() {
+            mark_targets(&internal_cfg.to);
         }
 
         // Check for unused sinks
         for sink in &self.pipeline.sinks {
             if !used_sink_ids.contains(sink.id.as_str()) {
                 return Err(config_validation_error!(format!(
-                    "Sink '{}' is not used by any transform",
+                    "Sink '{}' is not used by any upstream node",
                     sink.id
                 )));
             }
         }
 
-        // Check for unused transforms
+        // Check for unused transforms (no upstream)
         for transform in &self.pipeline.transforms {
             if !used_transform_ids.contains(transform.id.as_str()) {
                 return Err(config_validation_error!(format!(
-                    "Transform '{}' is not used by any transform or sink",
+                    "Transform '{}' is not used by any upstream node",
                     transform.id
                 )));
             }
@@ -492,8 +473,11 @@ impl Config {
         for sink in &self.pipeline.sinks {
             graph.entry(sink.id.as_str()).or_default();
         }
+        for (internal_id, _) in self.pipeline.internal.iter() {
+            graph.entry(internal_id).or_default();
+        }
 
-        // Add edges from inputs and outputs to their consumers.
+        // Add edges from upstream nodes to their downstream consumers.
         for (from, to) in self.input_edges() {
             graph.entry(from).or_default().push(to);
         }
@@ -544,24 +528,104 @@ impl Config {
     }
 }
 
-/// Default buffer size for broadcast outputs (fan-out channels).
-const DEFAULT_OUTPUT_BUFFER_SIZE: usize = 1024;
+fn validate_transform_steps(transform: &TransformConfig) -> Result<()> {
+    const ALLOWED_STEPS: &[&str] = &["filter", "compute", "remap", "split", "switch"];
+
+    let target_set: HashSet<&str> = transform.to.iter().map(|t| t.as_str()).collect();
+
+    for (step_index, step) in transform.steps.iter().enumerate() {
+        if !ALLOWED_STEPS.contains(&step.step_type.as_str()) {
+            return Err(config_validation_error!(format!(
+                "Transform '{}' has unsupported step type '{}' at index {}",
+                transform.id, step.step_type, step_index
+            )));
+        }
+
+        if step.step_type == "switch" {
+            let cfg: crate::transform::switch::SwitchStepConfig =
+                serde_yaml::from_value(step.config.clone()).map_err(|e| {
+                    config_validation_error!(format!(
+                        "Transform '{}' switch step config invalid: {}",
+                        transform.id, e
+                    ))
+                })?;
+
+            if cfg.routes.is_empty() {
+                return Err(config_validation_error!(format!(
+                    "Transform '{}' switch step requires at least one route",
+                    transform.id
+                )));
+            }
+
+            for (route_index, route) in cfg.routes.iter().enumerate() {
+                if route.to.is_empty() {
+                    return Err(config_validation_error!(format!(
+                        "Transform '{}' switch step route {} has empty 'to'",
+                        transform.id,
+                        route_index + 1
+                    )));
+                }
+
+                let mut seen = HashSet::new();
+                for target in &route.to {
+                    let target_id = target.as_str();
+                    if !seen.insert(target_id) {
+                        return Err(config_validation_error!(format!(
+                            "Transform '{}' switch step route {} has duplicate target '{}'",
+                            transform.id,
+                            route_index + 1,
+                            target_id
+                        )));
+                    }
+                    if !target_set.contains(target_id) {
+                        return Err(config_validation_error!(format!(
+                            "Transform '{}' switch step route {} references unknown target '{}'",
+                            transform.id,
+                            route_index + 1,
+                            target_id
+                        )));
+                    }
+                }
+            }
+
+            if let Some(default_to) = cfg.default_to.as_ref() {
+                if default_to.is_empty() {
+                    return Err(config_validation_error!(format!(
+                        "Transform '{}' switch step default_to must be non-empty",
+                        transform.id
+                    )));
+                }
+
+                let mut seen = HashSet::new();
+                for target in default_to {
+                    let target_id = target.as_str();
+                    if !seen.insert(target_id) {
+                        return Err(config_validation_error!(format!(
+                            "Transform '{}' switch step default_to has duplicate target '{}'",
+                            transform.id, target_id
+                        )));
+                    }
+                    if !target_set.contains(target_id) {
+                        return Err(config_validation_error!(format!(
+                            "Transform '{}' switch step default_to references unknown target '{}'",
+                            transform.id, target_id
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 const DEFAULT_SYSTEM_CHANNEL_SIZE: usize = 256;
 const DEFAULT_SHUTDOWN_TIMEOUT_SECS: u64 = 5;
 
 /// System configuration
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SystemConfig {
-    /// Default broadcast output buffer size for sources/transforms (default: 1024)
-    ///
-    /// The default value is `None` so directory-based config merging can distinguish between:
-    /// - "not specified in this file" (None) vs
-    /// - "explicitly set" (Some(...))
-    ///
-    /// The effective default is still applied by `output_buffer_size()`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_buffer_size: Option<usize>,
-    /// Buffer size for system channels (DLQ/Event/Notify).
+    /// Default buffer size for node channels (transform/sink/internal).
     ///
     /// The default value is `None` so directory-based config merging can distinguish between:
     /// - "not specified in this file" (None) vs
@@ -607,10 +671,6 @@ pub struct SystemConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
 
-    /// System sink configuration
-    #[serde(default)]
-    pub sinks: crate::sink::system::SystemSinksConfig,
-
     /// System notify defaults
     #[serde(default)]
     pub notify: SystemNotifyConfig,
@@ -625,12 +685,6 @@ pub struct SystemConfig {
 }
 
 impl SystemConfig {
-    /// Get output buffer size with fallback to default
-    pub fn output_buffer_size(&self) -> usize {
-        self.output_buffer_size
-            .unwrap_or(DEFAULT_OUTPUT_BUFFER_SIZE)
-    }
-
     /// Get system channel size with fallback to default
     pub fn channel_size(&self) -> usize {
         self.channel_size.unwrap_or(DEFAULT_SYSTEM_CHANNEL_SIZE)
@@ -962,6 +1016,125 @@ fn validate_source_ttl(source_id: &str, ttl: &JsonValue) -> Result<()> {
     Ok(())
 }
 
+/// Internal channel configuration
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InternalConfig {
+    /// Audit channel settings
+    #[serde(default)]
+    pub audit: InternalChannelConfig,
+    /// Event channel settings
+    #[serde(default)]
+    pub event: InternalChannelConfig,
+    /// Notify channel settings
+    #[serde(default)]
+    pub notify: InternalChannelConfig,
+    /// Metric channel settings
+    #[serde(default)]
+    pub metric: InternalChannelConfig,
+    /// DLQ channel settings
+    #[serde(default)]
+    pub dlq: InternalChannelConfig,
+}
+
+impl InternalConfig {
+    /// Iterate internal channel IDs with their configs in a stable order.
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &InternalChannelConfig)> {
+        use crate::internal::{
+            INTERNAL_AUDIT_ID, INTERNAL_DLQ_ID, INTERNAL_EVENT_ID, INTERNAL_METRIC_ID,
+            INTERNAL_NOTIFY_ID,
+        };
+        [
+            (INTERNAL_AUDIT_ID, &self.audit),
+            (INTERNAL_EVENT_ID, &self.event),
+            (INTERNAL_NOTIFY_ID, &self.notify),
+            (INTERNAL_METRIC_ID, &self.metric),
+            (INTERNAL_DLQ_ID, &self.dlq),
+        ]
+        .into_iter()
+    }
+
+    /// Return the internal channel config for a known internal ID.
+    pub fn entry_for(&self, id: &str) -> Option<&InternalChannelConfig> {
+        match id {
+            crate::internal::INTERNAL_AUDIT_ID => Some(&self.audit),
+            crate::internal::INTERNAL_EVENT_ID => Some(&self.event),
+            crate::internal::INTERNAL_NOTIFY_ID => Some(&self.notify),
+            crate::internal::INTERNAL_METRIC_ID => Some(&self.metric),
+            crate::internal::INTERNAL_DLQ_ID => Some(&self.dlq),
+            _ => None,
+        }
+    }
+
+    /// Merge another internal config into this one, overriding set fields.
+    pub fn merge(&mut self, other: &InternalConfig) {
+        self.audit.merge(&other.audit);
+        self.event.merge(&other.event);
+        self.notify.merge(&other.notify);
+        self.metric.merge(&other.metric);
+        self.dlq.merge(&other.dlq);
+    }
+}
+
+/// Internal channel entry configuration
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InternalChannelConfig {
+    /// Downstream node IDs (transforms, sinks, or internal channels)
+    #[serde(default)]
+    pub to: Vec<String>,
+    /// Channel buffer size (overrides system setting)
+    #[serde(default)]
+    pub channel_size: Option<usize>,
+    /// Optional logging configuration
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<InternalLogConfig>,
+}
+
+impl InternalChannelConfig {
+    fn merge(&mut self, other: &InternalChannelConfig) {
+        if !other.to.is_empty() {
+            self.to = other.to.clone();
+        }
+        if other.channel_size.is_some() {
+            self.channel_size = other.channel_size;
+        }
+        if let Some(other_log) = &other.log {
+            let mut merged = self.log.clone().unwrap_or_default();
+            if other_log.enabled.is_some() {
+                merged.enabled = other_log.enabled;
+            }
+            if other_log.level.is_some() {
+                merged.level = other_log.level;
+            }
+            self.log = Some(merged);
+        }
+    }
+}
+
+/// Logging configuration for internal channels.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InternalLogConfig {
+    /// Enable logging (default: true)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Log level override
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<LogLevel>,
+}
+
+/// Log level for internal channel messages.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    /// Debug-level logging.
+    Debug,
+    /// Info-level logging.
+    Info,
+    /// Warning-level logging.
+    Warn,
+    /// Error-level logging.
+    Error,
+}
+
 /// Source configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceConfig {
@@ -970,12 +1143,12 @@ pub struct SourceConfig {
     /// Source type
     #[serde(rename = "type")]
     pub source_type: String,
+    /// Downstream node IDs (transforms, sinks, or internal channels)
+    #[serde(default)]
+    pub to: Vec<String>,
     /// Optional TTL attached to message metadata ($META.ttl)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<JsonValue>,
-    /// Broadcast output buffer size (overrides system setting)
-    #[serde(default)]
-    pub output_buffer_size: Option<usize>,
     /// Source-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,
@@ -986,24 +1159,21 @@ pub struct SourceConfig {
 pub struct TransformConfig {
     /// Unique transform ID
     pub id: String,
-    /// Input node IDs (sources or transforms)
+    /// Downstream node IDs (transforms, sinks, or internal channels)
     #[serde(default)]
-    pub inputs: Vec<String>,
-    /// Downstream node IDs (sinks or transforms)
-    #[serde(default)]
-    pub outputs: Vec<String>,
+    pub to: Vec<String>,
     /// Processing steps (executed sequentially)
     #[serde(default)]
     pub steps: Vec<StepConfig>,
-    /// Broadcast output buffer size (overrides system setting)
+    /// Channel buffer size (overrides system setting)
     #[serde(default)]
-    pub output_buffer_size: Option<usize>,
+    pub channel_size: Option<usize>,
 }
 
 /// Step configuration within a transform
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepConfig {
-    /// Step type: "filter", "remap", "window"
+    /// Step type: "filter", "compute", "remap", "split", "switch"
     #[serde(rename = "type")]
     pub step_type: String,
     /// Step-specific configuration
@@ -1019,6 +1189,9 @@ pub struct SinkConfig {
     /// Sink type
     #[serde(rename = "type")]
     pub sink_type: String,
+    /// Channel buffer size (overrides system setting)
+    #[serde(default)]
+    pub channel_size: Option<usize>,
     /// Sink-specific configuration
     #[serde(default)]
     pub config: serde_yaml::Value,

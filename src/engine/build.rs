@@ -101,20 +101,10 @@ fn build_step(
             let cfg: FilterStepConfig = parse_node_config(&config.config, "filter")?;
             Ok(Box::new(FilterStep::new(cfg)?))
         }
-        "hash" => {
-            use crate::transform::hash::{HashStep, HashStepConfig};
-            let cfg: HashStepConfig = parse_node_config(&config.config, "hash")?;
-            Ok(Box::new(HashStep::new(cfg)?))
-        }
         "remap" => {
             use crate::transform::remap::{RemapStep, RemapStepConfig};
             let cfg: RemapStepConfig = parse_node_config(&config.config, "remap")?;
             Ok(Box::new(RemapStep::new(cfg)?))
-        }
-        "window" => {
-            use crate::transform::window::{WindowStep, WindowStepConfig};
-            let cfg: WindowStepConfig = parse_node_config(&config.config, "window")?;
-            Ok(Box::new(WindowStep::new(cfg)?))
         }
         "compute" => {
             use crate::transform::compute::{ComputeStep, ComputeStepConfig};
@@ -125,6 +115,11 @@ fn build_step(
             use crate::transform::split::{SplitStep, SplitStepConfig};
             let cfg: SplitStepConfig = parse_node_config(&config.config, "split")?;
             Ok(Box::new(SplitStep::new(cfg)?))
+        }
+        "switch" => {
+            use crate::transform::switch::{SwitchStep, SwitchStepConfig};
+            let cfg: SwitchStepConfig = parse_node_config(&config.config, "switch")?;
+            Ok(Box::new(SwitchStep::new(cfg)?))
         }
         other => Err(Error::config(format!("Unknown step type: {}", other))),
     }
@@ -164,21 +159,52 @@ pub(crate) async fn build_sink(
                 Ok(Arc::new(HttpClientSink::new(&config.id, cfg)?) as Arc<dyn Sink>)
             })
         }
+        "http_server" => feature_gated_build!("http-server", config, "Sink type 'http_server'", {
+            use crate::sink::http_server::{HttpServerSink, HttpServerSinkConfig};
+            let cfg: HttpServerSinkConfig = parse_node_config(&config.config, "http_server")?;
+            Ok(Arc::new(HttpServerSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
+        }),
         "redis" => feature_gated_build!("redis", config, "Sink type 'redis'", {
             use crate::sink::redis::{RedisSink, RedisSinkConfig};
             let cfg: RedisSinkConfig = parse_node_config(&config.config, "redis")?;
             Ok(Arc::new(RedisSink::new(&config.id, cfg).await?) as Arc<dyn Sink>)
         }),
-        "notify" => feature_gated_build!("notify", config, "Sink type 'notify'", {
-            use crate::sink::notify::{NotifySink, NotifySinkConfig};
-            let cfg: NotifySinkConfig = parse_node_config(&config.config, "notify")?;
+        "notify::email" => feature_gated_build!("notify", config, "Sink type 'notify::email'", {
+            use crate::sink::notify::{EmailNotifyConfig, NotifySink, NotifySinkConfig};
+            let cfg: EmailNotifyConfig = parse_node_config(&config.config, "notify::email")?;
             Ok(Arc::new(NotifySink::new(
                 &config.id,
-                cfg,
+                NotifySinkConfig::Email(cfg),
                 &system.notify,
                 system.data_dir(),
             )?) as Arc<dyn Sink>)
         }),
+        "notify::telegram" => {
+            feature_gated_build!("notify", config, "Sink type 'notify::telegram'", {
+                use crate::sink::notify::{NotifySink, NotifySinkConfig, TelegramNotifyConfig};
+                let cfg: TelegramNotifyConfig =
+                    parse_node_config(&config.config, "notify::telegram")?;
+                Ok(Arc::new(NotifySink::new(
+                    &config.id,
+                    NotifySinkConfig::Telegram(cfg),
+                    &system.notify,
+                    system.data_dir(),
+                )?) as Arc<dyn Sink>)
+            })
+        }
+        "notify::webhook" => {
+            feature_gated_build!("notify", config, "Sink type 'notify::webhook'", {
+                use crate::sink::notify::{NotifySink, NotifySinkConfig, WebhookNotifyConfig};
+                let cfg: WebhookNotifyConfig =
+                    parse_node_config(&config.config, "notify::webhook")?;
+                Ok(Arc::new(NotifySink::new(
+                    &config.id,
+                    NotifySinkConfig::Webhook(cfg),
+                    &system.notify,
+                    system.data_dir(),
+                )?) as Arc<dyn Sink>)
+            })
+        }
         other => Err(Error::config(format!("Unknown sink type: {}", other))),
     }
 }

@@ -20,8 +20,8 @@ For configuration details and quick start, see [README.md](../README.md).
 | -------------- | --------------------------- | ------------------------------------------------------ |
 | Data Format    | `Message { meta, payload }` | Generic metadata + JSON payload                        |
 | Remap DSL      | JSONPath-like               | Simple field mapping, e.g., `$.data.price`             |
-| Window State   | Non-persistent              | Restart clears windows, acceptable trade-off           |
-| Error Handling | DLQ + Event + Notify        | Failed messages → DLQ, errors → Event, alerts → Notify |
+| Channel Model  | Per-node `mpsc` channels    | Bounded queues with explicit backpressure + drops      |
+| Error Handling | Internal channels           | Failed messages → DLQ, errors → Event, alerts → Notify |
 | Config         | YAML + DAG validation       | Declarative, cycle detection at load time              |
 
 ## Configuration Loading and Normalization (Implemented)
@@ -33,35 +33,36 @@ Pipeflow loads configuration via `Config::from_file(path)`:
 
 After loading, the configuration is **normalized** and then **validated**:
 
-- **System sources/sinks**:
-  - Built-in system nodes are implicit and always available.
-  - System sink outputs are rooted at `system.data_dir`; enable/rotation live under `system.sinks`.
+- **Internal channels**:
+  - Built-in channels are available under `internal::audit/event/notify/metric/dlq`.
+  - Routing and logging live under `pipeline.internal` (channels are optional and can be empty).
+  - Default channel buffer size comes from `system.channel_size`, with per-node `channel_size` overrides.
 
-Validation focuses on **pipeline wiring semantics** (unique IDs, references, source-only inputs,
-unused nodes, cycle detection, and system routing constraints). Node-specific `config` schemas
+Validation focuses on **pipeline wiring semantics** (unique IDs, references, missing `to` targets,
+unused nodes, cycle detection, and internal routing constraints). Node-specific `config` schemas
 (e.g. required fields for `http_client`) are validated during `Engine::build()`.
 
 ## Pipeline Wiring Model
 
 Pipeflow supports flexible DAG wiring:
 
-- **Sources** have no inputs and no outputs declared in config.
-- **Transforms** declare one or more `inputs` (sources or other transforms) and one or more `outputs` (sinks or other transforms).
-- **Transform chaining** is supported: transforms can connect to other transforms for multi-stage processing.
+- **Sources** declare a non-empty `to` (downstream transforms, sinks, or internal channels).
+- **Transforms** declare a non-empty `to` (downstream transforms, sinks, or internal channels).
+- **Transform chaining** is supported for multi-stage processing.
 - **Transforms** may omit `steps` to act as pass-through routers.
-- **Transforms** can wire to other transforms via `inputs`/`outputs` (either side is enough).
-- **Sinks** have no inputs; their target is defined by sink type/config.
+- **Sinks** are terminal nodes and do not declare `to`; their target is defined by sink type/config.
+- **Transforms/Sinks/Internal** each have a bounded channel (`channel_size` override, default `system.channel_size`).
+- **Internal channels** may have empty `to` (messages are logged/dropped).
+- **Switch** steps can override per-message targets; `routes[*].to` and `default_to` must be subsets of the transform’s `to`.
 
 Example transform chain:
 
 ```yaml
 transforms:
   - id: stage1
-    inputs: [source]
-    outputs: [stage2] # Output to another transform
+    to: [stage2] # Output to another transform
   - id: stage2
-    inputs: [stage1] # Input from another transform
-    outputs: [sink]
+    to: [sink]
 ```
 
 ## Core Data Model
@@ -81,23 +82,35 @@ pub struct MessageMeta {
     pub correlation_id: Option<Uuid>,      // For tracing event chains
     pub chain_depth: u8,                   // Prevents infinite loops
     pub tags: HashMap<String, String>,     // Custom key-value pairs
+    pub ttl: Option<serde_json::Value>,    // Optional TTL from source config
+    pub route_targets: Option<Vec<String>>, // Internal routing override (switch, not serialized)
 }
 ```
 
-### System Channels (Implemented)
+### Internal Channels (Implemented)
 
-System channels handle error routing and observability:
+Internal channels handle error routing and observability:
 
-| Channel | Purpose             | Data Type | Description                             |
-| ------- | ------------------- | --------- | --------------------------------------- |
-| DLQ     | Failed messages     | `Message` | Original message that failed processing |
-| Event   | Error details       | `Event`   | Structured error information            |
-| Audit   | Operation tracing   | `Audit`   | Per-node success/failure records        |
+| Channel | ID                 | Data Type | Description                             |
+| ------- | ------------------ | --------- | --------------------------------------- |
+| DLQ     | `internal::dlq`     | `Message` | Original message that failed processing |
+| Event   | `internal::event`   | `Event`   | Structured error information            |
+| Audit   | `internal::audit`   | `Audit`   | Per-node success/failure records        |
+| Notify  | `internal::notify`  | `Notify`  | Notification payloads                   |
+| Metric  | `internal::metric`  | `Metric`  | Runtime metrics                         |
+
+Internal channels validate `msg.payload` against their schema. Invalid payloads are dropped
+with a warning. If a message targets a non-internal node, the payload is treated as a regular
+user message (arbitrary JSON).
+
+Internal channel logging can be enabled/disabled and leveled per channel via
+`pipeline.internal.*.log`. Default log levels: audit/metric=`debug`, notify=`info`,
+event/dlq=`warn`.
 
 **Routing behavior**:
 
 - Transform/Sink errors → DLQ (original message) + Event (error details)
-- Buffer overflow → Event (error details)
+- Buffer overflow → Event (error details) + Notify (optional alert)
 - Source errors → Event (error details) only
 - Source/Transform/Sink operations → Audit (success/failure records)
 
@@ -110,6 +123,7 @@ pub struct PipelineMetrics {
     pub messages_dropped: AtomicU64,   // Total messages dropped (buffer overflow)
     pub errors: AtomicU64,             // Total processing errors
     pub dlq_sent: AtomicU64,           // Total messages sent to DLQ
+    pub audit_dropped: AtomicU64,      // Total audit records dropped
 }
 ```
 
@@ -126,26 +140,18 @@ Access via `Engine::metrics()` to get a snapshot of current values.
 | `sql`         | SQL polling         | connection, query            | Implemented |
 | `file`        | File watching       | path, mode                   | Implemented |
 | `redis`       | Redis key polling   | url, key, interval           | Implemented |
-| `websocket`   | WebSocket streaming | url, subscribe_msg           | Planned     |
 
-#### System Sources
+#### Internal Channel Schemas
 
-System sources have fixed IDs that map to specific system channels:
+Internal channels have fixed IDs and payload schemas:
 
-| Source ID                | Data Structure | Description                               |
-| ------------------------ | -------------- | ----------------------------------------- |
-| `source::system::dlq`    | `Message`      | Receives original messages that failed |
-| `source::system::event`  | `Event`        | Receives structured error/event info   |
-| `source::system::audit`  | `Audit`        | Receives audit records                 |
-
-System sinks are implicit and write JSONL outputs by default:
-
-- `sink::system::dlq` -> `data/system_dlq.jsonl`
-- `sink::system::event` -> `data/system_event.jsonl`
-- `sink::system::audit` -> `data/system_audit.jsonl`
-
-By default, each system source emits to its corresponding system sink. You can route a system
-source to user-defined sinks by wiring it into a transform.
+| Channel ID           | Data Structure | Description                               |
+| -------------------- | -------------- | ----------------------------------------- |
+| `internal::dlq`      | `Message`      | Original messages that failed processing |
+| `internal::event`    | `Event`        | Structured error/event info               |
+| `internal::audit`    | `Audit`        | Per-node audit records                    |
+| `internal::notify`   | `Notify`       | Notification payloads                     |
+| `internal::metric`   | `Metric`       | Runtime metrics                           |
 
 **Event Structure**:
 
@@ -174,28 +180,27 @@ pub struct Audit {
 }
 ```
 
-System sources are implicit and do not need to be declared in configuration.
+Internal channels are configured under `pipeline.internal` and do not need to be declared as nodes.
 
 ### Transforms
 
 Transforms use a multi-step pipeline architecture. Each transform contains zero or more
 steps that execute sequentially.
 
-| Step Type | Description               | I/O Ratio | Status      |
-| --------- | ------------------------- | --------- | ----------- |
-| `filter`  | Conditional filtering     | 1:0/1     | Implemented |
-| `remap`   | Field mapping             | 1:1       | Implemented |
-| `window`  | Window-based aggregation  | n:1       | Implemented |
-| `compute` | Math expression eval      | 1:1       | Implemented |
-| `hash`    | Generate deterministic ID | 1:1       | Implemented |
+| Step Type | Description                  | I/O Ratio | Status      |
+| --------- | ---------------------------- | --------- | ----------- |
+| `filter`  | Conditional filtering        | 1:0/1     | Implemented |
+| `compute` | Math expression eval         | 1:1       | Implemented |
+| `remap`   | Field mapping                | 1:1       | Implemented |
+| `split`   | Split 1 to N messages         | 1:N       | Implemented |
+| `switch`  | Route to different targets   | 1:1       | Implemented |
 
 **Configuration Example**:
 
 ```yaml
 transforms:
   - id: process_data
-    inputs: [source]
-    outputs: [sink]
+    to: [sink]
     steps:
       # Step 1: Remap fields
       - type: remap
@@ -249,35 +254,26 @@ transforms:
 | `contains` | String contains                 |
 | `matches`  | Regex match                     |
 
-**Window Step (Implemented)**:
-
-```yaml
-- type: window
-  config:
-    duration: "30s" # Time trigger (optional)
-    size: 10 # Count trigger (optional, at least one required)
-    operation: merge # merge | average | select_one (default: merge)
-    strategy: first # For select_one: first | last (default: first)
-    field: "$.value" # For average: JSONPath to numeric field (default: $.value)
-    max_messages: 10000 # Buffer capacity (default: 10000)
-    on_overflow: drop_oldest # drop_oldest | error (default: drop_oldest)
-```
-
 ### Sinks
 
-| Type          | Description            | Status      |
-| ------------- | ---------------------- | ----------- |
-| `blackhole`   | Discard (default DLQ)  | Implemented |
-| `console`     | Print to stdout        | Implemented |
-| `file`        | Write to file          | Implemented |
-| `sql`         | SQL Database insert    | Implemented |
-| `redis`       | Redis SET/SETEX        | Implemented |
-| `notify`      | Email/Telegram/Webhook | Implemented |
-| `http_client` | HTTP API calls         | Implemented |
+| Type               | Description            | Status      |
+| ------------------ | ---------------------- | ----------- |
+| `blackhole`        | Discard messages       | Implemented |
+| `console`          | Print to stdout        | Implemented |
+| `file`             | Write to file          | Implemented |
+| `sql`              | SQL database insert    | Implemented |
+| `redis`            | Redis operations       | Implemented |
+| `http_client`      | HTTP API calls         | Implemented |
+| `http_server`      | HTTP pull endpoint     | Implemented |
+| `notify::email`    | Email notifications    | Implemented |
+| `notify::telegram` | Telegram notifications | Implemented |
+| `notify::webhook`  | Webhook notifications  | Implemented |
+
+Each sink has its own channel and optional `channel_size` override.
 
 ## Dead Letter Queue (DLQ) (Implemented)
 
-Processing errors are automatically routed to system channels:
+Processing errors are automatically routed to internal channels:
 
 ```text
 ┌─────────┐     ┌───────────┐     ┌──────┐
@@ -287,27 +283,29 @@ Processing errors are automatically routed to system channels:
      │                ├───────────────┤
      │                │               │
      │                ▼               ▼
-     │      ┌─────────────────┐ ┌─────────────────┐
-     │      │ source::system::dlq │ │ source::system::event │
-     │      │  (original msg) │ │  (error details)│
-     │      └─────────────────┘ └─────────────────┘
+     │      ┌─────────────────┐ ┌──────────────────┐
+     │      │ internal::dlq   │ │ internal::event  │
+     │      │  (original msg) │ │  (error details) │
+     │      └─────────────────┘ └──────────────────┘
      │
-     └─────▶ source::system::event (error details only)
+     └─────▶ internal::event (error details only)
 ```
 
 **Routing behavior**:
 
 - Transform/Sink errors → DLQ (original message) + Event (error details)
-- Buffer overflow (Lagged) → Event (error details) + Notify (user alert)
+- Buffer overflow → Event (error details) + Notify (user alert)
 
-The `source::system::dlq` source can be connected to any sink for custom handling:
+The `internal::dlq` channel can be connected to any sink or transform for custom handling:
 
 ```yaml
 pipeline:
+  internal:
+    dlq:
+      to: [dlq_to_file]
   transforms:
     - id: dlq_to_file
-      inputs: [source::system::dlq]
-      outputs: [dlq_file]
+      to: [dlq_file]
 
   sinks:
     - id: dlq_file
@@ -318,9 +316,15 @@ pipeline:
 
 ### Cycle Prevention
 
-Messages originating from `source::system::dlq` are not re-routed to DLQ on failure
+Messages originating from `internal::dlq` are not re-routed to DLQ on failure
 to prevent infinite loops. The `chain_depth` field in message metadata provides
 additional protection (max depth: 8).
+
+### Drop Behavior
+
+All node channels are bounded. When a target channel is full, the message is dropped, a warning
+is logged, `messages_dropped` is incremented, and an internal event may be emitted for visibility.
+If a target channel is closed, the message is dropped with a debug log.
 
 ## Core Traits
 
@@ -329,14 +333,16 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use crate::message::{Message, SharedMessage};
+use crate::sink::SinkDecision;
+use crate::source::MessageSender;
 
-// Source: Produces messages (fan-out via broadcast)
+// Source: Produces messages (fan-out via MessageSender + mpsc targets)
 #[async_trait]
 pub trait Source: Send + Sync {
     fn id(&self) -> &str;
     async fn run(
         &self,
-        sender: broadcast::Sender<SharedMessage>,
+        sender: MessageSender,
         shutdown: broadcast::Receiver<()>,
     ) -> Result<()>;
 }
@@ -352,6 +358,6 @@ pub trait Transform: Send + Sync {
 #[async_trait]
 pub trait Sink: Send + Sync {
     fn id(&self) -> &str;
-    async fn process(&self, msg: SharedMessage) -> Result<()>;
+    async fn process(&self, msg: SharedMessage) -> Result<SinkDecision>;
 }
 ```

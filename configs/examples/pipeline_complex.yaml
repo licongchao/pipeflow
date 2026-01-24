@@ -5,6 +5,7 @@ pipeline:
   sources:
     - id: metrics_cpu
       type: http_client
+      to: [to_console]
       config:
         urls:
           - name: "metrics_cpu"
@@ -13,6 +14,7 @@ pipeline:
 
     - id: metrics_mem
       type: http_client
+      to: [to_console, to_file]
       config:
         urls:
           - name: "metrics_mem"
@@ -21,6 +23,7 @@ pipeline:
 
     - id: audit_login
       type: http_client
+      to: [to_file]
       config:
         urls:
           - name: "audit_login"
@@ -29,11 +32,9 @@ pipeline:
 
   transforms:
     - id: to_console
-      inputs: [metrics_cpu, metrics_mem]
-      outputs: [console_metrics]
+      to: [console_metrics]
     - id: to_file
-      inputs: [metrics_mem, audit_login]
-      outputs: [file_audit]
+      to: [file_audit]
 
   sinks:
     - id: console_metrics

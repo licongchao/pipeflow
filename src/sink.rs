@@ -11,6 +11,8 @@ pub mod console;
 pub mod file;
 #[cfg(feature = "http-client")]
 pub mod http_client;
+#[cfg(feature = "http-server")]
+pub mod http_server;
 #[cfg(feature = "notify")]
 pub mod notify;
 #[cfg(feature = "redis")]
@@ -18,7 +20,6 @@ pub mod redis;
 mod rotation;
 #[cfg(feature = "database")]
 pub mod sql;
-pub mod system;
 
 /// Result of a sink processing operation
 #[derive(Debug, Default)]

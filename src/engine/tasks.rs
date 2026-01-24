@@ -2,21 +2,26 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use futures::stream::{self, StreamExt};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio_stream::wrappers::BroadcastStream;
 
 use crate::common::message::{Message, SharedMessage};
-use crate::common::types::{Audit, Event, Severity};
-use crate::config::{Config, SinkConfig, SourceConfig, TransformConfig};
+use crate::common::types::{Audit, Event, Metric, Notify, Severity};
+use crate::config::{
+    Config, InternalChannelConfig, LogLevel, SinkConfig, SourceConfig, TransformConfig,
+};
+use crate::internal::{
+    INTERNAL_AUDIT_ID, INTERNAL_DLQ_ID, INTERNAL_EVENT_ID, INTERNAL_METRIC_ID, INTERNAL_NOTIFY_ID,
+    is_valid_internal_id,
+};
 use crate::sink::SinkDecision;
-use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
-use crate::source::{AuditHook, ErrorHook, MessageSender, SendHook};
+use crate::source::{
+    AuditHook, DropHook, DropReason, ErrorHook, MessageSender, SendHook, TargetKind, TargetSender,
+};
 
 use super::system::{
-    build_error_event_payload, bump_chain_depth, format_error_summary, make_audit_failure,
-    make_audit_success, route_error_to_system, route_overflow_to_system, should_route_to_dlq,
+    SystemRouteSuppress, build_error_event_payload, format_error_summary, make_audit_failure,
+    make_audit_success, route_error_to_system, try_route_overflow_to_system,
 };
 use super::{Engine, PipelineMetrics, SystemChannels};
 
@@ -24,6 +29,7 @@ pub(super) struct ConfigMaps<'a> {
     pub(super) sources: HashMap<&'a str, &'a SourceConfig>,
     pub(super) transforms: HashMap<&'a str, &'a TransformConfig>,
     pub(super) sinks: HashMap<&'a str, &'a SinkConfig>,
+    pub(super) internal: &'a crate::config::InternalConfig,
 }
 
 impl<'a> ConfigMaps<'a> {
@@ -51,7 +57,280 @@ impl<'a> ConfigMaps<'a> {
             sources,
             transforms,
             sinks,
+            internal: &config.pipeline.internal,
         }
+    }
+}
+
+pub(super) struct NodeChannels {
+    senders: HashMap<String, mpsc::Sender<SharedMessage>>,
+    receivers: HashMap<String, mpsc::Receiver<SharedMessage>>,
+}
+
+impl NodeChannels {
+    pub(super) fn new() -> Self {
+        Self {
+            senders: HashMap::new(),
+            receivers: HashMap::new(),
+        }
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        id: String,
+        sender: mpsc::Sender<SharedMessage>,
+        receiver: mpsc::Receiver<SharedMessage>,
+    ) {
+        self.senders.insert(id.clone(), sender);
+        self.receivers.insert(id, receiver);
+    }
+
+    pub(super) fn sender(&self, id: &str) -> Option<&mpsc::Sender<SharedMessage>> {
+        self.senders.get(id)
+    }
+
+    pub(super) fn take_receiver(&mut self, id: &str) -> Option<mpsc::Receiver<SharedMessage>> {
+        self.receivers.remove(id)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct InternalDependencies {
+    audit: bool,
+    event: bool,
+    notify: bool,
+    metric: bool,
+    dlq: bool,
+}
+
+impl InternalDependencies {
+    fn suppress(&self) -> SystemRouteSuppress {
+        SystemRouteSuppress {
+            event: self.event,
+            audit: self.audit,
+            dlq: self.dlq,
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.audit || self.event || self.notify || self.metric || self.dlq
+    }
+}
+
+fn build_reverse_edges<'a>(config: &'a Config) -> HashMap<&'a str, Vec<&'a str>> {
+    let mut inputs: HashMap<&'a str, Vec<&'a str>> = HashMap::new();
+
+    for source in &config.pipeline.sources {
+        for target in &source.to {
+            inputs
+                .entry(target.as_str())
+                .or_default()
+                .push(source.id.as_str());
+        }
+    }
+    for transform in &config.pipeline.transforms {
+        for target in &transform.to {
+            inputs
+                .entry(target.as_str())
+                .or_default()
+                .push(transform.id.as_str());
+        }
+    }
+    for (internal_id, internal_cfg) in config.pipeline.internal.iter() {
+        for target in &internal_cfg.to {
+            inputs.entry(target.as_str()).or_default().push(internal_id);
+        }
+    }
+
+    for values in inputs.values_mut() {
+        values.sort_unstable();
+        values.dedup();
+    }
+
+    inputs
+}
+
+fn resolve_internal_dependencies(
+    node_id: &str,
+    reverse_edges: &HashMap<&str, Vec<&str>>,
+) -> InternalDependencies {
+    let mut deps = InternalDependencies::default();
+    let mut stack = Vec::new();
+    let mut visited = HashSet::new();
+
+    if let Some(inputs) = reverse_edges.get(node_id) {
+        stack.extend(inputs.iter().copied());
+    }
+
+    while let Some(node) = stack.pop() {
+        if !visited.insert(node) {
+            continue;
+        }
+
+        match node {
+            INTERNAL_AUDIT_ID => deps.audit = true,
+            INTERNAL_EVENT_ID => deps.event = true,
+            INTERNAL_NOTIFY_ID => deps.notify = true,
+            INTERNAL_METRIC_ID => deps.metric = true,
+            INTERNAL_DLQ_ID => deps.dlq = true,
+            _ => {}
+        }
+
+        if let Some(inputs) = reverse_edges.get(node) {
+            stack.extend(inputs.iter().copied());
+        }
+    }
+
+    deps
+}
+
+fn target_kind_label(kind: TargetKind) -> &'static str {
+    match kind {
+        TargetKind::Transform => "transform",
+        TargetKind::Sink => "sink",
+        TargetKind::Internal => "internal",
+    }
+}
+
+fn build_target_senders(
+    targets: &[String],
+    node_channels: &NodeChannels,
+    config_maps: &ConfigMaps<'_>,
+) -> Vec<TargetSender> {
+    let mut resolved = Vec::with_capacity(targets.len());
+
+    for target in targets {
+        let target_id = target.as_str();
+        let Some(sender) = node_channels.sender(target_id) else {
+            tracing::warn!(target_id = %target_id, "Target channel not found");
+            continue;
+        };
+
+        let kind = if config_maps.transforms.contains_key(target_id) {
+            TargetKind::Transform
+        } else if config_maps.sinks.contains_key(target_id) {
+            TargetKind::Sink
+        } else if is_valid_internal_id(target_id) {
+            TargetKind::Internal
+        } else {
+            tracing::warn!(target_id = %target_id, "Target kind not resolved");
+            continue;
+        };
+
+        resolved.push(TargetSender {
+            id: target.to_string(),
+            kind,
+            sender: sender.clone(),
+        });
+    }
+
+    resolved
+}
+
+fn build_drop_hook(
+    origin_id: String,
+    origin_type: &'static str,
+    channels: Option<SystemChannels>,
+    metrics: Arc<PipelineMetrics>,
+) -> DropHook {
+    Arc::new(
+        move |target_id: &str, target_kind: TargetKind, reason: DropReason| match reason {
+            DropReason::Full => {
+                metrics.record_dropped(1);
+                tracing::warn!(
+                    origin_id = %origin_id,
+                    origin_type = %origin_type,
+                    target_id = %target_id,
+                    target_kind = %target_kind_label(target_kind),
+                    "Target channel full, message dropped"
+                );
+                if let Some(ref channels) = channels {
+                    let mut suppress = SystemRouteSuppress::default();
+                    if target_id == INTERNAL_EVENT_ID {
+                        suppress.event = true;
+                    }
+                    if target_id == INTERNAL_AUDIT_ID {
+                        suppress.audit = true;
+                    }
+                    try_route_overflow_to_system(
+                        channels,
+                        target_id,
+                        target_kind_label(target_kind),
+                        1,
+                        suppress,
+                    );
+                }
+            }
+            DropReason::Closed => {
+                tracing::debug!(
+                    origin_id = %origin_id,
+                    origin_type = %origin_type,
+                    target_id = %target_id,
+                    target_kind = %target_kind_label(target_kind),
+                    "Target channel closed, message dropped"
+                );
+            }
+        },
+    )
+}
+
+fn resolve_internal_log_level(id: &str, config: &InternalChannelConfig) -> Option<LogLevel> {
+    let enabled = config
+        .log
+        .as_ref()
+        .and_then(|log| log.enabled)
+        .unwrap_or(true);
+    if !enabled {
+        return None;
+    }
+
+    if let Some(level) = config.log.as_ref().and_then(|log| log.level) {
+        return Some(level);
+    }
+
+    match id {
+        INTERNAL_AUDIT_ID | INTERNAL_METRIC_ID => Some(LogLevel::Debug),
+        INTERNAL_NOTIFY_ID => Some(LogLevel::Info),
+        INTERNAL_EVENT_ID | INTERNAL_DLQ_ID => Some(LogLevel::Warn),
+        _ => Some(LogLevel::Info),
+    }
+}
+
+fn log_internal_message(level: LogLevel, internal_id: &str, payload: &serde_json::Value) {
+    match level {
+        LogLevel::Debug => {
+            tracing::debug!(internal_id = %internal_id, payload = %payload, "Internal message");
+        }
+        LogLevel::Info => {
+            tracing::info!(internal_id = %internal_id, payload = %payload, "Internal message");
+        }
+        LogLevel::Warn => {
+            tracing::warn!(internal_id = %internal_id, payload = %payload, "Internal message");
+        }
+        LogLevel::Error => {
+            tracing::error!(internal_id = %internal_id, payload = %payload, "Internal message");
+        }
+    }
+}
+
+fn validate_internal_payload(internal_id: &str, payload: &serde_json::Value) -> Result<(), String> {
+    match internal_id {
+        INTERNAL_AUDIT_ID => serde_json::from_value::<Audit>(payload.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        INTERNAL_EVENT_ID => serde_json::from_value::<Event>(payload.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        INTERNAL_NOTIFY_ID => serde_json::from_value::<Notify>(payload.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        INTERNAL_METRIC_ID => serde_json::from_value::<Metric>(payload.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        INTERNAL_DLQ_ID => serde_json::from_value::<Message>(payload.clone())
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        _ => Err("unknown internal channel".to_string()),
     }
 }
 
@@ -158,51 +437,84 @@ fn build_source_error_hook(
 }
 
 impl Engine {
-    /// Create broadcast channels for all nodes (sources and transforms) that can emit messages.
-    /// Uses broadcast channels for fan-out to multiple downstream nodes.
-    /// SharedMessage (Arc<Message>) ensures efficient cloning during broadcast.
-    ///
-    /// Each source/transform can override the system output_buffer_size in its config.
-    pub(super) fn create_node_channels(
-        &self,
-        config_maps: &ConfigMaps<'_>,
-    ) -> HashMap<String, broadcast::Sender<SharedMessage>> {
-        let default_capacity = self.config.system.output_buffer_size();
+    /// Create channels for all nodes that receive messages.
+    pub(super) fn create_node_channels(&mut self) -> NodeChannels {
+        let default_capacity = self.config.system.channel_size();
+        let transform_configs: HashMap<&str, &TransformConfig> = self
+            .config
+            .pipeline
+            .transforms
+            .iter()
+            .map(|cfg| (cfg.id.as_str(), cfg))
+            .collect();
+        let sink_configs: HashMap<&str, &SinkConfig> = self
+            .config
+            .pipeline
+            .sinks
+            .iter()
+            .map(|cfg| (cfg.id.as_str(), cfg))
+            .collect();
+        let mut channels = NodeChannels::new();
 
-        let total_nodes = self.sources.len() + self.transforms.len();
-        let mut node_senders = HashMap::with_capacity(total_nodes);
-
-        // Create channels for all sources
-        for source_id in self.sources.keys() {
-            let capacity = config_maps
-                .sources
-                .get(source_id.as_str())
-                .and_then(|cfg| cfg.output_buffer_size)
-                .unwrap_or(default_capacity);
-
-            let (broadcast_tx, _) = broadcast::channel(capacity);
-            node_senders.insert(source_id.clone(), broadcast_tx);
-        }
-
-        // Create channels for all transforms
         for transform_id in self.transforms.keys() {
-            let capacity = config_maps
-                .transforms
+            let capacity = transform_configs
                 .get(transform_id.as_str())
-                .and_then(|cfg| cfg.output_buffer_size)
+                .and_then(|cfg| cfg.channel_size)
                 .unwrap_or(default_capacity);
-
-            let (broadcast_tx, _) = broadcast::channel(capacity);
-            node_senders.insert(transform_id.clone(), broadcast_tx);
+            let (tx, rx) = mpsc::channel(capacity);
+            channels.insert(transform_id.clone(), tx, rx);
         }
 
-        node_senders
+        for sink_id in self.sinks.keys() {
+            let capacity = sink_configs
+                .get(sink_id.as_str())
+                .and_then(|cfg| cfg.channel_size)
+                .unwrap_or(default_capacity);
+            let (tx, rx) = mpsc::channel(capacity);
+            channels.insert(sink_id.clone(), tx, rx);
+        }
+
+        if let Some(ref system_channels) = self.system_channels {
+            for (internal_id, internal_cfg) in self.config.pipeline.internal.iter() {
+                let receiver = self
+                    .pending_internal_receivers
+                    .remove(internal_id)
+                    .unwrap_or_else(|| {
+                        let capacity = internal_cfg.channel_size.unwrap_or(default_capacity);
+                        let (_, rx) = mpsc::channel(capacity);
+                        rx
+                    });
+
+                let sender = match internal_id {
+                    INTERNAL_AUDIT_ID => system_channels.audit.clone(),
+                    INTERNAL_EVENT_ID => system_channels.event.clone(),
+                    INTERNAL_NOTIFY_ID => system_channels.notify.clone(),
+                    INTERNAL_METRIC_ID => system_channels.metric.clone(),
+                    INTERNAL_DLQ_ID => system_channels.dlq.clone(),
+                    _ => {
+                        let capacity = internal_cfg.channel_size.unwrap_or(default_capacity);
+                        let (tx, _) = mpsc::channel(capacity);
+                        tx
+                    }
+                };
+
+                channels.insert(internal_id.to_string(), sender, receiver);
+            }
+        } else {
+            for (internal_id, internal_cfg) in self.config.pipeline.internal.iter() {
+                let capacity = internal_cfg.channel_size.unwrap_or(default_capacity);
+                let (tx, rx) = mpsc::channel(capacity);
+                channels.insert(internal_id.to_string(), tx, rx);
+            }
+        }
+
+        channels
     }
 
     /// Spawn source tasks and return their handles
     pub(super) fn spawn_source_tasks(
         &self,
-        node_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        node_channels: &NodeChannels,
         status_tx: mpsc::Sender<(String, std::result::Result<(), String>)>,
         system_channels: Option<SystemChannels>,
         config_maps: &ConfigMaps<'_>,
@@ -210,25 +522,26 @@ impl Engine {
         let mut handles = Vec::new();
 
         for (source_id, source) in &self.sources {
-            // INVARIANT: create_node_channels() creates a channel for every source in self.sources
-            let sender = node_channels
-                .get(source_id)
-                .expect("source channel must exist: create_node_channels guarantees this")
-                .clone();
-            let metrics = Arc::clone(&self.metrics);
-            let send_hook: SendHook = Arc::new(move || metrics.record_sent());
-            let mut sender = MessageSender::new(sender, Some(send_hook));
-            let source_ttl = config_maps
+            let source_cfg = config_maps
                 .sources
                 .get(source_id.as_str())
-                .and_then(|cfg| cfg.ttl.clone());
+                .expect("source config must exist");
+            let targets = build_target_senders(&source_cfg.to, node_channels, config_maps);
+            let metrics = Arc::clone(&self.metrics);
+            let send_hook: SendHook = Arc::new(move || metrics.record_sent());
+            let drop_hook = build_drop_hook(
+                source_id.clone(),
+                "source",
+                system_channels.clone(),
+                Arc::clone(&self.metrics),
+            );
+            let mut sender = MessageSender::new(targets, Some(send_hook)).with_drop_hook(drop_hook);
+            let source_ttl = source_cfg.ttl.clone();
             sender = sender.with_ttl(source_ttl);
 
             // Add audit hook if system channels are available
-            // Skip audit hooks for system sources to avoid feedback loops
-            // Lookup operation type from config (default to "emit" if not found, e.g. system sources)
-            let is_system_source = crate::source::system::is_valid_system_source_id(source_id);
-            if !is_system_source && let Some(ref channels) = system_channels {
+            // Lookup operation type from config (default to "emit" if not found)
+            if let Some(ref channels) = system_channels {
                 let operation = config_maps
                     .sources
                     .get(source_id.as_str())
@@ -283,66 +596,110 @@ impl Engine {
         handles
     }
 
-    /// Spawn transform tasks that subscribe to input channels and emit to output channels.
-    ///
-    /// Each transform:
-    /// 1. Subscribes to its configured input node(s) via BroadcastStream
-    /// 2. Processes each incoming message through its transform logic
-    /// 3. Emits output messages to its own broadcast channel for downstream nodes
+    pub(super) fn spawn_internal_tasks(
+        &self,
+        node_channels: &mut NodeChannels,
+        system_channels: Option<SystemChannels>,
+        metrics: Arc<PipelineMetrics>,
+        config_maps: &ConfigMaps<'_>,
+    ) -> Vec<JoinHandle<()>> {
+        let mut handles = Vec::new();
+
+        for (internal_id, internal_cfg) in config_maps.internal.iter() {
+            let Some(mut rx) = node_channels.take_receiver(internal_id) else {
+                tracing::warn!(internal_id = %internal_id, "Internal channel not found");
+                continue;
+            };
+
+            let targets = build_target_senders(&internal_cfg.to, node_channels, config_maps);
+            let sender = if targets.is_empty() {
+                None
+            } else {
+                let drop_hook = build_drop_hook(
+                    internal_id.to_string(),
+                    "internal",
+                    system_channels.clone(),
+                    Arc::clone(&metrics),
+                );
+                Some(MessageSender::new(targets, None).with_drop_hook(drop_hook))
+            };
+
+            let log_level = resolve_internal_log_level(internal_id, internal_cfg);
+
+            let handle = tokio::spawn(async move {
+                tracing::info!(internal_id = %internal_id, "Internal channel task started");
+
+                while let Some(msg) = rx.recv().await {
+                    if let Err(error) = validate_internal_payload(internal_id, &msg.payload) {
+                        tracing::warn!(
+                            internal_id = %internal_id,
+                            error = %error,
+                            "Invalid internal payload, message dropped"
+                        );
+                        continue;
+                    }
+
+                    if let Some(level) = log_level {
+                        log_internal_message(level, internal_id, &msg.payload);
+                    }
+
+                    if let Some(ref sender) = sender
+                        && sender.send(msg.clone()).is_err()
+                    {
+                        tracing::debug!(
+                            internal_id = %internal_id,
+                            "Internal message dropped (no downstream targets)"
+                        );
+                    }
+                }
+
+                tracing::info!(internal_id = %internal_id, "Internal channel task completed");
+            });
+
+            handles.push(handle);
+        }
+
+        handles
+    }
+
+    /// Spawn transform tasks that process input channels and emit to downstream targets.
     pub(super) fn spawn_transform_tasks(
         &self,
-        node_channels: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        node_channels: &mut NodeChannels,
         system_channels: Option<SystemChannels>,
         metrics: Arc<PipelineMetrics>,
         config_maps: &ConfigMaps<'_>,
     ) -> Vec<JoinHandle<()>> {
         let mut handles = Vec::with_capacity(self.transforms.len());
+        let reverse_edges = build_reverse_edges(&self.config);
 
         for (transform_id, transform) in &self.transforms {
-            // INVARIANT: config map maps all transforms from config,
-            // and self.transforms is built from the same config in build()
+            let Some(mut rx) = node_channels.take_receiver(transform_id) else {
+                tracing::warn!(transform_id = %transform_id, "Transform channel not found");
+                continue;
+            };
+
             let transform_config = config_maps
                 .transforms
                 .get(transform_id.as_str())
                 .expect("transform config must exist: built from same config source");
 
-            if transform_config.inputs.is_empty() {
-                tracing::warn!(transform_id = %transform_id, "Transform has no inputs configured");
-                continue;
+            let targets = build_target_senders(&transform_config.to, node_channels, config_maps);
+            if targets.is_empty() {
+                tracing::warn!(transform_id = %transform_id, "Transform has no valid targets");
             }
 
-            // Collect input streams
-            let mut streams = Vec::with_capacity(transform_config.inputs.len());
-            for input_id in &transform_config.inputs {
-                if let Some(broadcast_tx) = node_channels.get(input_id) {
-                    let rx = broadcast_tx.subscribe();
-                    streams.push(BroadcastStream::new(rx));
-                } else {
-                    tracing::warn!(
-                        transform_id = %transform_id,
-                        input_id = %input_id,
-                        "Transform input not found"
-                    );
-                }
-            }
+            let drop_hook = build_drop_hook(
+                transform_id.clone(),
+                "transform",
+                system_channels.clone(),
+                Arc::clone(&metrics),
+            );
+            let sender = MessageSender::new(targets, None).with_drop_hook(drop_hook);
 
-            if streams.is_empty() {
-                tracing::warn!(transform_id = %transform_id, "Transform connected to no valid inputs");
-                continue;
-            }
+            let deps = resolve_internal_dependencies(transform_id.as_str(), &reverse_edges);
+            let suppress = deps.suppress();
 
-            // INVARIANT: create_node_channels() creates a channel for every transform in self.transforms
-            let output_tx = node_channels
-                .get(transform_id)
-                .expect("transform output channel must exist: create_node_channels guarantees this")
-                .clone();
-
-            let transform = Arc::clone(transform);
-            let transform_id_clone = transform_id.clone();
-            let channels = system_channels.clone();
-            let metrics = Arc::clone(&metrics);
-
-            // Pre-calculate step list for audit labels
             let step_list = transform_config
                 .steps
                 .iter()
@@ -351,130 +708,100 @@ impl Engine {
                 .join(",");
             let step_list = Arc::<str>::from(step_list);
 
-            // Check if this transform consumes system sources to prevent feedback loops
-            // Computed outside the async block to avoid lifetime issues
-            let consumes_system = transform_config.inputs.iter().any(|id| {
-                matches!(
-                    id.as_str(),
-                    crate::source::system::DLQ_SOURCE_ID
-                        | crate::source::system::EVENT_SOURCE_ID
-                        | crate::source::system::AUDIT_SOURCE_ID
-                )
-            });
+            let transform = Arc::clone(transform);
+            let transform_id_clone = transform_id.clone();
+            let channels = system_channels.clone();
+            let metrics = Arc::clone(&metrics);
 
             let handle = tokio::spawn(async move {
                 tracing::info!(transform_id = %transform_id_clone, "Transform task started");
 
-                let mut merged = stream::select_all(streams);
+                while let Some(msg) = rx.recv().await {
+                    let msg_owned = (*msg).clone();
+                    let message_id = msg.meta.id.to_string();
+                    let start = Instant::now();
 
-                while let Some(result) = merged.next().await {
-                    #[allow(unreachable_patterns)]
-                    match result {
-                        Ok(msg) => {
-                            // Clone from Arc for transform processing
-                            let msg_owned = (*msg).clone();
-                            let message_id = msg.meta.id.to_string();
-                            let start = Instant::now();
+                    match transform.process(msg_owned).await {
+                        Ok(outputs) => {
+                            let duration_ms = start.elapsed().as_millis() as u64;
 
-                            match transform.process(msg_owned).await {
-                                Ok(outputs) => {
-                                    let duration_ms = start.elapsed().as_millis() as u64;
-
-                                    // Send audit record for successful processing (only if not a system transform)
-                                    if !consumes_system && let Some(ref ch) = channels {
-                                        let mut audit = make_audit_success(
-                                            &transform_id_clone,
-                                            "transform",
-                                            "transform",
-                                            Some(&message_id),
-                                            duration_ms,
-                                        );
-                                        add_steps_label(&mut audit, step_list.as_ref());
-                                        ch.send_audit(audit).await;
-                                    }
-
-                                    for output_msg in outputs {
-                                        let shared = Arc::new(output_msg);
-                                        if output_tx.send(shared).is_err() {
-                                            // No receivers, channel closed
-                                            tracing::debug!(
-                                                transform_id = %transform_id_clone,
-                                                "Transform output channel closed"
-                                            );
-                                        }
-                                    }
-                                }
-                                Err(e) => {
-                                    let duration_ms = start.elapsed().as_millis() as u64;
-                                    let error_msg = e.to_string();
-
-                                    tracing::error!(
-                                        transform_id = %transform_id_clone,
-                                        error = %e,
-                                        "Transform failed to process message"
-                                    );
-                                    metrics.record_error();
-
-                                    if let Some(ref ch) = channels {
-                                        // Send audit record for failed processing
-                                        let mut audit = make_audit_failure(
-                                            &transform_id_clone,
-                                            "transform",
-                                            "transform",
-                                            Some(&message_id),
-                                            duration_ms,
-                                            &error_msg,
-                                        );
-                                        add_steps_label(&mut audit, step_list.as_ref());
-                                        add_message_context_labels(&mut audit, msg.as_ref());
-                                        add_error_summary_label(
-                                            &mut audit,
-                                            &transform_id_clone,
-                                            "transform",
-                                            Some("transform"),
-                                            Some(message_id.as_str()),
-                                            Some(step_list.as_ref()),
-                                            &error_msg,
-                                        );
-                                        ch.send_audit(audit).await;
-
-                                        route_error_to_system(
-                                            ch,
-                                            &metrics,
-                                            &transform_id_clone,
-                                            "transform",
-                                            Some("transform"),
-                                            Some(step_list.as_ref()),
-                                            &error_msg,
-                                            &msg,
-                                        )
-                                        .await;
-                                    }
-                                }
+                            if !deps.any()
+                                && let Some(ref ch) = channels
+                            {
+                                let mut audit = make_audit_success(
+                                    &transform_id_clone,
+                                    "transform",
+                                    "transform",
+                                    Some(&message_id),
+                                    duration_ms,
+                                );
+                                add_steps_label(&mut audit, step_list.as_ref());
+                                ch.send_audit(audit).await;
                             }
-                        }
-                        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(
-                            n,
-                        )) => {
-                            tracing::warn!(
-                                transform_id = %transform_id_clone,
-                                lagged = n,
-                                "Transform input lagged, {} messages skipped",
-                                n
-                            );
-                            metrics.record_dropped(n);
 
-                            if let Some(ref ch) = channels {
-                                route_overflow_to_system(ch, &transform_id_clone, "transform", n)
-                                    .await;
+                            for mut output_msg in outputs {
+                                let route_targets = output_msg.meta.route_targets.take();
+                                let shared = Arc::new(output_msg);
+                                let result = match route_targets {
+                                    Some(ref targets) => sender.send_to(shared, Some(targets)),
+                                    None => sender.send(shared),
+                                };
+                                if result.is_err() {
+                                    tracing::debug!(
+                                        transform_id = %transform_id_clone,
+                                        "Transform output dropped (no downstream targets)"
+                                    );
+                                }
                             }
                         }
                         Err(e) => {
-                            tracing::debug!(
+                            let duration_ms = start.elapsed().as_millis() as u64;
+                            let error_msg = e.to_string();
+
+                            tracing::error!(
                                 transform_id = %transform_id_clone,
                                 error = %e,
-                                "Transform input stream error"
+                                "Transform failed to process message"
                             );
+                            metrics.record_error();
+
+                            if let Some(ref ch) = channels {
+                                if !deps.any() {
+                                    let mut audit = make_audit_failure(
+                                        &transform_id_clone,
+                                        "transform",
+                                        "transform",
+                                        Some(&message_id),
+                                        duration_ms,
+                                        &error_msg,
+                                    );
+                                    add_steps_label(&mut audit, step_list.as_ref());
+                                    add_message_context_labels(&mut audit, msg.as_ref());
+                                    add_error_summary_label(
+                                        &mut audit,
+                                        &transform_id_clone,
+                                        "transform",
+                                        Some("transform"),
+                                        Some(message_id.as_str()),
+                                        Some(step_list.as_ref()),
+                                        &error_msg,
+                                    );
+                                    ch.send_audit(audit).await;
+                                }
+
+                                route_error_to_system(
+                                    ch,
+                                    &metrics,
+                                    &transform_id_clone,
+                                    "transform",
+                                    Some("transform"),
+                                    Some(step_list.as_ref()),
+                                    &error_msg,
+                                    &msg,
+                                    suppress,
+                                )
+                                .await;
+                            }
                         }
                     }
                 }
@@ -487,150 +814,42 @@ impl Engine {
         handles
     }
 
-    /// Build a lookup map from sink ID to transform IDs that output into it.
-    fn build_sink_input_map(&self) -> HashMap<&str, Vec<&str>> {
-        let mut inputs: HashMap<&str, Vec<&str>> = HashMap::new();
-
-        for transform in &self.config.pipeline.transforms {
-            for output in &transform.outputs {
-                inputs
-                    .entry(output.as_str())
-                    .or_default()
-                    .push(transform.id.as_str());
-            }
-        }
-
-        // Default system wiring: system sources -> system sinks (only if sink exists/enabled)
-        if self.sinks.contains_key(crate::sink::system::DLQ_SINK_ID) {
-            inputs
-                .entry(crate::sink::system::DLQ_SINK_ID)
-                .or_default()
-                .push(crate::source::system::DLQ_SOURCE_ID);
-        }
-        if self.sinks.contains_key(crate::sink::system::EVENT_SINK_ID) {
-            inputs
-                .entry(crate::sink::system::EVENT_SINK_ID)
-                .or_default()
-                .push(crate::source::system::EVENT_SOURCE_ID);
-        }
-        if self.sinks.contains_key(crate::sink::system::AUDIT_SINK_ID) {
-            inputs
-                .entry(crate::sink::system::AUDIT_SINK_ID)
-                .or_default()
-                .push(crate::source::system::AUDIT_SOURCE_ID);
-        }
-
-        for values in inputs.values_mut() {
-            values.sort_unstable();
-            values.dedup();
-        }
-
-        inputs
-    }
-
-    /// Spawn sink tasks using stream merging (no forwarder tasks).
-    ///
-    /// Each sink subscribes to multiple broadcast channels and merges them using
-    /// `futures::stream::select_all`. This eliminates intermediate forwarder tasks
-    /// and reduces message passing overhead.
     pub(super) fn spawn_sink_tasks(
         &self,
-        broadcast_senders: &HashMap<String, broadcast::Sender<SharedMessage>>,
+        node_channels: &mut NodeChannels,
         system_channels: Option<SystemChannels>,
         metrics: Arc<PipelineMetrics>,
         config_maps: &ConfigMaps<'_>,
     ) -> Vec<JoinHandle<()>> {
         let mut sink_handles = Vec::with_capacity(self.sinks.len());
-
-        let sink_input_map = self.build_sink_input_map();
-
-        // Helper to check upstream dependencies
-        let check_system_dependencies = |sink_id: &str| -> (bool, bool, bool) {
-            let mut visited = HashSet::new();
-            let mut stack = Vec::new();
-
-            // Initial inputs
-            if let Some(inputs) = sink_input_map.get(sink_id) {
-                stack.extend(inputs.iter().cloned());
-            }
-
-            let mut consumes_dlq = false;
-            let mut consumes_event = false;
-            let mut consumes_audit = false;
-
-            while let Some(node_id) = stack.pop() {
-                if !visited.insert(node_id) {
-                    continue;
-                }
-
-                match node_id {
-                    DLQ_SOURCE_ID => consumes_dlq = true,
-                    EVENT_SOURCE_ID => consumes_event = true,
-                    AUDIT_SOURCE_ID => consumes_audit = true,
-                    _ => {
-                        // If it's a transform, push its inputs
-                        if let Some(cfg) = config_maps.transforms.get(node_id) {
-                            for input in &cfg.inputs {
-                                stack.push(input.as_str());
-                            }
-                        }
-                    }
-                }
-            }
-            (consumes_dlq, consumes_event, consumes_audit)
-        };
+        let reverse_edges = build_reverse_edges(&self.config);
 
         for (sink_id, sink) in &self.sinks {
-            let Some(input_ids) = sink_input_map.get(sink_id.as_str()) else {
-                tracing::warn!(sink_id = %sink_id, "Sink has no upstream transforms configured");
+            let Some(mut rx) = node_channels.take_receiver(sink_id) else {
+                tracing::warn!(sink_id = %sink_id, "Sink channel not found");
                 continue;
             };
 
-            // Detect system dependencies for this sink
-            let (consumes_dlq, consumes_event, consumes_audit) =
-                check_system_dependencies(sink_id.as_str());
-
-            if consumes_dlq || consumes_event || consumes_audit {
+            let deps = resolve_internal_dependencies(sink_id.as_str(), &reverse_edges);
+            if deps.any() {
                 tracing::info!(
                     sink_id = %sink_id,
-                    dlq = consumes_dlq,
-                    event = consumes_event,
-                    audit = consumes_audit,
-                    "Sink consumes system messages; suppressing specific error loops"
+                    audit = deps.audit,
+                    event = deps.event,
+                    notify = deps.notify,
+                    metric = deps.metric,
+                    dlq = deps.dlq,
+                    "Sink consumes internal messages; suppressing specific error loops"
                 );
             }
 
-            let mut streams = Vec::with_capacity(input_ids.len());
-            let mut connected_inputs = 0;
-
-            for input_id in input_ids {
-                let input_id = *input_id;
-                if let Some(broadcast_tx) = broadcast_senders.get(input_id) {
-                    let rx = broadcast_tx.subscribe();
-                    // Wrap broadcast::Receiver as an async Stream
-                    let stream = BroadcastStream::new(rx);
-                    streams.push(stream);
-                    connected_inputs += 1;
-                } else {
-                    tracing::warn!(
-                        sink_id = %sink_id,
-                        input_id = %input_id,
-                        "Sink input source not found"
-                    );
-                }
-            }
-
-            if connected_inputs == 0 {
-                tracing::warn!(sink_id = %sink_id, "Sink connected to no valid sources");
-                continue;
-            }
+            let suppress = deps.suppress();
 
             let sink = Arc::clone(sink);
             let sink_id_clone = sink_id.clone();
-            let dlq_sender = system_channels.clone();
+            let channels = system_channels.clone();
             let metrics = Arc::clone(&metrics);
 
-            // Determine operation name from sink type
             let operation = config_maps
                 .sinks
                 .get(sink_id.as_str())
@@ -638,143 +857,92 @@ impl Engine {
                 .unwrap_or("sink")
                 .to_string();
 
-            // Spawn sink task with merged streams - no forwarder overhead
             let handle = tokio::spawn(async move {
-                tracing::info!(sink_id = %sink_id_clone, inputs = connected_inputs, "Sink task started");
+                tracing::info!(sink_id = %sink_id_clone, "Sink task started");
 
-                // Merge all input streams into one using select_all
-                let mut merged = stream::select_all(streams);
+                while let Some(msg) = rx.recv().await {
+                    let message_id = msg.meta.id.to_string();
+                    let start = Instant::now();
 
-                while let Some(result) = merged.next().await {
-                    // NOTE: At the time of writing, `BroadcastStreamRecvError` only exposes
-                    // `Lagged` in our dependency set, so additional error branches can be
-                    // flagged as unreachable by clippy. We still allow unreachable patterns
-                    // here to keep the loop resilient across `tokio-stream` changes.
-                    #[allow(unreachable_patterns)]
-                    match result {
-                        Ok(msg) => {
-                            let message_id = msg.meta.id.to_string();
-                            let start = Instant::now();
-
-                            match sink.process(msg.clone()).await {
-                                Err(e) => {
-                                    let duration_ms = start.elapsed().as_millis() as u64;
-                                    let error_msg = e.to_string();
-
-                                    tracing::error!(
-                                        sink_id = %sink_id_clone,
-                                        error = %e,
-                                        "Sink failed to process message"
-                                    );
-                                    metrics.record_error();
-
-                                    if let Some(ref channels) = dlq_sender {
-                                        // Send audit record for failed write (only if not an audit sink)
-                                        if !consumes_audit {
-                                            let mut audit = make_audit_failure(
-                                                &sink_id_clone,
-                                                "sink",
-                                                &operation,
-                                                Some(&message_id),
-                                                duration_ms,
-                                                &error_msg,
-                                            );
-                                            add_message_context_labels(&mut audit, msg.as_ref());
-                                            add_error_summary_label(
-                                                &mut audit,
-                                                &sink_id_clone,
-                                                "sink",
-                                                Some(&operation),
-                                                Some(message_id.as_str()),
-                                                None,
-                                                &error_msg,
-                                            );
-                                            channels.send_audit(audit).await;
-                                        }
-
-                                        // Manually inline route_error_to_system logic to support granular suppression
-                                        // If consumes_event, suppress Event generation
-                                        if !consumes_event {
-                                            let payload = build_error_event_payload(
-                                                &sink_id_clone,
-                                                "sink",
-                                                Some(&operation),
-                                                &error_msg,
-                                                Some(msg.as_ref()),
-                                                None,
-                                            );
-                                            let event = Event::new("sink_error", payload)
-                                                .with_severity(Severity::Error)
-                                                .with_label("node_id", &sink_id_clone)
-                                                .with_label("node_type", "sink");
-                                            channels.send_event(event).await;
-                                        }
-
-                                        // If consumes_dlq, suppress DLQ routing
-                                        if !consumes_dlq && should_route_to_dlq(&msg) {
-                                            channels.send_dlq(bump_chain_depth(&msg)).await;
-                                            metrics.record_dlq();
-                                        }
-                                    }
-                                }
-                                Ok(decision) => {
-                                    let duration_ms = start.elapsed().as_millis() as u64;
-                                    metrics.record_received();
-
-                                    let SinkDecision { labels, events } = decision;
-
-                                    // Dispatch system events returned by the sink
-                                    if !events.is_empty()
-                                        && !consumes_event
-                                        && let Some(ref channels) = dlq_sender
-                                    {
-                                        for event in events {
-                                            channels.send_event(event).await;
-                                        }
-                                    }
-
-                                    // Send audit record for successful write
-                                    // Only skip if this is an audit sink (to avoid feedback loops)
-                                    if !consumes_audit && let Some(ref channels) = dlq_sender {
-                                        let mut audit = make_audit_success(
-                                            &sink_id_clone,
-                                            "sink",
-                                            &operation,
-                                            Some(&message_id),
-                                            duration_ms,
-                                        );
-
-                                        add_optional_labels(&mut audit, labels);
-
-                                        channels.send_audit(audit).await;
-                                    }
-                                }
-                            }
-                        }
-                        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(
-                            n,
-                        )) => {
-                            tracing::warn!(
-                                sink_id = %sink_id_clone,
-                                lagged = n,
-                                "Sink input lagged, {} messages skipped",
-                                n
-                            );
-                            metrics.record_dropped(n);
-
-                            if let Some(ref channels) = dlq_sender
-                                && !consumes_event
-                            {
-                                route_overflow_to_system(channels, &sink_id_clone, "sink", n).await;
-                            }
-                        }
+                    match sink.process(msg.clone()).await {
                         Err(e) => {
-                            // Future-proof: handle additional broadcast stream error variants.
-                            tracing::debug!(
+                            let duration_ms = start.elapsed().as_millis() as u64;
+                            let error_msg = e.to_string();
+
+                            tracing::error!(
                                 sink_id = %sink_id_clone,
                                 error = %e,
-                                "Sink input stream returned error"
+                                "Sink failed to process message"
                             );
+                            metrics.record_error();
+
+                            if let Some(ref channels) = channels {
+                                if !deps.audit {
+                                    let mut audit = make_audit_failure(
+                                        &sink_id_clone,
+                                        "sink",
+                                        &operation,
+                                        Some(&message_id),
+                                        duration_ms,
+                                        &error_msg,
+                                    );
+                                    add_message_context_labels(&mut audit, msg.as_ref());
+                                    add_error_summary_label(
+                                        &mut audit,
+                                        &sink_id_clone,
+                                        "sink",
+                                        Some(&operation),
+                                        Some(message_id.as_str()),
+                                        None,
+                                        &error_msg,
+                                    );
+                                    channels.send_audit(audit).await;
+                                }
+
+                                route_error_to_system(
+                                    channels,
+                                    &metrics,
+                                    &sink_id_clone,
+                                    "sink",
+                                    Some(&operation),
+                                    None,
+                                    &error_msg,
+                                    &msg,
+                                    suppress,
+                                )
+                                .await;
+                            }
+                        }
+                        Ok(decision) => {
+                            let duration_ms = start.elapsed().as_millis() as u64;
+                            metrics.record_received();
+
+                            let SinkDecision { labels, events } = decision;
+
+                            if !events.is_empty()
+                                && !deps.event
+                                && let Some(ref channels) = channels
+                            {
+                                for event in events {
+                                    channels.send_event(event).await;
+                                }
+                            }
+
+                            if !deps.audit
+                                && let Some(ref channels) = channels
+                            {
+                                let mut audit = make_audit_success(
+                                    &sink_id_clone,
+                                    "sink",
+                                    &operation,
+                                    Some(&message_id),
+                                    duration_ms,
+                                );
+
+                                add_optional_labels(&mut audit, labels);
+
+                                channels.send_audit(audit).await;
+                            }
                         }
                     }
                 }

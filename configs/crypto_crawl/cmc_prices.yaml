@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: cmc_prices_api_usd
       type: http_client
+      to: [normalize_cmc_price_usd]
       ttl: "12h"
       config:
         urls:
@@ -23,6 +24,7 @@ pipeline:
 
     - id: cmc_prices_api_btc
       type: http_client
+      to: [normalize_cmc_price_btc]
       ttl: "12h"
       config:
         urls:
@@ -40,8 +42,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: normalize_cmc_price_usd
-      inputs: [cmc_prices_api_usd]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: split
           config:
@@ -74,8 +75,7 @@ pipeline:
                 tags.id: "$.data.BNB[0].id"
 
     - id: normalize_cmc_price_btc
-      inputs: [cmc_prices_api_btc]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: split
           config:

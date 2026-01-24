@@ -38,6 +38,7 @@ async fn test_http_source_500_error() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -46,8 +47,7 @@ async fn test_http_source_500_error() {
         mock_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [sink]"#;
+  to: [sink]"#;
     let sinks = format!(
         r#"- id: sink
   type: file
@@ -96,6 +96,7 @@ async fn test_http_source_404_error() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -104,8 +105,7 @@ async fn test_http_source_404_error() {
         mock_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [console]"#;
+  to: [console]"#;
     let sinks = r#"- id: console
   type: console"#;
     let yaml = pipeline_yaml(&sources, transforms, sinks);

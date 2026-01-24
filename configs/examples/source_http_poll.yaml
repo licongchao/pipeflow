@@ -6,6 +6,7 @@ pipeline:
   sources:
     - id: api_poller
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -14,8 +15,7 @@ pipeline:
 
   transforms:
     - id: pass_through
-      inputs: [api_poller]
-      outputs: [console_out]
+      to: [console_out]
 
   sinks:
     - id: console_out

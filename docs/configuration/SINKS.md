@@ -2,6 +2,12 @@
 
 [中文](SINKS_CN.md)
 
+## Common Sink Options
+
+| Parameter      | Default | Description                                   |
+| -------------- | ------- | --------------------------------------------- |
+| `channel_size` | —       | Optional channel buffer size override         |
+
 ## Console Sink
 
 | Parameter | Default  | Description                                                                      |
@@ -28,16 +34,15 @@
 
 `ttl` can also be a dynamic object: `ttl: { from: "$META.ttl", default: "24h" }`.
 
-## Notify Sink
+## Notify Sinks
 
-The notify sink supports `email`, `webhook`, and `telegram` providers. Templates support
-static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
+Notify sinks are configured as `type: notify::email`, `notify::webhook`, or `notify::telegram`.
+Templates support static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 
 ### Email Provider
 
 | Parameter       | Default    | Description                                                    |
 | --------------- | ---------- | -------------------------------------------------------------- |
-| `provider`      | —          | `email`                                                        |
 | `smtp.server`   | —          | SMTP server hostname                                           |
 | `smtp.port`     | provider   | SMTP port (optional)                                           |
 | `smtp.username` | —          | SMTP auth username (optional)                                  |
@@ -55,7 +60,6 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 
 | Parameter       | Default | Description                                                    |
 | --------------- | ------- | -------------------------------------------------------------- |
-| `provider`      | —       | `webhook`                                                      |
 | `url`           | —       | Target URL                                                     |
 | `method`        | `POST`  | `POST`, `PUT`, `PATCH`                                         |
 | `headers`       | `{}`    | Optional request headers                                       |
@@ -70,7 +74,6 @@ static text, JSONPath (e.g. `$.message`), and `{{ }}` interpolation.
 
 | Parameter                  | Default                    | Description                                                    |
 | -------------------------- | -------------------------- | -------------------------------------------------------------- |
-| `provider`                 | —                          | `telegram`                                                     |
 | `bot_token`                | —                          | Bot token                                                      |
 | `chat_id`                  | —                          | Chat ID                                                        |
 | `api_base_url`             | `https://api.telegram.org` | API base URL (optional)                                        |
@@ -113,6 +116,14 @@ it, the alert is sent immediately even outside the window.
 | `headers` | `{}`    | Optional request headers                                                |
 | `fields`  | —       | Optional field mappings for request body                                |
 | `timeout` | `30s`   | Request timeout                                                         |
+| `auth`    | —       | Optional auth config (see [SOURCES.md#http-auth](SOURCES.md#http-auth)) |
+
+## HTTP Server Sink
+
+| Parameter | Default | Description                                  |
+| --------- | ------- | -------------------------------------------- |
+| `bind`    | —       | Bind address (e.g. `0.0.0.0:8081`)            |
+| `path`    | `/`     | Request path                                 |
 | `auth`    | —       | Optional auth config (see [SOURCES.md#http-auth](SOURCES.md#http-auth)) |
 
 ## SQL Sink

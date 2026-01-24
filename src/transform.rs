@@ -4,14 +4,13 @@
 
 pub mod compute;
 pub mod filter;
-pub mod hash;
 pub(crate) mod json_path;
 pub mod pipeline;
 pub mod remap;
 pub mod split;
 pub mod step;
+pub mod switch;
 pub mod value;
-pub mod window;
 
 use async_trait::async_trait;
 

@@ -46,6 +46,7 @@ async fn test_multiple_sources_converge() {
     let sources = format!(
         r#"- id: source_a
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "source_a"
@@ -53,6 +54,7 @@ async fn test_multiple_sources_converge() {
     interval: "100ms"
 - id: source_b
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "source_b"
@@ -62,8 +64,7 @@ async fn test_multiple_sources_converge() {
         mock_server_b.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source_a, source_b]
-  outputs: [discard_all]"#;
+  to: [discard_all]"#;
     let sinks = r#"- id: discard_all
   type: blackhole"#;
     let yaml = pipeline_yaml(&sources, transforms, sinks);
@@ -107,6 +108,7 @@ async fn test_continuous_load_stability() {
     let sources = format!(
         r#"- id: continuous_source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "continuous_source"
@@ -115,8 +117,7 @@ async fn test_continuous_load_stability() {
         mock_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [continuous_source]
-  outputs: [blackhole]"#;
+  to: [blackhole]"#;
     let sinks = r#"- id: blackhole
   type: blackhole"#;
     let yaml = pipeline_yaml(&sources, transforms, sinks);
@@ -167,6 +168,7 @@ async fn test_api_monitoring_data_flow() {
     let sources = format!(
         r#"- id: health_monitor
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "health_monitor"
@@ -175,8 +177,7 @@ async fn test_api_monitoring_data_flow() {
         mock_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [health_monitor]
-  outputs: [console_out]"#;
+  to: [console_out]"#;
     let sinks = r#"- id: console_out
   type: console"#;
     let yaml = pipeline_yaml(&sources, transforms, sinks);
@@ -214,6 +215,7 @@ async fn test_multi_cycle_polling() {
     let sources = format!(
         r#"- id: poller
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "poller"
@@ -222,8 +224,7 @@ async fn test_multi_cycle_polling() {
         mock_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [poller]
-  outputs: [console_out]"#;
+  to: [console_out]"#;
     let sinks = r#"- id: console_out
   type: console"#;
     let yaml = pipeline_yaml(&sources, transforms, sinks);

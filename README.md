@@ -14,12 +14,12 @@ Source → Transform → Sink
 
 ## Features
 
-- **YAML Configuration**: Declarative pipeline definition with DAG validation (duplicate IDs, missing inputs/outputs, cycles)
-- **Fan-out**: One source can broadcast to multiple sinks
-- **Configurable Broadcast Capacity**: Tune `output_buffer_size` (source/transform broadcast)
+- **YAML Configuration**: Declarative pipeline definition with DAG validation (duplicate IDs, missing `to` targets, cycles)
+- **Fan-out**: One source can fan-out to multiple sinks
 - **Built-in Nodes**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
-  - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
+  - Sinks: `console`, `file`, `blackhole`, `http_client`, `http_server`, `redis`, `sql`,
+    `notify::email`, `notify::telegram`, `notify::webhook`
 - **Management API**: Optional HTTP API (`/health`, `/metrics`, `/config`, `/config/graph`), internal use only
 - **CLI**: `run`, `config validate`, `config show`, `config graph`
 
@@ -29,11 +29,11 @@ Pipeflow uses Cargo features to keep optional dependencies behind flags.
 
 - `api`: Enables the management API server.
 - `http-client` (default): Enables the `http_client` source and sink.
-- `http-server`: Enables the `http_server` source.
+- `http-server`: Enables the `http_server` source and sink.
 - `database`: Enables `sql` source and sink.
 - `redis`: Enables the `redis` source and sink.
 - `file` (default): Enables the `file` source and sink.
-- `notify` (default): Enables the `notify` sink.
+- `notify` (default): Enables the `notify::email`, `notify::telegram`, and `notify::webhook` sinks.
 
 Core-only build (no optional sources/sinks):
 
@@ -68,9 +68,8 @@ system:
     enabled: true
     port: 8000
     # bind: "127.0.0.1"  # Default: localhost only
-
-  # output_buffer_size: broadcast channel capacity for sources/transforms (default: 1024)
-  output_buffer_size: 1024
+  # channel_size: default buffer size for transform/sink/internal channels (default: 256)
+  channel_size: 1024
 
 pipeline:
   sources:
@@ -85,8 +84,7 @@ pipeline:
 
   transforms:
     - id: pass_through
-      inputs: [api_poller]
-      outputs: [console]
+      to: [console]
 
   sinks:
     - id: console
@@ -99,12 +97,10 @@ pipeline:
 
 Pipeflow wiring is `source -> transform -> sink`:
 
-- Transforms declare `inputs` (one or more sources or transforms).
-- Transforms declare `outputs` (one or more sinks or transforms).
-- Transform-to-transform wiring can be declared on either side; the engine infers the missing side.
+- Sources and transforms declare `to` (one or more downstream transforms, sinks, or internal channels).
+- `to` must be non-empty for sources and transforms.
 - Transforms may omit `steps` to act as pass-through nodes.
-- Sources do not declare `inputs` or `outputs`.
-- Sinks do not declare `inputs`; their target is defined by sink type/config (e.g. file path).
+- Sinks are terminal and do not declare `to`; their target is defined by sink type/config (e.g. file path).
 
 #### Loading from a directory
 
@@ -147,89 +143,78 @@ async fn main() -> Result<()> {
 | `sql`         | SQL polling       | Implemented |
 | `file`        | File watching     | Implemented |
 
-**System Sources** (implicit, fixed IDs):
-
-- `source::system::dlq` - Dead Letter Queue
-- `source::system::event` - System events
-- `source::system::audit` - Audit records
-
-System sources are always available and emit into their corresponding system sinks by default.
-You can consume a system source in your pipeline by referencing it in a transform `inputs`.
-If a system source has no downstream subscribers, messages are dropped to avoid backpressure.
-
 ### Transforms
 
-| Type      | Description            | I/O   | Status      |
-| --------- | ---------------------- | ----- | ----------- |
-| `remap`   | Field mapping (step)   | 1:1   | Implemented |
-| `filter`  | Conditional filtering  | 1:0/1 | Implemented |
-| `window`  | Time/count aggregation | n:1   | Implemented |
-| `compute` | Math expression eval   | 1:1   | Implemented |
-| `hash`    | Generate hash IDs      | 1:1   | Implemented |
-| `split`   | Split 1 to N messages  | 1:N   | Implemented |
+| Type      | Description                 | I/O   | Status      |
+| --------- | --------------------------- | ----- | ----------- |
+| `filter`  | Conditional filtering       | 1:0/1 | Implemented |
+| `compute` | Math expression eval        | 1:1   | Implemented |
+| `remap`   | Field mapping (step)        | 1:1   | Implemented |
+| `split`   | Split 1 to N messages       | 1:N   | Implemented |
+| `switch`  | Route to different targets  | 1:1   | Implemented |
 
 ### Sinks
 
-| Type          | Description            | Status      |
-| ------------- | ---------------------- | ----------- |
-| `blackhole`   | Discard messages       | Implemented |
-| `console`     | Print to stdout        | Implemented |
-| `file`        | Write to file          | Implemented |
-| `sql`         | SQL Database insert    | Implemented |
-| `redis`       | Redis operations       | Implemented |
-| `notify`      | Email/Telegram/Webhook | Implemented |
-| `http_client` | HTTP API calls         | Implemented |
+| Type              | Description         | Status      |
+| ----------------- | ------------------- | ----------- |
+| `blackhole`       | Discard messages    | Implemented |
+| `console`         | Print to stdout     | Implemented |
+| `file`            | Write to file       | Implemented |
+| `sql`             | SQL database insert | Implemented |
+| `redis`           | Redis operations    | Implemented |
+| `http_client`     | HTTP API calls      | Implemented |
+| `http_server`     | HTTP pull endpoint  | Implemented |
+| `notify::email`   | Email notifications | Implemented |
+| `notify::telegram`| Telegram notifications | Implemented |
+| `notify::webhook` | Webhook notifications | Implemented |
 
-**System Sinks** (implicit, fixed IDs):
+### Internal Channels
 
-- `sink::system::dlq` - Default DLQ output (`data/system_dlq.jsonl`)
-- `sink::system::event` - Default event output (`data/system_event.jsonl`)
-- `sink::system::audit` - Default audit output (`data/system_audit.jsonl`)
+Internal channels are built-in message streams that can be routed like any other target:
 
-You can set the base directory via `system.data_dir` and configure per-sink enable/rotation in `system.sinks`.
-
-```yaml
-system:
-  data_dir: ./data
-  sinks:
-    dlq:
-      enabled: true
-      rotation:
-        max_size_bytes: 10485760
-    event:
-      enabled: true
-    audit:
-      enabled: true
-```
+- IDs: `internal::audit`, `internal::event`, `internal::notify`, `internal::metric`, `internal::dlq`
+- Configure under `pipeline.internal` with `to`, optional `channel_size`, and optional `log`.
+- `to` can be empty (messages are dropped after optional logging).
+- Default log levels: `audit`/`metric` = `debug`, `notify` = `info`, `event`/`dlq` = `warn`
+- If a message targets an internal channel, its payload must match that channel’s
+  schema; otherwise it is dropped with a warning.
 
 ### Configuration Reference
 
 See [docs/configuration/INDEX.md](docs/configuration/INDEX.md)
 for detailed configuration parameters for all supported sources and sinks.
 
-## Broadcast Buffer Configuration
+## Channel Size Configuration
 
-Pipeflow uses `tokio::sync::broadcast` channels to connect nodes that can emit messages
-(sources/transforms). You can tune the broadcast capacity via `output_buffer_size`.
+Pipeflow uses per-node `tokio::sync::mpsc` channels for transforms, sinks, and internal channels.
+Set the default buffer size via `system.channel_size`, and override per node with `channel_size`.
 
 ```yaml
 system:
-  output_buffer_size: 1024 # broadcast channel capacity for sources/transforms
+  channel_size: 1024
+
+pipeline:
+  transforms:
+    - id: enrich
+      to: [sink1]
+      channel_size: 2048
+  sinks:
+    - id: sink1
+      type: file
+      channel_size: 512
+  internal:
+    event:
+      channel_size: 128
 ```
-
-Notes:
-
-- Sources can override `output_buffer_size` per source.
-- If a sink/transform lags behind the broadcast buffer, it may drop messages and log `Lagged`.
 
 ## Dead Letter Queue
 
-The `source::system::dlq` source is implemented and can be wired to any sink. Chain-depth protection
-prevents infinite loops when messages are routed through system sources (max depth: 8).
+Failed messages are routed to the internal `internal::dlq` channel. You can attach sinks or transforms
+via `pipeline.internal.dlq.to`. Chain-depth protection prevents infinite loops (max depth: 8).
 
 **Current status:**
 
-- `source::system::dlq` source: Implemented
+- `internal::dlq` routing: Implemented
 - Chain-depth protection: Implemented
 - Automatic DLQ routing on transform/sink errors: Implemented
 
@@ -261,7 +246,7 @@ pipeflow config show config.yaml --format yaml
 Notes:
 
 - `pipeflow config validate` checks YAML structure and pipeline wiring (IDs, references, cycles,
-  system routing). It does **not** validate node-specific `config` contents (e.g. required
+  internal routing). It does **not** validate node-specific `config` contents (e.g. required
   `http_client.urls`); those are validated during `Engine::build()` (and therefore `pipeflow run`).
 - If you use directory-based configs, `config show` displays the merged + normalized result.
 

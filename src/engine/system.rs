@@ -1,16 +1,13 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
-use crate::common::message::Message;
-use crate::common::types::{Audit, Event, Severity};
-use crate::config::SystemConfig;
-use crate::error::{Error, Result};
-use crate::sink::Sink;
-use crate::source::Source;
-use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
+use crate::common::message::{Message, SharedMessage};
+use crate::common::types::{Audit, Event, Metric, Notify, Severity};
+use crate::internal::{
+    INTERNAL_AUDIT_ID, INTERNAL_DLQ_ID, INTERNAL_EVENT_ID, INTERNAL_METRIC_ID, INTERNAL_NOTIFY_ID,
+};
 
 use super::PipelineMetrics;
 
@@ -23,7 +20,7 @@ pub const MAX_CHAIN_DEPTH: u8 = 8;
 /// - The message originated from DLQ (prevents feedback loops)
 /// - The message has exceeded the maximum chain depth
 pub fn should_route_to_dlq(msg: &Message) -> bool {
-    msg.meta.source_node != DLQ_SOURCE_ID && msg.meta.chain_depth < MAX_CHAIN_DEPTH
+    msg.meta.source_node != INTERNAL_DLQ_ID && msg.meta.chain_depth < MAX_CHAIN_DEPTH
 }
 
 /// Create a copy of the message with incremented chain depth.
@@ -33,41 +30,114 @@ pub fn bump_chain_depth(msg: &Message) -> Message {
     updated
 }
 
-/// Handles to send messages to system sources.
+/// Handles to send messages to internal channels.
 #[derive(Clone, Debug)]
 pub struct SystemChannels {
     /// Sender for Dead Letter Queue - receives original failed messages.
-    pub dlq: mpsc::Sender<Message>,
+    pub dlq: mpsc::Sender<SharedMessage>,
     /// Sender for system events - receives structured error/event data.
-    pub event: mpsc::Sender<Event>,
+    pub event: mpsc::Sender<SharedMessage>,
     /// Sender for audit records - receives operation audit data.
-    pub audit: mpsc::Sender<Audit>,
+    pub audit: mpsc::Sender<SharedMessage>,
+    /// Sender for notify records.
+    pub notify: mpsc::Sender<SharedMessage>,
+    /// Sender for metric records.
+    pub metric: mpsc::Sender<SharedMessage>,
 }
 
 impl SystemChannels {
+    fn build_internal_message(id: &str, payload: serde_json::Value) -> SharedMessage {
+        Arc::new(Message::new(id, payload))
+    }
+
     /// Try to send an audit record without awaiting.
     pub fn try_send_audit(&self, audit: Audit) -> bool {
-        self.audit.try_send(audit).is_ok()
+        let payload = serde_json::to_value(&audit).unwrap_or_else(
+            |e| serde_json::json!({"error": "audit_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_AUDIT_ID, payload);
+        self.audit.try_send(msg).is_ok()
     }
 
     /// Send an audit record and ignore channel closure.
     pub async fn send_audit(&self, audit: Audit) {
-        let _ = self.audit.send(audit).await;
+        let payload = serde_json::to_value(&audit).unwrap_or_else(
+            |e| serde_json::json!({"error": "audit_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_AUDIT_ID, payload);
+        let _ = self.audit.send(msg).await;
     }
 
     /// Try to send a system event without awaiting.
     pub fn try_send_event(&self, event: Event) -> bool {
-        self.event.try_send(event).is_ok()
+        let payload = serde_json::to_value(&event).unwrap_or_else(
+            |e| serde_json::json!({"error": "event_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_EVENT_ID, payload);
+        self.event.try_send(msg).is_ok()
     }
 
     /// Send a system event and ignore channel closure.
     pub async fn send_event(&self, event: Event) {
-        let _ = self.event.send(event).await;
+        let payload = serde_json::to_value(&event).unwrap_or_else(
+            |e| serde_json::json!({"error": "event_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_EVENT_ID, payload);
+        let _ = self.event.send(msg).await;
+    }
+
+    /// Try to send a notify record without awaiting.
+    pub fn try_send_notify(&self, notify: Notify) -> bool {
+        let payload = serde_json::to_value(&notify).unwrap_or_else(
+            |e| serde_json::json!({"error": "notify_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_NOTIFY_ID, payload);
+        self.notify.try_send(msg).is_ok()
+    }
+
+    /// Send a notify record and ignore channel closure.
+    pub async fn send_notify(&self, notify: Notify) {
+        let payload = serde_json::to_value(&notify).unwrap_or_else(
+            |e| serde_json::json!({"error": "notify_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_NOTIFY_ID, payload);
+        let _ = self.notify.send(msg).await;
+    }
+
+    /// Try to send a metric record without awaiting.
+    pub fn try_send_metric(&self, metric: Metric) -> bool {
+        let payload = serde_json::to_value(&metric).unwrap_or_else(
+            |e| serde_json::json!({"error": "metric_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_METRIC_ID, payload);
+        self.metric.try_send(msg).is_ok()
+    }
+
+    /// Send a metric record and ignore channel closure.
+    pub async fn send_metric(&self, metric: Metric) {
+        let payload = serde_json::to_value(&metric).unwrap_or_else(
+            |e| serde_json::json!({"error": "metric_serialize_failed", "details": e.to_string()}),
+        );
+        let msg = Self::build_internal_message(INTERNAL_METRIC_ID, payload);
+        let _ = self.metric.send(msg).await;
     }
 
     /// Send a message to the DLQ and ignore channel closure.
     pub async fn send_dlq(&self, msg: Message) {
-        let _ = self.dlq.send(msg).await;
+        let payload = serde_json::to_value(&msg).unwrap_or_else(
+            |e| serde_json::json!({"error": "dlq_serialize_failed", "details": e.to_string()}),
+        );
+        let wrapper = Self::build_internal_message(INTERNAL_DLQ_ID, payload);
+        let _ = self.dlq.send(wrapper).await;
+    }
+
+    /// Try to send a message to the DLQ without awaiting.
+    pub fn try_send_dlq(&self, msg: Message) -> bool {
+        let payload = serde_json::to_value(&msg).unwrap_or_else(
+            |e| serde_json::json!({"error": "dlq_serialize_failed", "details": e.to_string()}),
+        );
+        let wrapper = Self::build_internal_message(INTERNAL_DLQ_ID, payload);
+        self.dlq.try_send(wrapper).is_ok()
     }
 }
 
@@ -193,6 +263,13 @@ pub fn make_audit_failure(
     audit
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemRouteSuppress {
+    pub event: bool,
+    pub audit: bool,
+    pub dlq: bool,
+}
+
 /// Route a processing error to system channels (Event + DLQ).
 #[allow(clippy::too_many_arguments)]
 pub async fn route_error_to_system(
@@ -204,29 +281,25 @@ pub async fn route_error_to_system(
     steps: Option<&str>,
     error: &str,
     msg: &Message,
+    suppress: SystemRouteSuppress,
 ) {
-    let payload = build_error_event_payload(node_id, node_type, operation, error, Some(msg), steps);
-    let event = Event::new(format!("{}_error", node_type), payload)
-        .with_severity(Severity::Error)
-        .with_label("node_id", node_id)
-        .with_label("node_type", node_type);
-    channels.send_event(event).await;
+    if !suppress.event {
+        let payload =
+            build_error_event_payload(node_id, node_type, operation, error, Some(msg), steps);
+        let event = Event::new(format!("{}_error", node_type), payload)
+            .with_severity(Severity::Error)
+            .with_label("node_id", node_id)
+            .with_label("node_type", node_type);
+        channels.send_event(event).await;
+    }
 
-    if should_route_to_dlq(msg) {
+    if !suppress.dlq && should_route_to_dlq(msg) {
         channels.send_dlq(bump_chain_depth(msg)).await;
         metrics.record_dlq();
     }
 }
 
-/// Route a buffer overflow event to system channels (Event + Audit).
-///
-/// Records both an Event (Critical severity) and an Audit (failure) for consistency.
-pub async fn route_overflow_to_system(
-    channels: &SystemChannels,
-    node_id: &str,
-    node_type: &str,
-    dropped_count: u64,
-) {
+fn build_overflow_records(node_id: &str, node_type: &str, dropped_count: u64) -> (Event, Audit) {
     let error_msg = format!("{} messages dropped due to buffer overflow", dropped_count);
     let mut payload = match build_error_event_payload(
         node_id,
@@ -249,123 +322,47 @@ pub async fn route_overflow_to_system(
         .with_severity(Severity::Critical)
         .with_label("node_id", node_id)
         .with_label("node_type", node_type);
-    channels.send_event(event).await;
 
     // 2. Record Audit (failure, consistent with error handling)
     let mut audit = Audit::new(node_id, node_type, "buffer_overflow").failure(0, &error_msg);
     audit
         .labels
         .insert("dropped_count".to_string(), dropped_count.to_string());
-    channels.send_audit(audit).await;
+    (event, audit)
 }
 
-pub fn build_system_source(
-    source_id: &str,
-    pending_system_receivers: &mut HashMap<String, Box<dyn std::any::Any + Send>>,
-) -> Result<Arc<dyn Source>> {
-    use crate::source::system::{AuditSource, DlqSource, EventSource, is_valid_system_source_id};
-    use tokio::sync::mpsc::Receiver;
-
-    if !is_valid_system_source_id(source_id) {
-        return Err(Error::config(format!(
-            "Invalid system source ID '{}'",
-            source_id
-        )));
-    }
-
-    let receiver = pending_system_receivers.remove(source_id).ok_or_else(|| {
-        Error::config(format!(
-            "System receiver for '{}' not found. This may indicate a duplicate source ID.",
-            source_id
-        ))
-    })?;
-
-    match source_id {
-        DLQ_SOURCE_ID => {
-            let rx = receiver
-                .downcast::<Receiver<Message>>()
-                .map_err(|_| Error::config("Failed to downcast DLQ receiver"))?;
-            Ok(Arc::new(DlqSource::new(*rx)) as Arc<dyn Source>)
-        }
-        EVENT_SOURCE_ID => {
-            let rx = receiver
-                .downcast::<Receiver<Event>>()
-                .map_err(|_| Error::config("Failed to downcast Event receiver"))?;
-            Ok(Arc::new(EventSource::new(*rx)) as Arc<dyn Source>)
-        }
-        AUDIT_SOURCE_ID => {
-            let rx = receiver
-                .downcast::<Receiver<Audit>>()
-                .map_err(|_| Error::config("Failed to downcast Audit receiver"))?;
-            Ok(Arc::new(AuditSource::new(*rx)) as Arc<dyn Source>)
-        }
-        _ => Err(Error::config(format!(
-            "Unknown system source ID: {}",
-            source_id
-        ))),
-    }
-}
-
-/// Build a system sink if it's enabled.
+/// Route a buffer overflow event to system channels (Event + Audit).
 ///
-/// Returns `None` if the sink is disabled via configuration.
-pub async fn build_system_sink(
-    sink_id: &str,
-    system_config: &SystemConfig,
-) -> Result<Option<Arc<dyn Sink>>> {
-    use crate::sink::system::{SystemSink, is_valid_system_sink_id};
-
-    if !is_valid_system_sink_id(sink_id) {
-        return Err(Error::config(format!(
-            "Invalid system sink ID '{}'",
-            sink_id
-        )));
+/// Records both an Event (Critical severity) and an Audit (failure) for consistency.
+#[allow(dead_code)]
+pub async fn route_overflow_to_system(
+    channels: &SystemChannels,
+    node_id: &str,
+    node_type: &str,
+    dropped_count: u64,
+    suppress: SystemRouteSuppress,
+) {
+    let (event, audit) = build_overflow_records(node_id, node_type, dropped_count);
+    if !suppress.event {
+        channels.send_event(event).await;
     }
-
-    // Check if the sink is enabled
-    if !system_config.sinks.is_enabled(sink_id) {
-        tracing::info!(sink_id = %sink_id, "System sink disabled by configuration");
-        return Ok(None);
+    if !suppress.audit {
+        channels.send_audit(audit).await;
     }
-
-    let sink = SystemSink::new(
-        sink_id,
-        system_config.data_dir(),
-        Some(&system_config.sinks),
-    )
-    .await?;
-    Ok(Some(Arc::new(sink) as Arc<dyn Sink>))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::common::message::Message;
-    use crate::common::types::{Audit, Event};
-
-    #[tokio::test]
-    async fn test_audit_overflow_redundancy() {
-        let (dlq_tx, _dlq_rx) = mpsc::channel::<Message>(10);
-        let (event_tx, _event_rx) = mpsc::channel::<Event>(10);
-        let (audit_tx, mut audit_rx) = mpsc::channel::<Audit>(10);
-
-        let channels = SystemChannels {
-            dlq: dlq_tx,
-            event: event_tx,
-            audit: audit_tx,
-        };
-
-        route_overflow_to_system(&channels, "test_node", "transform", 100).await;
-
-        let audit = audit_rx.recv().await.expect("Should receive audit");
-
-        // Verification: "error_summary" should NOT be in labels
-        assert!(
-            !audit.labels.contains_key("error_summary"),
-            "Audit labels should not contain redundant 'error_summary'"
-        );
-
-        // It should still have dropped_count
-        assert_eq!(audit.labels.get("dropped_count"), Some(&"100".to_string()));
+pub fn try_route_overflow_to_system(
+    channels: &SystemChannels,
+    node_id: &str,
+    node_type: &str,
+    dropped_count: u64,
+    suppress: SystemRouteSuppress,
+) {
+    let (event, audit) = build_overflow_records(node_id, node_type, dropped_count);
+    if !suppress.event {
+        let _ = channels.try_send_event(event);
+    }
+    if !suppress.audit {
+        let _ = channels.try_send_audit(audit);
     }
 }

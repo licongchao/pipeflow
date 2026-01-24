@@ -123,7 +123,7 @@ impl HttpClientSource {
                     .with_tag("schedule", schedule_tag.clone()),
             );
             if sender.send(message).is_err() {
-                // `broadcast::Sender::send` fails when there are no active receivers.
+                // `MessageSender::send` fails when there are no downstream targets.
                 // In this engine, that typically means the pipeline has no sinks wired
                 // (or all sinks have exited), so the safe default is to stop the source
                 // to avoid useless polling.
@@ -263,11 +263,27 @@ impl Source for HttpClientSource {
 mod tests {
     use super::*;
     use crate::common::http::AuthConfig;
+    use crate::common::message::SharedMessage;
+    use crate::source::{TargetKind, TargetSender};
     use futures::FutureExt;
     use std::collections::HashMap;
     use std::time::Instant;
+    use tokio::sync::mpsc;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_sender(capacity: usize) -> (MessageSender, mpsc::Receiver<SharedMessage>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        let sender = MessageSender::new(
+            vec![TargetSender {
+                id: "out".to_string(),
+                kind: TargetKind::Sink,
+                sender: tx,
+            }],
+            None,
+        );
+        (sender, rx)
+    }
 
     async fn start_mock_server() -> Option<MockServer> {
         let result = std::panic::AssertUnwindSafe(MockServer::start())
@@ -630,8 +646,7 @@ mod tests {
         };
 
         let source = HttpClientSource::new("test_multi", config).unwrap();
-        let (tx, mut rx) = broadcast::channel(2);
-        let sender = MessageSender::new(tx, None);
+        let (sender, mut rx) = test_sender(2);
 
         source.fetch_and_send(&sender).await;
 
@@ -875,8 +890,7 @@ mod tests {
         };
 
         let source = HttpClientSource::new("test_stream", config).unwrap();
-        let (tx, mut rx) = broadcast::channel(10);
-        let tx = MessageSender::new(tx, None);
+        let (tx, mut rx) = test_sender(10);
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         // Spawn the source task
@@ -922,24 +936,18 @@ mod tests {
         };
 
         let source = HttpClientSource::new("test_interval", config).unwrap();
-        let (tx, mut rx) = broadcast::channel(100);
+        let (tx, mut rx) = test_sender(100);
         let (shutdown_tx, _) = broadcast::channel(1);
         let shutdown_rx = shutdown_tx.subscribe();
 
-        let source_handle = tokio::spawn(async move {
-            let sender = MessageSender::new(tx, None);
-            source.run(sender, shutdown_rx).await
-        });
+        let source_handle = tokio::spawn(async move { source.run(tx, shutdown_rx).await });
 
         let mut timestamps = Vec::new();
 
         // Collect 4 messages (approx 0s, 0.2s, 0.4s, 0.6s)
         // First message is immediate
         for _ in 0..4 {
-            if tokio::time::timeout(Duration::from_secs(2), rx.recv())
-                .await
-                .is_ok()
-            {
+            if let Ok(Some(_)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
                 timestamps.push(Instant::now());
             } else {
                 break;
@@ -987,23 +995,17 @@ mod tests {
         };
 
         let source = HttpClientSource::new("test_cron", config).unwrap();
-        let (tx, mut rx) = broadcast::channel(100);
+        let (tx, mut rx) = test_sender(100);
         let (shutdown_tx, _) = broadcast::channel(1);
         let shutdown_rx = shutdown_tx.subscribe();
 
-        let source_handle = tokio::spawn(async move {
-            let sender = MessageSender::new(tx, None);
-            source.run(sender, shutdown_rx).await
-        });
+        let source_handle = tokio::spawn(async move { source.run(tx, shutdown_rx).await });
 
         let mut timestamps = Vec::new();
 
         // Collect 3 messages
         for _ in 0..3 {
-            if tokio::time::timeout(Duration::from_secs(2), rx.recv())
-                .await
-                .is_ok()
-            {
+            if let Ok(Some(_)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
                 timestamps.push(Instant::now());
             }
         }
@@ -1443,8 +1445,7 @@ mod tests {
             ..Default::default()
         };
         let source_scheduled = HttpClientSource::new("test_scheduled", config_scheduled).unwrap();
-        let (tx, mut rx) = broadcast::channel(1);
-        let sender = MessageSender::new(tx, None);
+        let (sender, mut rx) = test_sender(1);
 
         // Force a fetch
         source_scheduled.fetch_and_send(&sender).await;
@@ -1459,8 +1460,7 @@ mod tests {
             ..Default::default()
         };
         let source_interval = HttpClientSource::new("test_interval", config_interval).unwrap();
-        let (tx2, mut rx2) = broadcast::channel(1);
-        let sender2 = MessageSender::new(tx2, None);
+        let (sender2, mut rx2) = test_sender(1);
 
         // Force a fetch
         source_interval.fetch_and_send(&sender2).await;

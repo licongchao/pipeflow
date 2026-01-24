@@ -15,7 +15,10 @@ use pipeflow::sink::redis::{RedisSink, RedisSinkConfig, RedisTtlConfig, RedisVal
 #[cfg(feature = "redis")]
 use pipeflow::source::redis::RedisSourceConfig;
 #[cfg(feature = "redis")]
-use pipeflow::source::{MessageSender, Source};
+use pipeflow::source::{MessageSender, Source, TargetKind, TargetSender};
+
+#[cfg(feature = "redis")]
+use tokio::sync::mpsc;
 
 #[cfg(feature = "redis")]
 use redis::AsyncCommands;
@@ -64,8 +67,15 @@ async fn test_redis_sink_source_roundtrip() -> anyhow::Result<()> {
     };
     let source = pipeflow::source::redis::RedisSource::new("redis_source", source_config)?;
 
-    let (tx, mut rx) = tokio::sync::broadcast::channel(2);
-    let sender = MessageSender::new(tx, None);
+    let (tx, mut rx) = mpsc::channel(2);
+    let sender = MessageSender::new(
+        vec![TargetSender {
+            id: "out".to_string(),
+            kind: TargetKind::Sink,
+            sender: tx,
+        }],
+        None,
+    );
     let (_shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel(1);
 
     source.run(sender, shutdown_rx).await?;
@@ -107,6 +117,7 @@ pipeline:
   sources:
     - id: redis_in
       type: redis
+      to: [pass]
       config:
         url: "{redis_url}"
         key: "{input_key}"
@@ -114,8 +125,7 @@ pipeline:
         parse_json: false
   transforms:
     - id: pass
-      inputs: [redis_in]
-      outputs: [redis_out]
+      to: [redis_out]
   sinks:
     - id: redis_out
       type: redis

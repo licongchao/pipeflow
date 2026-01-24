@@ -2,6 +2,12 @@
 
 [English](SINKS.md)
 
+## 通用汇配置
+
+| 参数           | 默认值 | 描述                   |
+| -------------- | ------ | ---------------------- |
+| `channel_size` | —      | 可选通道缓冲大小覆盖   |
+
 ## Console Sink (控制台汇)
 
 | 参数     | 默认值   | 描述                                                           |
@@ -28,15 +34,14 @@
 
 `ttl` 也支持动态对象：`ttl: { from: "$META.ttl", default: "24h" }`。
 
-## Notify Sink (通知汇)
+## Notify Sinks (通知汇)
 
-Notify 汇支持 `email`, `webhook`, 和 `telegram` 提供商。模板支持静态文本、JSONPath (如 `$.message`) 和 `{{ }}` 插值。
+Notify 汇使用 `type: notify::email`、`notify::webhook` 或 `notify::telegram`。模板支持静态文本、JSONPath (如 `$.message`) 和 `{{ }}` 插值。
 
 ### Email Provider
 
 | 参数            | 默认值     | 描述                                                     |
 | --------------- | ---------- | -------------------------------------------------------- |
-| `provider`      | —          | `email`                                                  |
 | `smtp.server`   | —          | SMTP 服务器主机名                                        |
 | `smtp.port`     | provider   | SMTP 端口 (可选)                                         |
 | `smtp.username` | —          | SMTP 认证用户名 (可选)                                   |
@@ -54,7 +59,6 @@ Notify 汇支持 `email`, `webhook`, 和 `telegram` 提供商。模板支持静�
 
 | 参数            | 默认值  | 描述                                                     |
 | --------------- | ------- | -------------------------------------------------------- |
-| `provider`      | —       | `webhook`                                                |
 | `url`           | —       | 目标 URL                                                 |
 | `method`        | `POST`  | `POST`, `PUT`, `PATCH`                                   |
 | `headers`       | `{}`    | 可选请求头                                               |
@@ -69,7 +73,6 @@ Notify 汇支持 `email`, `webhook`, 和 `telegram` 提供商。模板支持静�
 
 | 参数                       | 默认值                     | 描述                                                     |
 | -------------------------- | -------------------------- | -------------------------------------------------------- |
-| `provider`                 | —                          | `telegram`                                               |
 | `bot_token`                | —                          | Bot Token                                                |
 | `chat_id`                  | —                          | Chat ID                                                  |
 | `api_base_url`             | `https://api.telegram.org` | API 基础 URL (可选)                                      |
@@ -111,6 +114,14 @@ Notify 汇支持 `email`, `webhook`, 和 `telegram` 提供商。模板支持静�
 | `fields`  | —      | 请求体的可选字段映射                                                 |
 | `timeout` | `30s`  | 请求超时                                                             |
 | `auth`    | —      | 可选认证配置 (见 [SOURCES_CN.md#http-auth](SOURCES_CN.md#http-auth)) |
+
+## HTTP Server Sink (HTTP 服务端汇)
+
+| 参数   | 默认值 | 描述                             |
+| ------ | ------ | -------------------------------- |
+| `bind` | —      | 绑定地址 (如 `0.0.0.0:8081`)     |
+| `path` | `/`    | 请求路径                         |
+| `auth` | —      | 可选认证配置 (见 [SOURCES_CN.md#http-auth](SOURCES_CN.md#http-auth)) |
 
 ## SQL Sink (SQL 汇)
 

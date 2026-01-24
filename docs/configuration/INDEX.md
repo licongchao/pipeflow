@@ -9,10 +9,11 @@ This directory provides detailed configuration parameters for pipeflow nodes.
 | I want to configure...                     | Go to                          |
 | ------------------------------------------ | ------------------------------ |
 | **Variables** (`${...}`, `$ENV:...`)       | [SYNTAX.md](SYNTAX.md)         |
-| **Sources** (Input inputs)                 | [SOURCES.md](SOURCES.md)       |
+| **Sources** (Ingress)                      | [SOURCES.md](SOURCES.md)       |
 | **Transforms** (Processing steps)          | [TRANSFORMS.md](TRANSFORMS.md) |
 | **Sinks** (Output destinations)            | [SINKS.md](SINKS.md)           |
-| **System** (API, Logging, Global defaults) | [SYSTEM.md](SYSTEM.md)         |
+| **Internal channels** (audit/event/metric) | [SYSTEM.md](SYSTEM.md)         |
+| **System** (API, logging, defaults)        | [SYSTEM.md](SYSTEM.md)         |
 
 ## Configuration Model
 
@@ -23,12 +24,12 @@ pipeline:
   sources:
     - id: my_source
       type: http_client
+      to: [my_transform]
       config: ...
 
   transforms:
     - id: my_transform
-      inputs: [my_source]
-      outputs: [my_sink]
+      to: [my_sink]
       steps: ...
 
   sinks:

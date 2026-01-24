@@ -7,14 +7,14 @@ pipeline:
   sources:
     - id: log_reader
       type: file
+      to: [pass_through]
       config:
         path: "/tmp/test.log"
         mode: "oneshot"
 
   transforms:
     - id: pass_through
-      inputs: [log_reader]
-      outputs: [console_out]
+      to: [console_out]
 
   sinks:
     - id: console_out

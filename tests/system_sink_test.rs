@@ -15,15 +15,21 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 #[tokio::test]
 async fn test_system_event_sink_writes_default_file() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("event").join("system_event.jsonl");
+    let output_path = temp_dir.path().join("event").join("events.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
-system:
-  data_dir: "{}"
-pipeline: {{}}
+pipeline:
+  internal:
+    event:
+      to: [event_sink]
+  sinks:
+    - id: event_sink
+      type: file
+      config:
+        path: "{}"
 "#,
-        temp_dir.path().display()
+        output_path.display()
     ))
     .expect("Valid config");
     let mut engine = Engine::from_config(config).expect("Engine creation");
@@ -44,7 +50,7 @@ pipeline: {{}}
     });
 
     let event = Event::new("test_event", serde_json::json!({"data": "hello"}));
-    channels.event.send(event).await.expect("Send event");
+    channels.send_event(event).await;
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
@@ -57,15 +63,21 @@ pipeline: {{}}
 #[tokio::test]
 async fn test_system_audit_sink_writes_default_file() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let output_path = temp_dir.path().join("audit").join("system_audit.jsonl");
+    let output_path = temp_dir.path().join("audit").join("audits.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
-system:
-  data_dir: "{}"
-pipeline: {{}}
+pipeline:
+  internal:
+    audit:
+      to: [audit_sink]
+  sinks:
+    - id: audit_sink
+      type: file
+      config:
+        path: "{}"
 "#,
-        temp_dir.path().display()
+        output_path.display()
     ))
     .expect("Valid config");
     let mut engine = Engine::from_config(config).expect("Engine creation");
@@ -88,7 +100,7 @@ pipeline: {{}}
     let audit = Audit::new("test_sink", "sink", "write")
         .with_message_id("msg-test")
         .success(50);
-    channels.audit.send(audit).await.expect("Send audit");
+    channels.send_audit(audit).await;
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
@@ -113,18 +125,19 @@ async fn test_system_audit_contains_transform_labels() {
     // Create a pipeline with a transform
     let config_str = format!(
         r#"
-system:
-  data_dir: "{}"
 pipeline:
+  internal:
+    audit:
+      to: [audit_sink]
   sources:
     - id: source
       type: http_server
+      to: [t1]
       config:
         bind: "127.0.0.1:{port}"
   transforms:
     - id: t1
-      inputs: [source]
-      outputs: [blackhole]
+      to: [blackhole]
       steps:
         - type: filter
           config:
@@ -135,8 +148,12 @@ pipeline:
     - id: blackhole
       type: blackhole
       config: {{}}
+    - id: audit_sink
+      type: file
+      config:
+        path: "{}"
 "#,
-        temp_dir.path().display()
+        output_path.display()
     );
 
     let config = Config::from_yaml(&config_str).expect("Valid config");
@@ -196,18 +213,23 @@ pipeline:
 async fn test_system_sink_size_rotation() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
     let event_dir = temp_dir.path().join("event");
+    let event_path = event_dir.join("events.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
-system:
-  data_dir: "{dir}"
-  sinks:
+pipeline:
+  internal:
     event:
-      rotation:
-        max_size_bytes: 100
-pipeline: {{}}
+      to: [event_sink]
+  sinks:
+    - id: event_sink
+      type: file
+      config:
+        path: "{path}"
+        rotation:
+          max_size_bytes: 100
 "#,
-        dir = temp_dir.path().display(),
+        path = event_path.display(),
     ))
     .expect("Valid config");
 
@@ -230,7 +252,7 @@ pipeline: {{}}
 
     for i in 0..5 {
         let event = Event::new("test", serde_json::json!({"data": format!("msg-{}", i)}));
-        channels.event.send(event).await.expect("Send event");
+        channels.send_event(event).await;
     }
 
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -242,7 +264,7 @@ pipeline: {{}}
     let mut file_count = 0;
     while let Some(entry) = entries.next_entry().await.expect("Next entry") {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("system_event.jsonl") {
+        if name.starts_with("events.jsonl") {
             file_count += 1;
         }
     }
@@ -258,18 +280,23 @@ pipeline: {{}}
 async fn test_system_sink_age_rotation() {
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
     let event_dir = temp_dir.path().join("event");
+    let event_path = event_dir.join("events.jsonl");
 
     let config = Config::from_yaml(&format!(
         r#"
-system:
-  data_dir: "{dir}"
-  sinks:
+pipeline:
+  internal:
     event:
-      rotation:
-        max_age_seconds: 1
-pipeline: {{}}
+      to: [event_sink]
+  sinks:
+    - id: event_sink
+      type: file
+      config:
+        path: "{path}"
+        rotation:
+          max_age_seconds: 1
 "#,
-        dir = temp_dir.path().display(),
+        path = event_path.display(),
     ))
     .expect("Valid config");
 
@@ -291,18 +318,14 @@ pipeline: {{}}
     });
 
     channels
-        .event
-        .send(Event::new("test", serde_json::json!({"data": "msg-1"})))
-        .await
-        .expect("Send event 1");
+        .send_event(Event::new("test", serde_json::json!({"data": "msg-1"})))
+        .await;
 
     tokio::time::sleep(Duration::from_millis(1500)).await;
 
     channels
-        .event
-        .send(Event::new("test", serde_json::json!({"data": "msg-2"})))
-        .await
-        .expect("Send event 2");
+        .send_event(Event::new("test", serde_json::json!({"data": "msg-2"})))
+        .await;
 
     tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -313,7 +336,7 @@ pipeline: {{}}
     let mut file_count = 0;
     while let Some(entry) = entries.next_entry().await.expect("Next entry") {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with("system_event.jsonl") {
+        if name.starts_with("events.jsonl") {
             file_count += 1;
         }
     }
@@ -335,7 +358,7 @@ async fn test_sink_failure_routes_to_dlq() {
     let source_server = MockServer::start().await;
     let sink_server = MockServer::start().await;
     let temp_dir = tempfile::tempdir().expect("Failed to create temp dir");
-    let dlq_path = temp_dir.path().join("dlq").join("system_dlq.jsonl");
+    let dlq_path = temp_dir.path().join("dlq").join("dlq.jsonl");
 
     Mock::given(method("GET"))
         .and(path("/data"))
@@ -354,29 +377,39 @@ async fn test_sink_failure_routes_to_dlq() {
         .mount(&sink_server)
         .await;
 
-    let system = format!(r#"data_dir: "{}""#, temp_dir.path().display());
-    let sources = format!(
-        r#"- id: src
-  type: http_client
-  config:
-    urls:
-      - name: "default"
-        url: "{}/data"
-    interval: "100ms""#,
-        source_server.uri()
+    let yaml = format!(
+        r#"
+pipeline:
+  internal:
+    dlq:
+      to: [dlq_sink]
+  sources:
+    - id: src
+      type: http_client
+      to: [pass]
+      config:
+        urls:
+          - name: "default"
+            url: "{source_url}/data"
+        interval: "100ms"
+  transforms:
+    - id: pass
+      to: [sink]
+  sinks:
+    - id: sink
+      type: http_client
+      config:
+        url: "{sink_url}/webhook"
+        method: POST
+    - id: dlq_sink
+      type: file
+      config:
+        path: "{dlq_path}"
+"#,
+        source_url = source_server.uri(),
+        sink_url = sink_server.uri(),
+        dlq_path = dlq_path.display()
     );
-    let transforms = r#"- id: pass
-  inputs: [src]
-  outputs: [sink]"#;
-    let sinks = format!(
-        r#"- id: sink
-  type: http_client
-  config:
-    url: "{}/webhook"
-    method: POST"#,
-        sink_server.uri()
-    );
-    let yaml = common::pipeline_yaml_with_system(Some(&system), &sources, transforms, &sinks);
 
     let (shutdown_tx, engine_handle) = common::run_engine(&yaml).await;
 

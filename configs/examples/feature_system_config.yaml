@@ -1,4 +1,4 @@
-# Example: System config (system sinks + rotation + DLQ routing).
+# Example: System config (retry + DLQ routing via internal channel).
 # Run: pipeflow run configs/examples/feature_system_config.yaml
 # Docs: docs/configuration/SYSTEM.md
 
@@ -9,23 +9,15 @@ system:
     initial_delay: "1s"
     max_delay: "30s"
     backoff_factor: 2.0
-  sinks:
-    dlq:
-      enabled: true
-      rotation:
-        max_size_bytes: 10485760
-        max_age_seconds: 86400
-    event:
-      enabled: true
-      rotation:
-        max_size_bytes: 5242880
-    audit:
-      enabled: false
 
 pipeline:
+  internal:
+    dlq:
+      to: [dlq_output, dlq_console]
   sources:
     - id: api_poller
       type: http_client
+      to: [passthrough]
       config:
         urls:
           - name: "default"
@@ -34,11 +26,7 @@ pipeline:
 
   transforms:
     - id: passthrough
-      inputs: [api_poller]
-      outputs: [main_output]
-    - id: dlq_to_sinks
-      inputs: [source::system::dlq]
-      outputs: [dlq_output, dlq_console]
+      to: [main_output]
 
   sinks:
     - id: main_output

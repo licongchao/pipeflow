@@ -7,6 +7,7 @@ pipeline:
   sources:
     - id: db_poller
       type: sql
+      to: [pass_through]
       config:
         driver: sqlite
         connection: "data/demo.db"
@@ -15,8 +16,7 @@ pipeline:
 
   transforms:
     - id: pass_through
-      inputs: [db_poller]
-      outputs: [console_out]
+      to: [console_out]
 
   sinks:
     - id: console_out

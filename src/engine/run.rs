@@ -61,14 +61,14 @@ impl Engine {
     /// # Arguments
     ///
     /// * `shutdown_signal` - A future that completes when the pipeline should shut down
-    pub async fn run_with_signal<F>(self, shutdown_signal: F) -> Result<()>
+    pub async fn run_with_signal<F>(mut self, shutdown_signal: F) -> Result<()>
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
         tracing::info!("Starting pipeline execution");
 
+        let mut node_channels = self.create_node_channels();
         let config_maps = ConfigMaps::new(&self.config);
-        let node_channels = self.create_node_channels(&config_maps);
 
         // Create channel for source status updates
         let (status_tx, mut status_rx) = mpsc::channel(100);
@@ -76,13 +76,19 @@ impl Engine {
         // Subscribe downstream nodes before starting sources to avoid a startup race.
         // Order: sinks first, then transforms, then sources
         let sink_handles = self.spawn_sink_tasks(
-            &node_channels,
+            &mut node_channels,
+            self.system_channels.clone(),
+            Arc::clone(&self.metrics),
+            &config_maps,
+        );
+        let internal_handles = self.spawn_internal_tasks(
+            &mut node_channels,
             self.system_channels.clone(),
             Arc::clone(&self.metrics),
             &config_maps,
         );
         let transform_handles = self.spawn_transform_tasks(
-            &node_channels,
+            &mut node_channels,
             self.system_channels.clone(),
             Arc::clone(&self.metrics),
             &config_maps,
@@ -158,12 +164,7 @@ impl Engine {
             "Pipeline running"
         );
 
-        let is_system_source = |id: &str| crate::source::system::is_valid_system_source_id(id);
-        let mut active_sources = self
-            .sources
-            .keys()
-            .filter(|id| !is_system_source(id))
-            .count();
+        let mut active_sources = self.sources.len();
         let system_channels = self.system_channels.clone();
         let metrics = Arc::clone(&self.metrics);
 
@@ -179,9 +180,7 @@ impl Engine {
                     match result {
                         Ok(_) => {
                             tracing::info!(source_id = %source_id, "Source finished successfully");
-                            if !is_system_source(&source_id) {
-                                active_sources = active_sources.saturating_sub(1);
-                            }
+                            active_sources = active_sources.saturating_sub(1);
 
                             if active_sources == 0 {
                                 tracing::info!("All sources finished, shutting down pipeline...");
@@ -242,9 +241,12 @@ impl Engine {
 
         // Graceful shutdown: sources -> transforms -> sinks
         let shutdown_timeout = self.config.system.shutdown_timeout();
+        let mut all_transform_handles = transform_handles;
+        all_transform_handles.extend(internal_handles);
+
         Self::graceful_shutdown_all(
             source_handles,
-            transform_handles,
+            all_transform_handles,
             sink_handles,
             shutdown_timeout,
         )
@@ -268,7 +270,7 @@ impl Engine {
         self.run_with_signal(signal).await
     }
 
-    /// Get system channels for sending messages to system sources.
+    /// Get internal channels for sending system messages.
     pub fn system_channels(&self) -> Option<&SystemChannels> {
         self.system_channels.as_ref()
     }

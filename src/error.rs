@@ -96,12 +96,12 @@ mod tests {
     #[test]
     fn test_error_config_validation() {
         let err = Error::config_validation(
-            "system.output_buffer_size must be greater than 0",
-            Some("system.output_buffer_size".to_string()),
+            "system.channel_size must be greater than 0",
+            Some("system.channel_size".to_string()),
         );
         assert!(matches!(err, Error::ConfigValidation { .. }));
         assert!(err.to_string().contains("Config validation failed"));
-        assert!(err.to_string().contains("output_buffer_size"));
+        assert!(err.to_string().contains("channel_size"));
     }
 
     #[test]

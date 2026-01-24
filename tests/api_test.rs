@@ -57,13 +57,13 @@ pipeline:
   sources:
     - id: tick
       type: file
+      to: [t1]
       config:
         path: "/dev/null"
         token: "my-secret-token"
   transforms:
     - id: t1
-      inputs: [tick]
-      outputs: [out]
+      to: [out]
   sinks:
     - id: out
       type: console
@@ -123,10 +123,7 @@ pipeline:
     assert!(edges.iter().any(|e| e["from"] == "tick" && e["to"] == "t1"));
     assert!(edges.iter().any(|e| e["from"] == "t1" && e["to"] == "out"));
 
-    // Check internal edges (t1 -> out is constructed from output config, and t1 input is implicit in config normalization or explicit)
-    // Actually config normalization makes t1 input [tick] explicit if not already?
-    // In our config we wrote: inputs: [tick], outputs: [out].
-    // So edges should be exactly tick->t1 and t1->out.
+    // Edges are defined by `to` lists, so we should see tick->t1 and t1->out.
 
     let _ = shutdown_tx.send(());
     let _ = tokio::time::timeout(default_test_timeout(), handle).await;

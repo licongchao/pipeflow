@@ -1,5 +1,11 @@
+use std::sync::Arc;
+
 use super::*;
-use crate::config::{Config, PipelineConfig, SinkConfig, SystemConfig};
+use crate::config::{Config, PipelineConfig, SinkConfig, SourceConfig, SystemConfig};
+use crate::internal::{
+    INTERNAL_AUDIT_ID, INTERNAL_DLQ_ID, INTERNAL_EVENT_ID, INTERNAL_METRIC_ID, INTERNAL_NOTIFY_ID,
+};
+use tokio::sync::broadcast;
 
 /// Helper to create a minimal valid config for testing
 fn minimal_config() -> Config {
@@ -7,6 +13,16 @@ fn minimal_config() -> Config {
         system: SystemConfig::default(),
         pipeline: PipelineConfig::default(),
     }
+}
+
+fn add_mock_source_config(engine: &mut Engine, id: &str) {
+    engine.config.pipeline.sources.push(SourceConfig {
+        id: id.to_string(),
+        source_type: "mock".to_string(),
+        to: vec![INTERNAL_EVENT_ID.to_string()],
+        ttl: None,
+        config: serde_yaml::Value::Null,
+    });
 }
 
 // ========== from_config tests ==========
@@ -24,10 +40,10 @@ fn test_from_config_creates_empty_pipeline() {
 #[test]
 fn test_from_config_preserves_system_config() {
     let mut config = minimal_config();
-    config.system.output_buffer_size = Some(2048);
+    config.system.channel_size = Some(2048);
 
     let engine = Engine::from_config(config).expect("should create engine");
-    assert_eq!(engine.config.system.output_buffer_size(), 2048);
+    assert_eq!(engine.config.system.channel_size(), 2048);
 }
 
 // ========== build error handling tests ==========
@@ -40,10 +56,7 @@ pipeline:
   sources:
     - id: test_src
       type: unknown_source_type
-  transforms:
-    - id: t1
-      inputs: [test_src]
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: blackhole
@@ -67,15 +80,12 @@ pipeline:
   sources:
     - id: test_src
       type: http_client
+      to: [test_sink]
       config:
         urls:
           - name: "default"
             url: "http://example.com"
         interval: "60s"
-  transforms:
-    - id: t1
-      inputs: [test_src]
-      outputs: [test_sink]
   sinks:
     - id: test_sink
       type: unknown_sink_type
@@ -98,6 +108,7 @@ async fn test_build_blackhole_sink_succeeds() {
     let sink_config = SinkConfig {
         id: "blackhole_test".to_string(),
         sink_type: "blackhole".to_string(),
+        channel_size: None,
         config: serde_yaml::Value::Null,
     };
     let system = SystemConfig::default();
@@ -111,7 +122,9 @@ async fn test_build_blackhole_sink_succeeds() {
     )
     .await;
 
-    assert!(result.is_ok());
+    if let Err(err) = result {
+        panic!("build sink failed: {}", err);
+    }
     assert_eq!(result.unwrap().id(), "blackhole_test");
 }
 
@@ -120,6 +133,7 @@ async fn test_build_console_sink_with_default_config() {
     let sink_config = SinkConfig {
         id: "console_test".to_string(),
         sink_type: "console".to_string(),
+        channel_size: None,
         config: serde_yaml::Value::Null,
     };
     let system = SystemConfig::default();
@@ -133,16 +147,18 @@ async fn test_build_console_sink_with_default_config() {
     )
     .await;
 
-    assert!(result.is_ok());
+    if let Err(err) = result {
+        panic!("build sink failed: {}", err);
+    }
     assert_eq!(result.unwrap().id(), "console_test");
 }
 
 #[tokio::test]
 async fn test_build_file_sink_requires_path() {
-    // File sink with no path should fail
     let sink_config = SinkConfig {
         id: "file_test".to_string(),
         sink_type: "file".to_string(),
+        channel_size: None,
         config: serde_yaml::Value::Null,
     };
     let system = SystemConfig::default();
@@ -156,36 +172,27 @@ async fn test_build_file_sink_requires_path() {
     )
     .await;
 
-    // Should error because path is required
     assert!(result.is_err(), "File sink should require path config");
 }
 
-// ========== create_source_channels tests ==========
+// ========== create_node_channels tests ==========
 
 #[tokio::test]
-async fn test_create_source_channels_respects_system_capacity() {
+async fn test_create_node_channels_includes_internal_channels() {
     let config = Config::from_yaml(
         r#"
-system:
-  output_buffer_size: 512
 pipeline:
   sources:
     - id: src1
       type: http_client
-      config:
-        urls:
-          - name: "default"
-            url: "http://example.com"
-    - id: src2
-      type: http_client
+      to: [t1]
       config:
         urls:
           - name: "default"
             url: "http://example.com"
   transforms:
     - id: t1
-      inputs: [src1, src2]
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: blackhole
@@ -196,102 +203,15 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     engine.build().await.unwrap();
 
-    let config_maps = super::tasks::ConfigMaps::new(&engine.config);
-    let node_channels = engine.create_node_channels(&config_maps);
+    let node_channels = engine.create_node_channels();
 
-    // Verify channels created for each source (including system sources) and transforms.
-    assert_eq!(node_channels.len(), 6);
-    assert!(node_channels.contains_key("src1"));
-    assert!(node_channels.contains_key("src2"));
-    assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::AUDIT_SOURCE_ID));
-    assert!(node_channels.contains_key("t1"));
-}
-
-#[tokio::test]
-async fn test_create_node_channels_uses_default_capacity() {
-    let config = Config::from_yaml(
-        r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      config:
-        urls:
-          - name: "default"
-            url: "http://example.com"
-  transforms:
-    - id: t1
-      inputs: [src1]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: blackhole
-"#,
-    )
-    .unwrap();
-
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let config_maps = super::tasks::ConfigMaps::new(&engine.config);
-    let node_channels = engine.create_node_channels(&config_maps);
-
-    assert_eq!(node_channels.len(), 5);
-    assert!(node_channels.contains_key("src1"));
-    assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::AUDIT_SOURCE_ID));
-    assert!(node_channels.contains_key("t1"));
-}
-
-#[tokio::test]
-async fn test_create_node_channels_respects_source_override() {
-    let config = Config::from_yaml(
-        r#"
-system:
-  output_buffer_size: 1024
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      output_buffer_size: 256
-      config:
-        urls:
-          - name: "default"
-            url: "http://example.com"
-    - id: src2
-      type: http_client
-      config:
-        urls:
-          - name: "default"
-            url: "http://example.com"
-  transforms:
-    - id: t1
-      inputs: [src1, src2]
-      outputs: [sink1]
-  sinks:
-    - id: sink1
-      type: blackhole
-"#,
-    )
-    .unwrap();
-
-    let mut engine = Engine::from_config(config).unwrap();
-    engine.build().await.unwrap();
-
-    let config_maps = super::tasks::ConfigMaps::new(&engine.config);
-    let node_channels = engine.create_node_channels(&config_maps);
-
-    // Both sources should have channels created (including system sources) and transforms.
-    assert_eq!(node_channels.len(), 6);
-    assert!(node_channels.contains_key("src1"));
-    assert!(node_channels.contains_key("src2"));
-    assert!(node_channels.contains_key(crate::source::system::DLQ_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::EVENT_SOURCE_ID));
-    assert!(node_channels.contains_key(crate::source::system::AUDIT_SOURCE_ID));
-    assert!(node_channels.contains_key("t1"));
+    assert!(node_channels.sender("t1").is_some());
+    assert!(node_channels.sender("sink1").is_some());
+    assert!(node_channels.sender(INTERNAL_AUDIT_ID).is_some());
+    assert!(node_channels.sender(INTERNAL_EVENT_ID).is_some());
+    assert!(node_channels.sender(INTERNAL_NOTIFY_ID).is_some());
+    assert!(node_channels.sender(INTERNAL_METRIC_ID).is_some());
+    assert!(node_channels.sender(INTERNAL_DLQ_ID).is_some());
 }
 
 // ========== build_source tests ==========
@@ -305,13 +225,10 @@ pipeline:
   sources:
     - id: server
       type: http_server
+      to: [sink1]
       config:
         bind: "127.0.0.1:0"
         path: "/"
-  transforms:
-    - id: t1
-      inputs: [server]
-      outputs: [sink1]
   sinks:
     - id: sink1
       type: blackhole
@@ -322,7 +239,9 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     let result = engine.build().await;
 
-    assert!(result.is_ok());
+    if let Err(err) = result {
+        panic!("build http_server source failed: {}", err);
+    }
     assert!(engine.sources.contains_key("server"));
 }
 
@@ -335,10 +254,7 @@ pipeline:
   sources:
     - id: server
       type: http_server
-  transforms:
-    - id: t1
-      inputs: [server]
-      outputs: [sink1]
+      to: [sink1]
   sinks:
     - id: sink1
       type: blackhole
@@ -353,18 +269,36 @@ pipeline:
     assert!(result.unwrap_err().to_string().contains("http-server"));
 }
 
+#[cfg(feature = "http-server")]
 #[tokio::test]
-async fn test_build_system_source_dlq() {
+async fn test_build_http_server_sink() {
+    let bind_probe = std::net::TcpListener::bind("127.0.0.1:0");
+    if let Err(err) = bind_probe {
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            eprintln!("skipping http_server sink test: bind not permitted");
+            return;
+        }
+        panic!("bind probe failed: {}", err);
+    }
+    drop(bind_probe);
+
     let config = Config::from_yaml(
         r#"
 pipeline:
-  transforms:
-    - id: t1
-      inputs: [source::system::dlq]
-      outputs: [console]
+  sources:
+    - id: src1
+      type: http_client
+      to: [http_out]
+      config:
+        urls:
+          - name: "default"
+            url: "http://example.com"
   sinks:
-    - id: console
-      type: console
+    - id: http_out
+      type: http_server
+      config:
+        bind: "127.0.0.1:0"
+        path: "/latest"
 "#,
     )
     .unwrap();
@@ -372,39 +306,41 @@ pipeline:
     let mut engine = Engine::from_config(config).unwrap();
     let result = engine.build().await;
 
-    assert!(result.is_ok(), "Should build system DLQ source");
-    assert!(engine.sources.contains_key("source::system::dlq"));
-    assert!(
-        engine.system_channels().is_some(),
-        "System channels should be created"
-    );
+    if let Err(err) = result {
+        panic!("build http_server sink failed: {}", err);
+    }
+    assert!(engine.sinks.contains_key("http_out"));
 }
 
+#[cfg(not(feature = "http-server"))]
 #[tokio::test]
-async fn test_build_system_source_invalid_id() {
+async fn test_build_http_server_sink_requires_feature() {
     let config = Config::from_yaml(
         r#"
 pipeline:
-  transforms:
-    - id: t1
-      inputs: [source::system::unknown]
-      outputs: [console]
+  sources:
+    - id: src1
+      type: http_client
+      to: [http_out]
+      config:
+        urls:
+          - name: "default"
+            url: "http://example.com"
   sinks:
-    - id: console
-      type: console
+    - id: http_out
+      type: http_server
+      config:
+        bind: "127.0.0.1:0"
+        path: "/latest"
 "#,
     )
     .unwrap();
 
-    let result = Engine::from_config(config);
+    let mut engine = Engine::from_config(config).unwrap();
+    let result = engine.build().await;
+
     assert!(result.is_err());
-    let err = result.err().unwrap().to_string();
-    assert!(err.contains("unknown input"), "Error was: {}", err);
-    assert!(
-        err.contains("source::system::unknown"),
-        "Error was: {}",
-        err
-    );
+    assert!(result.unwrap_err().to_string().contains("http-server"));
 }
 
 // ========== Lifecycle verification tests ==========
@@ -437,7 +373,6 @@ impl crate::source::Source for MockSource {
                 _ = shutdown.recv() => Ok(()),
             }
         } else {
-            // Run forever until shutdown
             let _ = shutdown.recv().await;
             Ok(())
         }
@@ -447,16 +382,14 @@ impl crate::source::Source for MockSource {
 #[tokio::test]
 async fn test_lifecycle_fail_fast() {
     let mut engine = Engine::from_config(minimal_config()).unwrap();
-    // Inject failing source
     let source = Arc::new(MockSource {
         id: "failing".to_string(),
         finish_after: None,
         fail_after: Some(tokio::time::Duration::from_millis(50)),
     });
+    add_mock_source_config(&mut engine, "failing");
     engine.sources.insert("failing".to_string(), source);
 
-    // Run should return Ok(()) but stop after ~50ms
-    // Use timeout to ensure it doesn't hang if fail-fast is broken
     let result = tokio::time::timeout(tokio::time::Duration::from_secs(1), engine.run()).await;
 
     assert!(
@@ -469,12 +402,12 @@ async fn test_lifecycle_fail_fast() {
 #[tokio::test]
 async fn test_lifecycle_auto_shutdown() {
     let mut engine = Engine::from_config(minimal_config()).unwrap();
-    // Inject finishing source
     let source = Arc::new(MockSource {
         id: "finishing".to_string(),
         finish_after: Some(tokio::time::Duration::from_millis(50)),
         fail_after: None,
     });
+    add_mock_source_config(&mut engine, "finishing");
     engine.sources.insert("finishing".to_string(), source);
 
     let result = tokio::time::timeout(tokio::time::Duration::from_secs(1), engine.run()).await;

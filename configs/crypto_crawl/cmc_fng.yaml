@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: cmc_fng_api
       type: http_client
+      to: [normalize_cmc_fng_metric]
       ttl: "24h"
       config:
         urls:
@@ -27,8 +28,7 @@ pipeline:
   transforms:
     # Normalize for metrics
     - id: normalize_cmc_fng_metric
-      inputs: [cmc_fng_api]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: remap
           config:

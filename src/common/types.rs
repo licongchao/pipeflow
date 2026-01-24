@@ -233,6 +233,49 @@ impl Default for Notify {
     }
 }
 
+// ============================================================================
+// Metric data structure (used by internal metric channel)
+// ============================================================================
+
+/// Metric data structure for internal metric channel
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Metric {
+    /// Metric name
+    pub name: String,
+    /// Metric value
+    pub value: f64,
+    /// Metric labels/tags
+    #[serde(default)]
+    pub labels: HashMap<String, String>,
+    /// Timestamp in milliseconds
+    #[serde(default = "default_timestamp")]
+    pub timestamp: i64,
+}
+
+impl Metric {
+    /// Create a new metric
+    pub fn new(name: impl Into<String>, value: f64) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            labels: HashMap::new(),
+            timestamp: default_timestamp(),
+        }
+    }
+
+    /// Add a label to the metric
+    pub fn with_label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.insert(key.into(), value.into());
+        self
+    }
+}
+
+impl Default for Metric {
+    fn default() -> Self {
+        Self::new("", 0.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

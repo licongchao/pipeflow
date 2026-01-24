@@ -43,6 +43,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -50,8 +51,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [file_sink]
+      to: [file_sink]
   sinks:
     - id: file_sink
       type: file
@@ -115,6 +115,7 @@ pipeline:
   sources:
     - id: poller
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -122,8 +123,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [poller]
-      outputs: [file_out]
+      to: [file_out]
   sinks:
     - id: file_out
       type: file
@@ -187,6 +187,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -194,8 +195,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [file_out]
+      to: [file_out]
   sinks:
     - id: file_out
       type: file
@@ -258,6 +258,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -265,8 +266,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [file_sink]
+      to: [file_sink]
   sinks:
     - id: file_sink
       type: file
@@ -328,6 +328,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -335,8 +336,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [file_sink]
+      to: [file_sink]
   sinks:
     - id: file_sink
       type: file
@@ -398,6 +398,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -405,8 +406,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [file_sink]
+      to: [file_sink]
   sinks:
     - id: file_sink
       type: file
@@ -481,6 +481,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -488,8 +489,7 @@ pipeline:
         interval: "100ms"
   transforms:
     - id: pass_through
-      inputs: [source]
-      outputs: [file_sink]
+      to: [file_sink]
   sinks:
     - id: file_sink
       type: file
@@ -582,6 +582,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [pass]
       config:
         urls:
           - name: "default"
@@ -589,8 +590,7 @@ pipeline:
         interval: "1500ms"
   transforms:
     - id: pass
-      inputs: [source]
-      outputs: [file_sink]
+      to: [file_sink]
       steps: []
   sinks:
     - id: file_sink

@@ -6,6 +6,7 @@ pipeline:
   sources:
     - id: data_source
       type: http_client
+      to: [to_webhook]
       config:
         urls:
           - name: "default"
@@ -14,8 +15,7 @@ pipeline:
 
   transforms:
     - id: to_webhook
-      inputs: [data_source]
-      outputs: [webhook_sink]
+      to: [webhook_sink]
 
   sinks:
     - id: webhook_sink

@@ -7,6 +7,7 @@ pipeline:
   sources:
     - id: redis_in
       type: redis
+      to: [pass_through]
       config:
         url: "redis://127.0.0.1:6379/0"
         key: "pipeflow:input"
@@ -16,8 +17,7 @@ pipeline:
 
   transforms:
     - id: pass_through
-      inputs: [redis_in]
-      outputs: [redis_out]
+      to: [redis_out]
 
   sinks:
     - id: redis_out

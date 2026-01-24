@@ -12,6 +12,7 @@
 | **源** (Source, 输入)            | [SOURCES_CN.md](SOURCES_CN.md)       |
 | **变换** (Transform, 处理步骤)   | [TRANSFORMS_CN.md](TRANSFORMS_CN.md) |
 | **汇** (Sink, 输出目标)          | [SINKS_CN.md](SINKS_CN.md)           |
+| **内部通道** (audit/event/metric) | [SYSTEM_CN.md](SYSTEM_CN.md)         |
 | **系统** (API, 日志, 全局默认值) | [SYSTEM_CN.md](SYSTEM_CN.md)         |
 
 ## 配置模型
@@ -23,12 +24,12 @@ pipeline:
   sources:
     - id: my_source
       type: http_client
+      to: [my_transform]
       config: ...
 
   transforms:
     - id: my_transform
-      inputs: [my_source]
-      outputs: [my_sink]
+      to: [my_sink]
       steps: ...
 
   sinks:

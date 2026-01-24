@@ -10,6 +10,7 @@ pipeline:
   sources:
     - id: alternative_fng_api
       type: http_client
+      to: [normalize_alternative_fng_metric]
       ttl: "24h"
       config:
         urls:
@@ -26,8 +27,7 @@ pipeline:
   transforms:
     # Normalize for metrics
     - id: normalize_alternative_fng_metric
-      inputs: [alternative_fng_api]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: remap
           config:

@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: cmc_global_api
       type: http_client
+      to: [normalize_cmc_global_metric]
       ttl: "24h"
       config:
         urls:
@@ -23,8 +24,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: normalize_cmc_global_metric
-      inputs: [cmc_global_api]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: split
           config:

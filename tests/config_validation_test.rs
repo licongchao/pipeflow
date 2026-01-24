@@ -27,13 +27,10 @@ pipeline:
 
 #[test]
 fn test_config_invalid_field_type() {
-    // 'output_buffer_size' should be a number (usize), but given a string
+    // 'channel_size' should be a number (usize), but given a string
     let yaml = r#"
-pipeline:
-  sources:
-    - id: src1
-      type: http_client
-      output_buffer_size: "big"
+system:
+  channel_size: "big"
 "#;
     let result = Config::from_yaml(yaml);
     assert!(result.is_err());
@@ -67,11 +64,15 @@ pipeline:
   sources:
     - id: src1
       type: http_client
+      to: [t1]
   transforms:
     - id: t1
-      inputs: [src1]
+      to: [sink1]
       steps:
         - config: {} # Missing 'type'
+  sinks:
+    - id: sink1
+      type: console
 "#;
     let result = Config::from_yaml(yaml);
     assert!(result.is_err());

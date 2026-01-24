@@ -2,6 +2,14 @@
 
 [中文](TRANSFORMS_CN.md)
 
+## Common Transform Options
+
+| Parameter      | Default | Description                                                  |
+| -------------- | ------- | ------------------------------------------------------------ |
+| `to`           | —       | Required list of downstream targets (transforms, sinks, or internal channels) |
+| `channel_size` | —       | Optional channel buffer size override                        |
+| `steps`        | `[]`    | Ordered list of steps                                        |
+
 ## Filter Step
 
 Conditionally pass or filter out messages based on field conditions.
@@ -93,35 +101,6 @@ from: "Hello {{ $.name }}, ID: {{ $UUID }}"
 
 ---
 
-## Window Step
-
-Buffer messages and emit aggregated output on time/count triggers.
-
-| Parameter      | Default       | Description                            |
-| -------------- | ------------- | -------------------------------------- |
-| `duration`     | —             | Time trigger (e.g., `30s`, `5m`, `1h`) |
-| `size`         | —             | Count trigger (emit after N messages)  |
-| `operation`    | `merge`       | `merge`, `average`, or `select_one`    |
-| `strategy`     | `first`       | For `select_one`: `first` or `last`    |
-| `field`        | `$.value`     | Field to average (for `average`)       |
-| `max_messages` | `10000`       | Buffer capacity                        |
-| `on_overflow`  | `drop_oldest` | `drop_oldest` or `error`               |
-
-At least one of `duration` or `size` is required.
-
-**Example**:
-
-```yaml
-- type: window
-  config:
-    duration: "5m"
-    size: 100
-    operation: average
-    field: "$.price"
-```
-
----
-
 ## Compute Step
 
 Evaluate mathematical and logical expressions.
@@ -144,23 +123,6 @@ Evaluate mathematical and logical expressions.
 
 ---
 
-## Hash Step
-
-| Parameter  | Default | Description      |
-| ---------- | ------- | ---------------- |
-| `mappings` | —       | List of mappings |
-
-`mappings` item fields:
-
-| Field   | Default | Description                             |
-| ------- | ------- | --------------------------------------- |
-| `algo`  | —       | Hash algorithm: `md5`, `sha1`, `sha256` |
-| `from`  | —       | Source field JSONPath or template       |
-| `value` | —       | Static value (alternative to `from`)    |
-| `to`    | —       | Target field JSONPath                   |
-
----
-
 ## Split Step
 
 | Parameter | Default | Description                                             |
@@ -175,3 +137,24 @@ Source fields in `fields` map are relative to the array element. Use `$$` to acc
 
 **Static Outputs Mode** (`outputs`):
 Creates N messages based on the list of outputs. Each output definition is a map of field names to values (constants or JSONPaths).
+
+---
+
+## Switch Step
+
+Route a message to different targets based on conditions. Each route uses the same condition
+schema as the `filter` step.
+
+Note: `routes[*].to` and `default_to` must be subsets of the transform’s top-level `to` list.
+
+| Parameter    | Default | Description                              |
+| ------------ | ------- | ---------------------------------------- |
+| `routes`     | —       | List of routes (evaluated in order)      |
+| `default_to` | —       | Optional fallback targets if none match  |
+
+`routes` item fields:
+
+| Field | Default | Description                                  |
+| ----- | ------- | -------------------------------------------- |
+| `when`| —       | Filter condition object (same as `filter`)   |
+| `to`  | —       | Target list for this route                   |

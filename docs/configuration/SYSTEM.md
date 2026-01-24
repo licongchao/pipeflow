@@ -2,36 +2,49 @@
 
 [中文](SYSTEM_CN.md)
 
-## System Sinks
+## Internal Channels
 
-System sinks (dlq, event, audit) are built-in sinks that can be configured with file rotation policies.
+Internal channels are configured under `pipeline.internal`. Each channel can route to downstream
+nodes, override buffer sizes, and control logging.
+
+```yaml
+pipeline:
+  internal:
+    event:
+      to: [event_logger]
+      channel_size: 128
+      log:
+        enabled: true
+        level: warn
+    audit:
+      to: [] # Allowed to be empty
+      log:
+        enabled: true
+        level: debug
+    dlq:
+      to: [dlq_file]
+```
+
+Defaults:
+
+- `audit`/`metric` log level: `debug`
+- `notify` log level: `info`
+- `event`/`dlq` log level: `warn`
+
+If a message targets an internal channel, the payload must match that channel’s schema, otherwise
+it is dropped with a warning.
+
+## System Defaults
 
 ```yaml
 system:
-  # Base directory for all system sinks (default: "./data")
-  # Sinks will write to "data_dir/{dlq,event,audit}/system_{type}.jsonl"
+  channel_size: 256 # Default buffer size for transform/sink/internal channels
+  shutdown_timeout: 5s
+  metrics_log_interval: 60s
   data_dir: "./data"
-
-  sinks:
-    # Dead Letter Queue configuration
-    dlq:
-      enabled: true
-      rotation:
-        max_size_bytes: 10485760 # 10MB
-        max_age_seconds: 86400 # 24h
-
-    # System events (errors, startup info)
-    event:
-      enabled: true
-      rotation:
-        max_size_bytes: 10485760
-
-    # Audit logs
-    audit:
-      enabled: true
-      rotation:
-        max_age_seconds: 86400
 ```
+
+`data_dir` is used for internal persistence (e.g. notify silence state).
 
 ## Retry Defaults
 
@@ -74,9 +87,8 @@ Per-sink override example:
 pipeline:
   sinks:
     - id: notify_webhook
-      type: notify
+      type: notify::webhook
       config:
-        provider: webhook
         url: "https://example.com/webhook"
         silence:
           key: "{{ $.name }}|{{ $.labels.host }}"

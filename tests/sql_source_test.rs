@@ -2,12 +2,26 @@
 
 use std::time::Duration;
 
+use pipeflow::common::message::SharedMessage;
 use pipeflow::source::{
-    MessageSender, Source,
+    MessageSender, Source, TargetKind, TargetSender,
     sql::{SqlDriver, SqlSource, SqlSourceConfig},
 };
 use serde_json::json;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
+
+fn test_sender(capacity: usize) -> (MessageSender, mpsc::Receiver<SharedMessage>) {
+    let (tx, rx) = mpsc::channel(capacity);
+    let sender = MessageSender::new(
+        vec![TargetSender {
+            id: "out".to_string(),
+            kind: TargetKind::Sink,
+            sender: tx,
+        }],
+        None,
+    );
+    (sender, rx)
+}
 
 #[tokio::test]
 async fn test_sql_source_sqlite_rows() {
@@ -48,8 +62,7 @@ async fn test_sql_source_sqlite_rows() {
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
-    let (sender, mut receiver) = broadcast::channel(16);
-    let sender = MessageSender::new(sender, None);
+    let (sender, mut receiver) = test_sender(16);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -57,11 +70,11 @@ async fn test_sql_source_sqlite_rows() {
     let msg1 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await
         .expect("Timed out waiting for row")
-        .expect("Failed to receive message");
+        .expect("Message channel closed");
     let msg2 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await
         .expect("Timed out waiting for row")
-        .expect("Failed to receive message");
+        .expect("Message channel closed");
 
     let _ = shutdown_tx.send(());
     let result: pipeflow::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -110,8 +123,7 @@ async fn test_sql_source_empty_results() {
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
-    let (sender, mut receiver) = broadcast::channel(16);
-    let sender = MessageSender::new(sender, None);
+    let (sender, mut receiver) = test_sender(16);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -159,8 +171,7 @@ async fn test_sql_source_invalid_query() {
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
-    let (sender, _receiver) = broadcast::channel(16);
-    let sender = MessageSender::new(sender, None);
+    let (sender, _receiver) = test_sender(16);
     let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -216,8 +227,7 @@ async fn test_sql_source_null_and_blob_values() {
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
-    let (sender, mut receiver) = broadcast::channel(16);
-    let sender = MessageSender::new(sender, None);
+    let (sender, mut receiver) = test_sender(16);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -225,7 +235,7 @@ async fn test_sql_source_null_and_blob_values() {
     let msg = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await
         .expect("Timed out waiting for row")
-        .expect("Failed to receive message");
+        .expect("Message channel closed");
 
     let _ = shutdown_tx.send(());
     let result: pipeflow::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -272,8 +282,7 @@ async fn test_sql_source_polling_interval() {
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
-    let (sender, mut receiver) = broadcast::channel(16);
-    let sender = MessageSender::new(sender, None);
+    let (sender, mut receiver) = test_sender(16);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let start = std::time::Instant::now();
@@ -283,13 +292,13 @@ async fn test_sql_source_polling_interval() {
     let _ = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await
         .expect("Timed out waiting for first poll")
-        .expect("Failed to receive first message");
+        .expect("Message channel closed");
 
     // Receive second poll (should be after interval)
     let _ = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await
         .expect("Timed out waiting for second poll")
-        .expect("Failed to receive second message");
+        .expect("Message channel closed");
 
     let elapsed = start.elapsed();
 
@@ -342,8 +351,7 @@ async fn test_sql_source_with_schedule() {
 
     let source = SqlSource::new("sql_source", config).expect("Source should build");
 
-    let (sender, mut receiver) = broadcast::channel(16);
-    let sender = MessageSender::new(sender, None);
+    let (sender, mut receiver) = test_sender(16);
     let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
     let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -352,7 +360,7 @@ async fn test_sql_source_with_schedule() {
     let msg = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
         .await
         .expect("Timed out waiting for first scheduled poll")
-        .expect("Failed to receive message");
+        .expect("Message channel closed");
 
     assert_eq!(msg.payload["id"], serde_json::json!(42));
 

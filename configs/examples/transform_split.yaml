@@ -19,13 +19,13 @@ pipeline:
   sources:
     - id: http_in
       type: http_server
+      to: [split_items, split_metrics]
       config:
         bind: "0.0.0.0:8080"
 
   transforms:
     - id: split_items
-      inputs: [http_in]
-      outputs: [file_out]
+      to: [file_out]
       steps:
         - type: split
           config:
@@ -36,8 +36,7 @@ pipeline:
               received_at: "$$.timestamp"
 
     - id: split_metrics
-      inputs: [http_in]
-      outputs: [file_out]
+      to: [file_out]
       steps:
         - type: split
           config:

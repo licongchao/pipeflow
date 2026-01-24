@@ -46,6 +46,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [split]
       config:
         urls:
           - name: "default"
@@ -53,8 +54,7 @@ pipeline:
         interval: "200ms"
   transforms:
     - id: split
-      inputs: [source]
-      outputs: [sink]
+      to: [sink]
       steps:
         - type: split
           config:
@@ -129,6 +129,7 @@ pipeline:
   sources:
     - id: source
       type: http_client
+      to: [split]
       config:
         urls:
           - name: "default"
@@ -136,8 +137,7 @@ pipeline:
         interval: "200ms"
   transforms:
     - id: split
-      inputs: [source]
-      outputs: [sink]
+      to: [sink]
       steps:
         - type: split
           config:
@@ -209,14 +209,14 @@ pipeline:
   sources:
     - id: input
       type: file
+      to: [split_defaults]
       config:
         path: "{input_path}"
         format: json
         mode: oneshot
   transforms:
     - id: split_defaults
-      inputs: [input]
-      outputs: [out]
+      to: [out]
       steps:
         - type: split
           config:

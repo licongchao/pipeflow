@@ -15,8 +15,8 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | `source_file.yaml`           | Read lines from a file and print them to the console.     |
 | `source_sql.yaml`            | Poll a SQLite database and print each row.                |
 | `source_redis.yaml`          | Redis GET polling with SET + TTL output.                  |
-| `sink_notify.yaml`           | Route system notifications to notify sinks.               |
-| `feature_system_config.yaml` | System configuration (DLQ routing, Event logs, Rotation). |
+| `sink_notify.yaml`           | Route internal notifications to notify sinks.             |
+| `feature_system_config.yaml` | System configuration (DLQ routing, Event logs).           |
 
 ### Intermediate
 
@@ -24,8 +24,7 @@ This directory contains example pipeline configurations demonstrating pipeflow f
 | ----------------------- | ------------------------------------------------------------------ |
 | `sink_file.yaml`        | HTTP polling with filter + remap transforms, file output.          |
 | `pipeline_complex.yaml` | Multi-source fan-out to multiple sinks demonstrating DAG topology. |
-| `sink_sql.yaml`         | HTTP polling to SQLite with deterministic hash id + SQL UPSERT.    |
-| `transform_window.yaml` | Window aggregation (time/count based) example.                     |
+| `sink_sql.yaml`         | HTTP polling to SQLite with remap-based id + SQL UPSERT.           |
 | `transform_split.yaml`  | Split transform example (array/static outputs + defaults).         |
 
 ### Advanced / Real-World

@@ -2,8 +2,9 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::common::message::SharedMessage;
 use crate::error::Result;
@@ -18,12 +19,6 @@ pub mod http_server;
 pub mod redis;
 #[cfg(feature = "database")]
 pub mod sql;
-pub mod system;
-
-// Re-export system source IDs and implementations
-pub use system::{
-    AUDIT_SOURCE_ID, AuditSource, DLQ_SOURCE_ID, DlqSource, EVENT_SOURCE_ID, EventSource,
-};
 
 /// Callback invoked when a source sends a message successfully.
 pub type SendHook = Arc<dyn Fn() + Send + Sync>;
@@ -35,24 +30,67 @@ pub type AuditHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// Called with error message when a source encounters an error.
 pub type ErrorHook = Arc<dyn Fn(String) + Send + Sync>;
 
+/// Drop hook for reporting dropped messages when sending to targets.
+pub type DropHook = Arc<dyn Fn(&str, TargetKind, DropReason) + Send + Sync>;
+
+/// Kind of downstream target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    /// A transform node.
+    Transform,
+    /// A sink node.
+    Sink,
+    /// An internal system channel.
+    Internal,
+}
+
+/// Reason a message could not be delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    /// Target channel buffer was full.
+    Full,
+    /// Target channel was closed.
+    Closed,
+}
+
+/// Target sender metadata and channel handle.
+#[derive(Clone)]
+pub struct TargetSender {
+    /// Target node ID.
+    pub id: String,
+    /// Target node kind.
+    pub kind: TargetKind,
+    /// Channel sender for the target.
+    pub sender: mpsc::Sender<SharedMessage>,
+}
+
 /// Sender wrapper that allows metric hooks without changing source behavior.
 #[derive(Clone)]
 pub struct MessageSender {
-    inner: broadcast::Sender<SharedMessage>,
+    targets: Vec<TargetSender>,
+    target_index: HashMap<String, usize>,
     on_send: Option<SendHook>,
     on_audit: Option<AuditHook>,
     on_error: Option<ErrorHook>,
+    on_drop: Option<DropHook>,
     ttl: Option<Value>,
 }
 
 impl MessageSender {
     /// Create a new message sender with an optional send hook.
-    pub fn new(inner: broadcast::Sender<SharedMessage>, on_send: Option<SendHook>) -> Self {
+    pub fn new(targets: Vec<TargetSender>, on_send: Option<SendHook>) -> Self {
+        let target_index = targets
+            .iter()
+            .enumerate()
+            .map(|(idx, target)| (target.id.clone(), idx))
+            .collect();
         Self {
-            inner,
+            targets,
+            target_index,
             on_send,
             on_audit: None,
             on_error: None,
+            on_drop: None,
             ttl: None,
         }
     }
@@ -75,6 +113,12 @@ impl MessageSender {
         self
     }
 
+    /// Set the drop hook for this sender.
+    pub fn with_drop_hook(mut self, hook: DropHook) -> Self {
+        self.on_drop = Some(hook);
+        self
+    }
+
     /// Report an error through the error hook.
     ///
     /// This is used by sources to report fetch/read errors to the system
@@ -86,8 +130,19 @@ impl MessageSender {
         }
     }
 
-    /// Send a message and invoke the hook on success.
+    /// Send a message to all targets.
     pub fn send(&self, msg: SharedMessage) -> Result<usize> {
+        self.send_to(msg, None)
+    }
+
+    /// Send a message to a subset of targets.
+    pub fn send_to(&self, msg: SharedMessage, target_ids: Option<&[String]>) -> Result<usize> {
+        if matches!(target_ids, Some(ids) if ids.is_empty()) {
+            return Err(crate::error::Error::source(
+                "failed to send message: empty target list".to_string(),
+            ));
+        }
+
         let mut msg = msg;
         if let Some(ttl) = &self.ttl {
             let meta = &mut Arc::make_mut(&mut msg).meta;
@@ -97,19 +152,50 @@ impl MessageSender {
         }
 
         let message_id = msg.meta.id.to_string();
-        let result = self
-            .inner
-            .send(msg)
-            .map_err(|err| crate::error::Error::source(format!("failed to send message: {err}")));
-        if result.is_ok() {
+        let mut sent = 0usize;
+        let mut send_to_target = |target: &TargetSender| match target.sender.try_send(msg.clone()) {
+            Ok(()) => {
+                sent += 1;
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if let Some(ref hook) = self.on_drop {
+                    hook(&target.id, target.kind, DropReason::Full);
+                }
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                if let Some(ref hook) = self.on_drop {
+                    hook(&target.id, target.kind, DropReason::Closed);
+                }
+            }
+        };
+
+        if let Some(target_ids) = target_ids {
+            for target_id in target_ids {
+                if let Some(index) = self.target_index.get(target_id)
+                    && let Some(target) = self.targets.get(*index)
+                {
+                    send_to_target(target);
+                }
+            }
+        } else {
+            for target in &self.targets {
+                send_to_target(target);
+            }
+        }
+
+        if sent > 0 {
             if let Some(ref hook) = self.on_send {
                 hook();
             }
             if let Some(ref audit_hook) = self.on_audit {
                 audit_hook(&message_id);
             }
+            Ok(sent)
+        } else {
+            Err(crate::error::Error::source(
+                "failed to send message: no downstream targets available".to_string(),
+            ))
         }
-        result
     }
 }
 
@@ -123,6 +209,6 @@ pub trait Source: Send + Sync {
     ///
     /// This method runs until shutdown is signaled or an unrecoverable error occurs.
     /// Sources should wrap messages in Arc before sending to avoid expensive clones
-    /// when broadcasting to multiple sinks.
+    /// when fan-out to multiple downstream targets.
     async fn run(&self, sender: MessageSender, shutdown: broadcast::Receiver<()>) -> Result<()>;
 }

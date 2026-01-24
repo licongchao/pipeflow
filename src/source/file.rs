@@ -422,11 +422,25 @@ mod tests {
     use std::time::Duration;
 
     use tempfile::NamedTempFile;
-    use tokio::sync::broadcast;
+    use tokio::sync::{broadcast, mpsc};
 
-    use crate::source::{MessageSender, Source};
+    use crate::common::message::SharedMessage;
+    use crate::source::{MessageSender, Source, TargetKind, TargetSender};
 
     use super::{FileSource, FileSourceConfig};
+
+    fn test_sender(capacity: usize) -> (MessageSender, mpsc::Receiver<SharedMessage>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        let sender = MessageSender::new(
+            vec![TargetSender {
+                id: "out".to_string(),
+                kind: TargetKind::Sink,
+                sender: tx,
+            }],
+            None,
+        );
+        (sender, rx)
+    }
 
     #[tokio::test]
     async fn test_file_source_oneshot_reads_all_lines() {
@@ -445,8 +459,7 @@ mod tests {
 
         let source = FileSource::new("file_source", config).expect("Source should build");
 
-        let (sender, mut receiver) = broadcast::channel(16);
-        let sender = MessageSender::new(sender, None);
+        let (sender, mut receiver) = test_sender(16);
         let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -455,15 +468,15 @@ mod tests {
         let msg1 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
             .await
             .expect("Timed out waiting for line 1")
-            .expect("Failed to receive message");
+            .expect("Message channel closed");
         let msg2 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
             .await
             .expect("Timed out waiting for line 2")
-            .expect("Failed to receive message");
+            .expect("Message channel closed");
         let msg3 = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
             .await
             .expect("Timed out waiting for line 3")
-            .expect("Failed to receive message");
+            .expect("Message channel closed");
 
         // Wait for source to complete
         let result: crate::Result<()> = tokio::time::timeout(Duration::from_secs(2), handle)
@@ -496,8 +509,7 @@ mod tests {
 
         let source = FileSource::new("file_source", config).expect("Source should build");
 
-        let (sender, mut receiver) = broadcast::channel(16);
-        let sender = MessageSender::new(sender, None);
+        let (sender, mut receiver) = test_sender(16);
         let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -535,8 +547,7 @@ mod tests {
 
         let source = FileSource::new("file_source", config).expect("Source should build");
 
-        let (sender, mut receiver) = broadcast::channel(16);
-        let sender = MessageSender::new(sender, None);
+        let (sender, mut receiver) = test_sender(16);
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -557,7 +568,7 @@ mod tests {
         let msg = tokio::time::timeout(Duration::from_secs(2), receiver.recv())
             .await
             .expect("Timed out waiting for appended line")
-            .expect("Failed to receive message");
+            .expect("Message channel closed");
 
         assert_eq!(msg.payload["content"], "new line appended");
         assert_eq!(msg.payload["line_number"], 1);
@@ -584,8 +595,7 @@ mod tests {
 
         let source = FileSource::new("file_source", config).expect("Source should build");
 
-        let (sender, _receiver) = broadcast::channel(16);
-        let sender = MessageSender::new(sender, None);
+        let (sender, _receiver) = test_sender(16);
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
 
         let handle = tokio::spawn(async move { source.run(sender, shutdown_rx).await });
@@ -621,8 +631,23 @@ impl Source for FileSource {
 #[cfg(test)]
 mod config_tests {
     use super::*;
+    use crate::source::{TargetKind, TargetSender};
     use tokio::io::AsyncWriteExt;
+    use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout};
+
+    fn test_sender(capacity: usize) -> (MessageSender, mpsc::Receiver<SharedMessage>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        let sender = MessageSender::new(
+            vec![TargetSender {
+                id: "out".to_string(),
+                kind: TargetKind::Sink,
+                sender: tx,
+            }],
+            None,
+        );
+        (sender, rx)
+    }
 
     async fn append_line(path: &std::path::Path, line: &str) {
         let mut file = tokio::fs::OpenOptions::new()
@@ -735,8 +760,7 @@ mod config_tests {
         };
         let source = FileSource::new("test", config).unwrap();
 
-        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
-        let sender = MessageSender::new(tx, None);
+        let (sender, mut rx) = test_sender(16);
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel(1);
 
         let handle = tokio::spawn(async move {

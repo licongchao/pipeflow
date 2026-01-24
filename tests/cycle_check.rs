@@ -8,6 +8,7 @@ pipeline:
   sources:
     - id: source1
       type: http_client
+      to: [transform1]
       config:
         urls:
           - name: "default"
@@ -16,16 +17,10 @@ pipeline:
 
   transforms:
     - id: transform1
-      inputs: ["source1", "transform2"] # Cycle!
-      outputs: ["transform2"]
+      to: ["transform2"] # Cycle!
 
     - id: transform2
-      inputs: ["transform1"]
-      outputs: ["sink1"]
-
-  sinks:
-    - id: sink1
-      type: console
+      to: ["transform1"]
 "#;
 
     let config: Config = serde_yaml::from_str(yaml).expect("Failed to parse YAML");

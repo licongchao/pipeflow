@@ -10,6 +10,7 @@ pipeline:
   sources:
     - id: alternative_global_api
       type: http_client
+      to: [normalize_alternative_global_metric]
       ttl: "24h"
       config:
         urls:
@@ -25,8 +26,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: normalize_alternative_global_metric
-      inputs: [alternative_global_api]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         # Split the single response object into multiple metric messages
         - type: split

@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use tokio::sync::{broadcast, mpsc};
 
-use crate::common::message::Message;
-use crate::common::types::{Audit, Event};
+use crate::common::message::SharedMessage;
 use crate::config::Config;
 use crate::error::Result;
+use crate::internal::{
+    INTERNAL_AUDIT_ID, INTERNAL_DLQ_ID, INTERNAL_EVENT_ID, INTERNAL_METRIC_ID, INTERNAL_NOTIFY_ID,
+};
 use crate::sink::Sink;
 use crate::source::Source;
-use crate::source::system::{AUDIT_SOURCE_ID, DLQ_SOURCE_ID, EVENT_SOURCE_ID};
 use crate::transform::Transform;
 
 mod build;
@@ -24,7 +25,6 @@ mod tasks;
 pub use system::SystemChannels;
 
 use self::build::{build_sink, build_source, build_transform};
-use self::system::{build_system_sink, build_system_source};
 
 /// Pipeline metrics for observability
 ///
@@ -114,11 +114,10 @@ pub struct Engine {
     transforms: HashMap<String, Arc<dyn Transform>>,
     sinks: HashMap<String, Arc<dyn Sink>>,
     shutdown_tx: broadcast::Sender<()>,
-    /// System channels for DLQ/Event/Notify sources
+    /// Internal channels for audit/event/notify/metric/dlq
     system_channels: Option<SystemChannels>,
-    /// Pending system receivers to be consumed during build
-    /// Key: source ID (e.g., "source::system::dlq"), Value: boxed receiver
-    pending_system_receivers: HashMap<String, Box<dyn std::any::Any + Send>>,
+    /// Pending internal receivers to be consumed during run
+    pending_internal_receivers: HashMap<String, mpsc::Receiver<SharedMessage>>,
     /// Pipeline metrics for observability
     metrics: Arc<PipelineMetrics>,
 }
@@ -140,7 +139,7 @@ impl Engine {
             sinks: HashMap::new(),
             shutdown_tx,
             system_channels: None,
-            pending_system_receivers: HashMap::new(),
+            pending_internal_receivers: HashMap::new(),
             metrics: Arc::new(PipelineMetrics::default()),
         })
     }
@@ -155,8 +154,8 @@ impl Engine {
     ///
     /// Note: `Engine::from_config()` normalizes and validates the config.
     pub async fn build(&mut self) -> Result<()> {
-        // Create system channels for built-in system sources
-        self.setup_system_channels();
+        // Create internal channels for audit/event/notify/metric/dlq
+        self.setup_internal_channels();
 
         // Use index-based iteration to avoid cloning entire config vectors.
         // This works around borrow checker limitations while keeping zero-copy access.
@@ -173,12 +172,6 @@ impl Engine {
         for (id, source_type, config) in source_configs {
             let source = build_source(&id, &source_type, &config, &self.config.system)?;
             self.sources.insert(id, source);
-        }
-
-        // Build system sources
-        for system_id in crate::source::system::VALID_SYSTEM_SOURCE_IDS {
-            let source = build_system_source(system_id, &mut self.pending_system_receivers)?;
-            self.sources.insert(system_id.to_string(), source);
         }
 
         // Build transforms
@@ -207,35 +200,43 @@ impl Engine {
             self.sinks.insert(id, sink);
         }
 
-        // Build system sinks (only if enabled)
-        for system_sink_id in crate::sink::system::VALID_SYSTEM_SINK_IDS {
-            if let Some(sink) = build_system_sink(system_sink_id, &self.config.system).await? {
-                self.sinks.insert(system_sink_id.to_string(), sink);
-            }
-        }
-
         Ok(())
     }
 
-    /// Setup system channels for built-in sources
-    fn setup_system_channels(&mut self) {
-        let channel_size = self.config.system.channel_size();
-        let (dlq_tx, dlq_rx) = mpsc::channel::<Message>(channel_size);
-        let (event_tx, event_rx) = mpsc::channel::<Event>(channel_size);
-        let (audit_tx, audit_rx) = mpsc::channel::<Audit>(channel_size);
+    /// Setup internal channels for built-in internal IDs.
+    fn setup_internal_channels(&mut self) {
+        let default_size = self.config.system.channel_size();
+
+        let make_channel = |internal_id: &str| {
+            let cfg = self.config.pipeline.internal.entry_for(internal_id);
+            let capacity = cfg.and_then(|cfg| cfg.channel_size).unwrap_or(default_size);
+            mpsc::channel::<SharedMessage>(capacity)
+        };
+
+        let (audit_tx, audit_rx) = make_channel(INTERNAL_AUDIT_ID);
+        let (event_tx, event_rx) = make_channel(INTERNAL_EVENT_ID);
+        let (notify_tx, notify_rx) = make_channel(INTERNAL_NOTIFY_ID);
+        let (metric_tx, metric_rx) = make_channel(INTERNAL_METRIC_ID);
+        let (dlq_tx, dlq_rx) = make_channel(INTERNAL_DLQ_ID);
 
         self.system_channels = Some(SystemChannels {
-            dlq: dlq_tx,
-            event: event_tx,
             audit: audit_tx,
+            event: event_tx,
+            notify: notify_tx,
+            metric: metric_tx,
+            dlq: dlq_tx,
         });
 
-        self.pending_system_receivers
-            .insert(DLQ_SOURCE_ID.to_string(), Box::new(dlq_rx));
-        self.pending_system_receivers
-            .insert(EVENT_SOURCE_ID.to_string(), Box::new(event_rx));
-        self.pending_system_receivers
-            .insert(AUDIT_SOURCE_ID.to_string(), Box::new(audit_rx));
+        self.pending_internal_receivers
+            .insert(INTERNAL_AUDIT_ID.to_string(), audit_rx);
+        self.pending_internal_receivers
+            .insert(INTERNAL_EVENT_ID.to_string(), event_rx);
+        self.pending_internal_receivers
+            .insert(INTERNAL_NOTIFY_ID.to_string(), notify_rx);
+        self.pending_internal_receivers
+            .insert(INTERNAL_METRIC_ID.to_string(), metric_rx);
+        self.pending_internal_receivers
+            .insert(INTERNAL_DLQ_ID.to_string(), dlq_rx);
     }
 }
 

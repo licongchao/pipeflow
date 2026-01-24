@@ -1,4 +1,4 @@
-//! E2E tests for system sources (DLQ, Event, Audit)
+//! E2E tests for internal channels (DLQ, Event, Audit)
 
 #![cfg(feature = "file")]
 
@@ -18,11 +18,9 @@ async fn test_dlq_source_to_file() {
     let config_yaml = format!(
         r#"
 pipeline:
-  transforms:
-    - id: dlq_to_file
-      inputs: [source::system::dlq]
-      outputs: [dlq_file]
-
+  internal:
+    dlq:
+      to: [dlq_file]
   sinks:
     - id: dlq_file
       type: file
@@ -37,12 +35,7 @@ pipeline:
     // Send a message directly to DLQ (original message that failed)
     let failed_msg = Message::new("test_source", serde_json::json!({"data": "test_failed"}));
 
-    harness
-        .channels
-        .dlq
-        .send(failed_msg)
-        .await
-        .expect("Failed to send to DLQ");
+    harness.channels.send_dlq(failed_msg).await;
 
     // Wait for file content
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
@@ -82,11 +75,9 @@ async fn test_event_source_processing() {
     let config_yaml = format!(
         r#"
 pipeline:
-  transforms:
-    - id: event_to_file
-      inputs: [source::system::event]
-      outputs: [event_file]
-
+  internal:
+    event:
+      to: [event_file]
   sinks:
     - id: event_file
       type: file
@@ -102,12 +93,7 @@ pipeline:
     let event = Event::new("pipeline_started", serde_json::json!({"version": "1.0.0"}))
         .with_label("env", "test");
 
-    harness
-        .channels
-        .event
-        .send(event)
-        .await
-        .expect("Failed to send event");
+    harness.channels.send_event(event).await;
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
@@ -133,11 +119,9 @@ async fn test_audit_source_processing() {
     let config_yaml = format!(
         r#"
 pipeline:
-  transforms:
-    - id: audit_to_file
-      inputs: [source::system::audit]
-      outputs: [audit_file]
-
+  internal:
+    audit:
+      to: [audit_file]
   sinks:
     - id: audit_file
       type: file
@@ -155,12 +139,7 @@ pipeline:
         .with_label("batch", "1")
         .success(150);
 
-    harness
-        .channels
-        .audit
-        .send(audit)
-        .await
-        .expect("Failed to send audit");
+    harness.channels.send_audit(audit).await;
 
     let file_content = common::wait_for_file_content(&output_path, Duration::from_secs(5)).await;
 
@@ -192,17 +171,13 @@ async fn test_all_system_sources_together() {
     let config_yaml = format!(
         r#"
 pipeline:
-  transforms:
-    - id: dlq_to_file
-      inputs: [source::system::dlq]
-      outputs: [dlq_file]
-    - id: event_to_file
-      inputs: [source::system::event]
-      outputs: [event_file]
-    - id: audit_to_file
-      inputs: [source::system::audit]
-      outputs: [audit_file]
-
+  internal:
+    dlq:
+      to: [dlq_file]
+    event:
+      to: [event_file]
+    audit:
+      to: [audit_file]
   sinks:
     - id: dlq_file
       type: file
@@ -229,9 +204,9 @@ pipeline:
     let event = Event::new("test", serde_json::json!({}));
     let audit = Audit::new("test_node", "transform", "process").success(10);
 
-    harness.channels.dlq.send(failed_msg).await.unwrap();
-    harness.channels.event.send(event).await.unwrap();
-    harness.channels.audit.send(audit).await.unwrap();
+    harness.channels.send_dlq(failed_msg).await;
+    harness.channels.send_event(event).await;
+    harness.channels.send_audit(audit).await;
 
     // Wait for all files to be populated
     common::wait_for_file_content(&dlq_path, Duration::from_secs(5)).await;

@@ -12,16 +12,17 @@ system:
       bypass_severity: error
 
 pipeline:
+  internal:
+    event:
+      to: [notify_passthrough]
   transforms:
     - id: notify_passthrough
-      inputs: [source::system::event]
-      outputs: [notify_email, notify_telegram, notify_webhook]
+      to: [notify_email, notify_telegram, notify_webhook]
 
   sinks:
     - id: notify_email
-      type: notify
+      type: notify::email
       config:
-        provider: email
         smtp:
           server: "smtp.example.com"
           port: 587
@@ -35,18 +36,16 @@ pipeline:
         message: "{{ $.message }}"
 
     - id: notify_telegram
-      type: notify
+      type: notify::telegram
       config:
-        provider: telegram
         bot_token: "YOUR_TELEGRAM_BOT_TOKEN"
         chat_id: "123456789"
         parse_mode: "MarkdownV2"
         message: "*{{ $.severity }}*: {{ $.message }}"
 
     - id: notify_webhook
-      type: notify
+      type: notify::webhook
       config:
-        provider: webhook
         url: "https://example.com/webhook"
         method: POST
         headers:

@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: redis_alternative_fng_metrics
       type: redis
+      to: [check_alternative_fng_thresholds]
       config:
         url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
         keys:
@@ -20,8 +21,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: check_alternative_fng_thresholds
-      inputs: [redis_alternative_fng_metrics]
-      outputs: [telegram_alert]
+      to: [telegram_alert]
       steps:
         # 1. Split and inject thresholds
         - type: split

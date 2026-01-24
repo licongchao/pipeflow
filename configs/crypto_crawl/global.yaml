@@ -9,11 +9,7 @@ system:
     port: 8000
     bind: "0.0.0.0" # Default: localhost only
 
-  # Output buffer size for broadcast channels
-  # Default: 1024
-  output_buffer_size: 1024
-
-  # Buffer size for system channels (DLQ/Event/Notify)
+  # Default buffer size for transform/sink/internal channels
   # Default: 256
   channel_size: 256
 
@@ -35,7 +31,6 @@ system:
     backoff_factor: 2.0
 
   # Base directory for persistent data storage (default: "./data")
-  # System sinks (DLQ/Event/Audit) will write to subdirectories here.
   data_dir: "data"
 
   # Database connection pool configuration
@@ -43,31 +38,6 @@ system:
   database:
     postgres:
       max_connections: 10 # Default: 5
-
-  # System built-in sink configuration (DLQ/Event/Audit)
-  # By default, files are written to subdirectories in 'data_dir'.
-  # Each sink supports: enabled and rotation options.
-  sinks:
-    # Dead Letter Queue sink - captures failed messages for later analysis
-    dlq:
-      enabled: true # Default: true
-      # rotation:                         # Optional file rotation
-      #   max_size_bytes: 104857600       # 100MB - rotate when file exceeds this size
-      #   max_age_seconds: 86400          # 1 day - rotate when file is older than this
-
-    # Event sink - system events (errors, warnings, etc.)
-    event:
-      enabled: true # Default: true
-      # rotation:
-      #   max_size_bytes: 104857600       # 100MB
-      #   max_age_seconds: 86400          # 1 day
-
-    # Audit sink - operation audit records for compliance/debugging
-    audit:
-      enabled: false # Default: true
-      # rotation:
-      #   max_size_bytes: 52428800        # 50MB
-      #   max_age_seconds: 86400          # 1 day
 
   # System notify defaults
   notify:
@@ -89,23 +59,15 @@ system:
 # ---------------------------------------------------------------------------
 pipeline:
   # ---------------------------------------------------------------------------
-  # Transforms: System Bridges
+  # Internal Channels
   # ---------------------------------------------------------------------------
-  transforms:
-    - id: system_event_bridge
-      inputs: ["source::system::event"]
-      outputs: ["pg_system_events"]
-      steps: [] # Pass-through
-
-    - id: system_audit_bridge
-      inputs: ["source::system::audit"]
-      outputs: ["pg_system_audits"]
-      steps: [] # Pass-through
-
-    - id: system_dlq_bridge
-      inputs: ["source::system::dlq"]
-      outputs: ["pg_system_dlq"]
-      steps: [] # Pass-through
+  internal:
+    event:
+      to: [pg_system_events]
+    audit:
+      to: [pg_system_audits]
+    dlq:
+      to: [pg_system_dlq]
 
   # ---------------------------------------------------------------------------
   # Sinks: System and Metrics
@@ -236,9 +198,8 @@ pipeline:
             type: jsonb
 
     - id: telegram_alert
-      type: notify
+      type: notify::telegram
       config:
-        provider: telegram
         bot_token: "${TELEGRAM_BOT_TOKEN}"
         chat_id: "${TELEGRAM_CHAT_ID}"
         parse_mode: "HTML"

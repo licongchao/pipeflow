@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: coingecko_exchanges_api
       type: http_client
+      to: [normalize_coingecko_exchange_metric]
       ttl: "24h"
       config:
         urls:
@@ -23,8 +24,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: normalize_coingecko_exchange_metric
-      inputs: [coingecko_exchanges_api]
-      outputs: [pg_metrics, redis_metrics]
+      to: [pg_metrics, redis_metrics]
       steps:
         - type: split
           config:

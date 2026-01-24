@@ -11,8 +11,7 @@
 //! ```yaml
 //! transforms:
 //!   - id: to_sql
-//!     inputs: [source]
-//!     outputs: [persist_events]
+//!     to: [persist_events]
 //!     steps: []
 //!
 //! sinks:

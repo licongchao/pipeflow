@@ -14,10 +14,9 @@ mod common;
 async fn test_sql_sink_sqlite_memory() {
     let yaml = r#"
 pipeline:
-  transforms:
-    - id: pass_through
-      inputs: [source::system::event]
-      outputs: [sql_sink]
+  internal:
+    event:
+      to: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
@@ -47,10 +46,9 @@ pipeline:
 async fn test_sql_sink_config_validation_no_columns() {
     let yaml = r#"
 pipeline:
-  transforms:
-    - id: pass_through
-      inputs: [source::system::event]
-      outputs: [sql_sink]
+  internal:
+    event:
+      to: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
@@ -80,10 +78,9 @@ pipeline:
 async fn test_sql_sink_config_validation_invalid_column() {
     let yaml = r#"
 pipeline:
-  transforms:
-    - id: pass_through
-      inputs: [source::system::event]
-      outputs: [sql_sink]
+  internal:
+    event:
+      to: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
@@ -141,10 +138,9 @@ async fn test_sql_sink_sqlite_file() {
     let yaml = format!(
         r#"
 pipeline:
-  transforms:
-    - id: pass_through
-      inputs: [source::system::event]
-      outputs: [sql_sink]
+  internal:
+    event:
+      to: [sql_sink]
   sinks:
     - id: sql_sink
       type: sql
@@ -171,9 +167,9 @@ pipeline:
     assert!(result.is_ok(), "Build failed: {:?}", result.err());
 }
 
-/// Hash -> SQL upsert test (insert_only should prevent updates)
+/// Remap -> SQL upsert test (insert_only should prevent updates)
 #[tokio::test]
-async fn test_sql_sink_upsert_insert_only_with_hash_transform() {
+async fn test_sql_sink_upsert_insert_only_with_remap_transform() {
     use tempfile::NamedTempFile;
 
     // Create a temporary database file and table
@@ -199,17 +195,20 @@ async fn test_sql_sink_upsert_insert_only_with_hash_transform() {
     let yaml = format!(
         r#"
 pipeline:
+  internal:
+    event:
+      to: [add_id]
   transforms:
     - id: add_id
-      inputs: [source::system::event]
-      outputs: [sql_sink]
+      to: [sql_sink]
       steps:
-        - type: hash
+        - type: remap
           config:
             mappings:
-              - algo: sha256
-                from: "$.payload.title"
+              - from: "$.payload.title"
                 to: "$.id"
+              - from: "$.payload.title"
+                to: "$.title"
 
   sinks:
     - id: sql_sink
@@ -229,7 +228,7 @@ pipeline:
           - name: updated_at
             value: "$NOW"
           - name: title
-            from: "$.payload.title"
+            from: "$.title"
 "#,
         db_path
     );
@@ -254,7 +253,7 @@ pipeline:
         });
 
         let event = Event::new("upsert", serde_json::json!({"title": "hello"}));
-        channels.event.send(event).await.expect("Send event");
+        channels.send_event(event).await;
 
         // Give the pipeline time to process and write to SQLite
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -305,7 +304,7 @@ pipeline:
     assert_eq!(count, 1, "Upsert should not create duplicate rows");
     assert_eq!(title1, "hello");
     assert_eq!(title2, "hello");
-    assert_eq!(id1, id2, "Hash should produce stable id");
+    assert_eq!(id1, id2, "ID should be stable across runs");
     assert_eq!(
         created1, created2,
         "insert_only column should not be updated"

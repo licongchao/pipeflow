@@ -6,6 +6,7 @@ pipeline:
   sources:
     - id: api_poller
       type: http_client
+      to: [process_posts]
       config:
         urls:
           - name: "default"
@@ -14,8 +15,7 @@ pipeline:
 
   transforms:
     - id: process_posts
-      inputs: [api_poller]
-      outputs: [file_out]
+      to: [file_out]
       steps:
         - type: filter
           config:

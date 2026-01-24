@@ -20,6 +20,7 @@
 //!   sources:
 //!     - id: api_poller
 //!       type: http_client
+//!       to: [pass_through]
 //!       config:
 //!         urls:
 //!           - name: "default"
@@ -28,8 +29,7 @@
 //!
 //!   transforms:
 //!     - id: pass_through
-//!       inputs: [api_poller]
-//!       outputs: [console_out]
+//!       to: [console_out]
 //!
 //!   sinks:
 //!     - id: console_out
@@ -41,7 +41,7 @@
 //! # Features
 //!
 //! - **Configuration-driven**: Define pipelines in YAML
-//! - **Bounded fan-out buffers**: `tokio::sync::broadcast` with configurable capacity (slow consumers may lag and drop messages)
+//! - **Bounded per-node channels**: `tokio::sync::mpsc` with configurable capacity (slow consumers may drop messages)
 //! - **Fan-out**: One source/transform can feed multiple downstream nodes
 
 #![warn(missing_docs)]
@@ -54,6 +54,7 @@ pub mod common;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod internal;
 pub mod sink;
 pub mod source;
 pub mod transform;

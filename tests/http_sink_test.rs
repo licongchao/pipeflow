@@ -54,6 +54,7 @@ async fn test_http_sink_basic_post() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -62,8 +63,7 @@ async fn test_http_sink_basic_post() {
         source_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [http_sink]"#;
+  to: [http_sink]"#;
     let sinks = format!(
         r#"- id: http_sink
   type: http_client
@@ -129,6 +129,7 @@ async fn test_http_sink_with_field_mappings() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -137,8 +138,7 @@ async fn test_http_sink_with_field_mappings() {
         source_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [http_sink]"#;
+  to: [http_sink]"#;
     let sinks = format!(
         r#"- id: http_sink
   type: http_client
@@ -196,6 +196,7 @@ async fn test_http_sink_with_headers() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -204,8 +205,7 @@ async fn test_http_sink_with_headers() {
         source_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [http_sink]"#;
+  to: [http_sink]"#;
     let sinks = format!(
         r#"- id: http_sink
   type: http_client
@@ -261,6 +261,7 @@ async fn test_http_client_auth_pipeline() {
     let sources = format!(
         r#"- id: auth_source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -273,8 +274,7 @@ async fn test_http_client_auth_pipeline() {
         mock_source.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [auth_source]
-  outputs: [auth_sink]"#;
+  to: [auth_sink]"#;
     let sinks = format!(
         r#"- id: auth_sink
   type: http_client
@@ -328,6 +328,7 @@ async fn test_http_sink_put_method() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -336,8 +337,7 @@ async fn test_http_sink_put_method() {
         source_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [http_sink]"#;
+  to: [http_sink]"#;
     let sinks = format!(
         r#"- id: http_sink
   type: http_client
@@ -395,6 +395,7 @@ async fn test_http_sink_error_handling() {
     let sources = format!(
         r#"- id: source
   type: http_client
+  to: [pass_through]
   config:
     urls:
       - name: "default"
@@ -403,8 +404,7 @@ async fn test_http_sink_error_handling() {
         source_server.uri()
     );
     let transforms = r#"- id: pass_through
-  inputs: [source]
-  outputs: [http_sink]"#;
+  to: [http_sink]"#;
     let sinks = format!(
         r#"- id: http_sink
   type: http_client

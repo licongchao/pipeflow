@@ -11,7 +11,7 @@ It implements a classic ETL pattern with DAG-based execution:
 Source → Transform → Sink
 ```
 
-Pipelines are defined in YAML and validated at load time (duplicate IDs, missing inputs, cycle detection).
+Pipelines are defined in YAML and validated at load time (duplicate IDs, missing `to` targets, cycle detection).
 
 ## Build & Test Commands
 
@@ -42,11 +42,11 @@ cargo run -- -v run configs/examples/source_http_poll.yaml          # Verbose/de
 ### Core Modules (src/)
 
 - **engine.rs** - DAG construction and async execution orchestrator.
-  Creates broadcast channels for fan-out, spawns source/transform/sink tasks, handles graceful shutdown.
+  Creates per-node mpsc channels for transforms/sinks/internal, spawns tasks, handles graceful shutdown.
   Exports `PipelineMetrics` and `MetricsSnapshot` for observability.
-- **config.rs** - YAML parsing with DAG validation (duplicate IDs, input references, cycle detection via DFS).
-  Includes system configuration for API, notify silence, and active windows.
-- **message.rs** - `Message` (metadata + JSON payload) and `SharedMessage` (Arc-wrapped for broadcast).
+- **config.rs** - YAML parsing with DAG validation (duplicate IDs, `to` references, cycle detection via DFS).
+  Includes system configuration for API, notify silence, and active windows plus `pipeline.internal`.
+- **message.rs** - `Message` (metadata + JSON payload) and `SharedMessage` (Arc-wrapped for fan-out).
 - **api.rs** - Axum-based HTTP server for health checks, metrics, and config inspection (feature-gated: `api`).
 
 ### Node Types
@@ -54,12 +54,15 @@ cargo run -- -v run configs/examples/source_http_poll.yaml          # Verbose/de
 **Sources** (src/source/):
 
 - `http_client` - HTTP polling with configurable interval (feature-gated: `http-client`)
-- System sources (implicit): `source::system::dlq`, `source::system::event`, `source::system::audit`
+- `http_server` - HTTP webhook ingest (feature-gated: `http-server`)
+- `file` - File tail/oneshot (feature-gated: `file`)
+- `redis` - Redis polling (feature-gated: `redis`)
+- `sql` - SQL polling (feature-gated: `database`)
 
 **Transforms** (src/transform/):
 
 - Multi-step pipeline architecture (`TransformPipeline` in pipeline.rs)
-- Steps: `filter` (conditional), `remap` (field mapping with JSONPath-like syntax)
+- Steps: `filter`, `compute`, `remap`, `split`, `switch`
 - Step trait in step.rs, JSONPath extraction in json_path.rs
 
 **Sinks** (src/sink/):
@@ -67,10 +70,15 @@ cargo run -- -v run configs/examples/source_http_poll.yaml          # Verbose/de
 - `console` - stdout output (pretty/compact/text format)
 - `file` - JSONL/TSV/CSV file output with optional rotation (size/age-based)
 - `sql` - SQLite/PostgreSQL database output (feature-gated: `database`)
-- `notify` - Notification with silence windows and active time windows (feature-gated: `notify`)
-- `redis` - Redis pub/sub output (feature-gated: `redis`)
+- `notify::email`/`notify::telegram`/`notify::webhook` - Notifications with silence/active windows (feature-gated: `notify`)
+- `redis` - Redis operations (feature-gated: `redis`)
 - `blackhole` - discard messages
-- System sinks (implicit): `sink::system::dlq`, `sink::system::event`, `sink::system::audit`
+- `http_client` - HTTP API calls (feature-gated: `http-client`)
+- `http_server` - HTTP pull endpoint (feature-gated: `http-server`)
+
+**Internal Channels** (configured under `pipeline.internal`):
+
+- `internal::audit`, `internal::event`, `internal::notify`, `internal::metric`, `internal::dlq`
 
 ### API Server (feature-gated: `api`)
 
@@ -87,6 +95,7 @@ Binds to `127.0.0.1:8000` by default (localhost only for security).
 
 ```yaml
 system:
+  channel_size: 256 # Default buffer for transform/sink/internal channels
   api:
     enabled: true # Enable API server (default: false)
     port: 8000 # API port (default: 8000)
@@ -134,21 +143,19 @@ pub struct Audit {
 
 ### Channel Architecture
 
-Uses `tokio::sync::broadcast` for fan-out (one source to multiple sinks).
-`SharedMessage` (`Arc<Message>`) enables efficient cloning.
-Slow consumers may lag and drop messages (logged as warnings).
-
-System channels use `tokio::sync::mpsc` for DLQ, Event, and Audit routing.
+Uses per-node `tokio::sync::mpsc` channels for transforms/sinks/internal, with `MessageSender`
+handling fan-out to target channels. `SharedMessage` (`Arc<Message>`) enables efficient cloning.
+Broadcast is used only for shutdown signaling.
 
 ### Feature Flags
 
 - `http-client` (default) - HTTP polling source
 - `file` (default) - File sink with rotation support
-- `notify` (default) - Notification sink with silence/active windows
+- `notify` (default) - Notification sinks (`notify::email|telegram|webhook`)
 - `api` - HTTP API server for observability
 - `database` - SQL sink (SQLite/PostgreSQL)
 - `redis` - Redis sink
-- `http-server` - HTTP server source
+- `http-server` - HTTP server source and sink
 - `test-utils` - Exposes internal APIs for integration tests
 - `full` - All features combined
 

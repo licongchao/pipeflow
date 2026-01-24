@@ -6,6 +6,7 @@
 
 | Parameter | Default | Description |
 | --------- | ------- | ----------- |
+| `to`      | —       | Required list of downstream targets (transforms, sinks, or internal channels) |
 | `ttl`     | —       | Optional TTL value (string or number) attached to `$META.ttl` for downstream use; `0` disables expiration |
 
 These fields live alongside `id` and `type` (not inside `config`).

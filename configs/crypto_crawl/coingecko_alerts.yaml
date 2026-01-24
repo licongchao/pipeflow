@@ -9,6 +9,7 @@ pipeline:
   sources:
     - id: redis_coingecko_crypto_prices
       type: redis
+      to: [check_coingecko_crypto_prices_thresholds]
       config:
         url: "${REDIS_URL:-redis://127.0.0.1:6379/0}"
         # Fetch all these keys in a single MGET call
@@ -26,8 +27,7 @@ pipeline:
   # ---------------------------------------------------------------------------
   transforms:
     - id: check_coingecko_crypto_prices_thresholds
-      inputs: [redis_coingecko_crypto_prices]
-      outputs: [telegram_alert]
+      to: [telegram_alert]
       steps:
         # 1. Split the MGET result (object) into individual messages
         #    and inject the specific thresholds for each key.

@@ -30,14 +30,14 @@ async fn test_http_server_source_emits_payload() {
     let sources = format!(
         r#"- id: webhook
   type: http_server
+  to: [pass_through]
   config:
     bind: "{bind}"
     path: "/ingest""#,
         bind = bind
     );
     let transforms = r#"- id: pass_through
-  inputs: [webhook]
-  outputs: [out]"#;
+  to: [out]"#;
     let sinks = format!(
         r#"- id: out
   type: file
@@ -80,6 +80,7 @@ async fn test_http_server_source_bearer_auth() {
     let sources = format!(
         r#"- id: webhook
   type: http_server
+  to: [pass_through]
   config:
     bind: "{bind}"
     path: "/secure"
@@ -89,8 +90,7 @@ async fn test_http_server_source_bearer_auth() {
         bind = bind
     );
     let transforms = r#"- id: pass_through
-  inputs: [webhook]
-  outputs: [out]"#;
+  to: [out]"#;
     let sinks = format!(
         r#"- id: out
   type: file

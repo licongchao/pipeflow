@@ -14,12 +14,11 @@ Source → Transform → Sink
 
 ## 特性 (Features)
 
-- **YAML 配置**: 声明式的管道定义，支持 DAG 校验（ID 重复、输入/输出缺失、环路检测）。
-- **扇出 (Fan-out)**: 一个 Source 可以将数据广播给多个 Sink。
-- **可配置广播容量**: 可调整 `output_buffer_size`（Source/Transform 的广播通道容量）。
+- **YAML 配置**: 声明式的管道定义，支持 DAG 校验（ID 重复、`to` 目标缺失、环路检测）。
+- **扇出 (Fan-out)**: 一个 Source 可以将数据分发给多个 Sink。
 - **内置节点**:
   - Sources: `http_client`, `http_server`, `file`, `redis`, `sql`
-  - Sinks: `console`, `file`, `blackhole`, `http_client`, `redis`, `sql`, `notify`
+  - Sinks: `console`, `file`, `blackhole`, `http_client`, `http_server`, `redis`, `sql`, `notify::email`, `notify::telegram`, `notify::webhook`
 - **管理 API**: 可选的 HTTP API (`/health`, `/metrics`, `/config`, `/config/graph`)，仅供内部使用
 - **CLI 工具**: `run` (运行), `config validate` (校验), `config show` (查看), `config graph` (图示)
 
@@ -29,11 +28,11 @@ Pipeflow 使用 Cargo features 来管理可选依赖。
 
 - `api`: 启用管理 API 服务器。
 - `http-client` (默认): 启用 `http_client` Source 和 Sink。
-- `http-server`: 启用 `http_server` Source。
+- `http-server`: 启用 `http_server` Source 和 Sink。
 - `database`: 启用 `sql` Source 和 Sink。
 - `redis`: 启用 `redis` Source 和 Sink。
 - `file` (默认): 启用 `file` Source 和 Sink。
-- `notify` (默认): 启用 `notify` Sink。
+- `notify` (默认): 启用 `notify::email`、`notify::telegram`、`notify::webhook` Sink。
 
 仅构建核心功能（不包含可选 Source/Sink）：
 
@@ -67,14 +66,14 @@ system:
     enabled: true
     port: 8000
     # bind: "127.0.0.1"  # 默认: 仅 localhost
-
-  # output_buffer_size: Source/Transform 的广播通道容量 (默认: 1024)
-  output_buffer_size: 1024
+  # channel_size: Transform/Sink/Internal 通道默认缓冲 (默认: 256)
+  channel_size: 1024
 
 pipeline:
   sources:
     - id: api_poller
       type: http_client
+      to: [pass_through]
       config:
         urls:
           - name: "default"
@@ -84,8 +83,7 @@ pipeline:
 
   transforms:
     - id: pass_through
-      inputs: [api_poller]
-      outputs: [console]
+      to: [console]
 
   sinks:
     - id: console
@@ -98,12 +96,10 @@ pipeline:
 
 Pipeflow 的连线方式为 `source -> transform -> sink`:
 
-- **Transforms** 声明 `inputs`（一个或多个 Source 或 Transform）。
-- **Transforms** 声明 `outputs`（一个或多个 Sink 或 Transform）。
-- 变换到变换的连线可以在任一侧声明；引擎会自动推断缺失的一侧。
-- Transforms 可以省略 `steps` 以充当直通节点。
-- **Sources** 不声明 `inputs` 或 `outputs`。
-- **Sinks** 不声明 `inputs`；它们的目标由 sink 类型/配置定义（例如文件路径）。
+- Source 与 Transform 都通过 `to` 声明下游目标（Transform/Sink/Internal）。
+- Source 和 Transform 的 `to` 不能为空。
+- Transform 可以省略 `steps` 以充当直通节点。
+- Sink 是终点节点，不声明 `to`；其目标由 sink 类型/配置定义（如文件路径）。
 
 #### 从目录加载
 
@@ -144,84 +140,75 @@ async fn main() -> Result<()> {
 | `sql`         | SQL 轮询          | 已实现 |
 | `file`        | 文件监听          | 已实现 |
 
-**System Sources** (隐式, 固定 ID):
-
-- `source::system::dlq` - 死信队列 (Dead Letter Queue)
-- `source::system::event` - 系统事件
-- `source::system::audit` - 审计记录
-
-System Sources 始终可用，并且默认会发送到对应的 System Sinks。你可以通过在 Transform 的 `inputs` 中引用 System Source 来在管道中消费它。如果 System Source 没有下游订阅者，消息会被丢弃以避免阻塞。
-
 ### Transforms
 
-| 类型      | 描述               | I/O   | 状态   |
-| --------- | ------------------ | ----- | ------ |
-| `remap`   | 字段映射 (步骤)    | 1:1   | 已实现 |
-| `filter`  | 条件过滤           | 1:0/1 | 已实现 |
-| `window`  | 时间/计数聚合      | n:1   | 已实现 |
-| `compute` | 数学表达式计算     | 1:1   | 已实现 |
-| `hash`    | 生成哈希 ID        | 1:1   | 已实现 |
-| `split`   | 拆分 1 到 N 条消息 | 1:N   | 已实现 |
+| 类型      | 描述                     | I/O   | 状态   |
+| --------- | ------------------------ | ----- | ------ |
+| `filter`  | 条件过滤                 | 1:0/1 | 已实现 |
+| `compute` | 数学表达式计算           | 1:1   | 已实现 |
+| `remap`   | 字段映射 (步骤)          | 1:1   | 已实现 |
+| `split`   | 拆分 1 到 N 条消息       | 1:N   | 已实现 |
+| `switch`  | 按条件路由到不同目标     | 1:1   | 已实现 |
 
 ### Sinks
 
-| 类型          | 描述                  | 状态   |
-| ------------- | --------------------- | ------ |
-| `blackhole`   | 丢弃消息              | 已实现 |
-| `console`     | 打印到标准输出        | 已实现 |
-| `file`        | 写入文件              | 已实现 |
-| `sql`         | SQL 数据库插入        | 已实现 |
-| `redis`       | Redis 操作            | 已实现 |
-| `notify`      | 邮件/Telegram/Webhook | 已实现 |
-| `http_client` | HTTP API 调用         | 已实现 |
+| 类型               | 描述              | 状态   |
+| ------------------ | ----------------- | ------ |
+| `blackhole`        | 丢弃消息          | 已实现 |
+| `console`          | 打印到标准输出    | 已实现 |
+| `file`             | 写入文件          | 已实现 |
+| `sql`              | SQL 数据库插入    | 已实现 |
+| `redis`            | Redis 操作        | 已实现 |
+| `http_client`      | HTTP API 调用     | 已实现 |
+| `http_server`      | HTTP 拉取端点     | 已实现 |
+| `notify::email`    | 邮件通知          | 已实现 |
+| `notify::telegram` | Telegram 通知     | 已实现 |
+| `notify::webhook`  | Webhook 通知      | 已实现 |
 
-**System Sinks** (隐式, 固定 ID):
+### Internal Channels
 
-- `sink::system::dlq` - 默认 DLQ 输出 (`data/system_dlq.jsonl`)
-- `sink::system::event` - 默认事件输出 (`data/system_event.jsonl`)
-- `sink::system::audit` - 默认审计输出 (`data/system_audit.jsonl`)
+内部通道是内置的消息通道，可像普通目标一样路由：
 
-你可以通过 `system.data_dir` 设置基础目录，并在 `system.sinks` 中配置每个系统 Sink 的启用/轮转。
-
-```yaml
-system:
-  data_dir: ./data
-  sinks:
-    dlq:
-      enabled: true
-      rotation:
-        max_size_bytes: 10485760
-    event:
-      enabled: true
-    audit:
-      enabled: true
-```
+- IDs: `internal::audit`, `internal::event`, `internal::notify`, `internal::metric`, `internal::dlq`
+- 在 `pipeline.internal` 下配置 `to`、可选 `channel_size`、可选 `log`
+- `to` 可以为空（仅日志/直接丢弃）
+- 默认日志级别：`audit`/`metric` = `debug`, `notify` = `info`, `event`/`dlq` = `warn`
+- 如果消息投递到内部通道，其 payload 必须匹配对应结构，否则会被丢弃并记录警告。
 
 ### 配置参考
 
 有关所有支持的 Source 和 Sink 的详细配置参数，请参阅- **[docs/configuration/INDEX_CN.md](docs/configuration/INDEX_CN.md)** - 完整配置参考。
 
-## 广播缓冲区配置
+## 通道缓冲区配置
 
-Pipeflow 使用 `tokio::sync::broadcast` 通道连接可发送消息的节点（Source/Transform）。你可以通过 `output_buffer_size` 调整广播容量。
+Pipeflow 使用每个节点独立的 `tokio::sync::mpsc` 通道连接 Transform/Sink/Internal。
+默认缓冲大小通过 `system.channel_size` 设置，并可在节点上使用 `channel_size` 覆盖。
 
 ```yaml
 system:
-  output_buffer_size: 1024 # Source/Transform 的广播通道容量
+  channel_size: 1024
+
+pipeline:
+  transforms:
+    - id: enrich
+      to: [sink1]
+      channel_size: 2048
+  sinks:
+    - id: sink1
+      type: file
+      channel_size: 512
+  internal:
+    event:
+      channel_size: 128
 ```
-
-注意:
-
-- Source 可以根据每个 Source 覆盖 `output_buffer_size`。
-- 如果 Sink/Transform 落后于广播缓冲区，它可能会丢弃消息并记录 `Lagged`。
 
 ## 死信队列 (Dead Letter Queue)
 
-`source::system::dlq` Source 已实现，可以连接到任何 Sink。链深度保护 (Chain-depth protection) 可防止通过 System Sources 路由消息时出现无限循环（最大深度: 8）。
+失败消息会路由到内部通道 `internal::dlq`，可以通过 `pipeline.internal.dlq.to` 连接到任意 Sink/Transform。链深度保护 (Chain-depth protection) 可防止无限循环（最大深度: 8）。
 
 **当前状态:**
 
-- `source::system::dlq` Source: 已实现
+- `internal::dlq` 路由: 已实现
 - 链深度保护: 已实现
 - Transform/Sink 错误时的自动 DLQ 路由: 已实现
 
@@ -245,7 +232,7 @@ pipeflow config show config.yaml --format yaml
 
 注意:
 
-- `pipeflow config validate` 检查 YAML 结构和管道连线（ID、引用、环路、系统路由）。它 **不会** 校验节点特定的
+- `pipeflow config validate` 检查 YAML 结构和管道连线（ID、引用、环路、内部通道路由）。它 **不会** 校验节点特定的
   `config` 内容（例如必须的 `http_client.urls`）；这些在 `Engine::build()`（因此也在 `pipeflow run`）期间通过
   serde 校验。
 - 如果你使用基于目录的配置，`config show` 会显示合并 + 标准化后的结果。

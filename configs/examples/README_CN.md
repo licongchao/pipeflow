@@ -15,8 +15,8 @@
 | `source_file.yaml`           | 从文件读取行并打印到控制台。                |
 | `source_sql.yaml`            | 轮询 SQLite 数据库并输出每行。              |
 | `source_redis.yaml`          | Redis GET 轮询并进行 SET + TTL 输出。       |
-| `sink_notify.yaml`           | 将系统通知路由到 notify sinks。             |
-| `feature_system_config.yaml` | 系统配置示例 (DLQ 路由, Event 日志, 轮转)。 |
+| `sink_notify.yaml`           | 将内部通知路由到 notify sinks。             |
+| `feature_system_config.yaml` | 系统配置示例 (DLQ 路由, Event 日志)。       |
 
 ### 中级 (Intermediate)
 
@@ -24,8 +24,7 @@
 | ----------------------- | ---------------------------------------------- |
 | `sink_file.yaml`        | HTTP 轮询 + filter/remap 变换，文件输出。      |
 | `pipeline_complex.yaml` | 多 Source 扇出到多个 Sink，演示 DAG 拓扑。     |
-| `sink_sql.yaml`         | HTTP 轮询到 SQLite，演示哈希 ID + SQL UPSERT。 |
-| `transform_window.yaml` | 窗口聚合 (时间/计数触发) 示例。                |
+| `sink_sql.yaml`         | HTTP 轮询到 SQLite，演示 remap + SQL UPSERT。  |
 | `transform_split.yaml`  | Split 变换示例 (数组/静态输出 + defaults)。    |
 
 ### 高级 / 真实案例 (Advanced / Real-World)

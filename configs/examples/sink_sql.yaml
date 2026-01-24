@@ -1,4 +1,4 @@
-# Example: HTTP client -> SQLite UPSERT (hash id).
+# Example: HTTP client -> SQLite UPSERT (derived id).
 # Requires: --features database
 # Run: pipeflow run configs/examples/sink_sql.yaml
 # Docs: docs/configuration/SINKS.md#sql-sink
@@ -7,6 +7,7 @@ pipeline:
   sources:
     - id: api_poller
       type: http_client
+      to: [process_events]
       config:
         urls:
           - name: "default"
@@ -15,8 +16,7 @@ pipeline:
 
   transforms:
     - id: process_events
-      inputs: [api_poller]
-      outputs: [sqlite_out, console_out]
+      to: [sqlite_out, console_out]
       steps:
         - type: remap
           config:
@@ -26,11 +26,7 @@ pipeline:
                 to: "$.title"
               - from: "$.slideshow.author"
                 to: "$.author"
-        - type: hash
-          config:
-            mappings:
-              - algo: sha256
-                from: "{{ $.title }}|{{ $.author }}"
+              - value: "{{ $.title }}|{{ $.author }}"
                 to: "$.id"
 
   sinks:

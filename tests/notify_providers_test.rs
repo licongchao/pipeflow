@@ -81,20 +81,19 @@ pipeline:
   sources:
     - id: http_source
       type: http_server
+      to: [passthrough]
       config:
         bind: "127.0.0.1:{port}"
 
   transforms:
     - id: passthrough
-      inputs: [http_source]
-      outputs: [notify_email]
+      to: [notify_email]
       steps: []
 
   sinks:
     - id: notify_email
-      type: notify
+      type: notify::email
       config:
-        provider: email
         smtp: 
           server: "127.0.0.1"
           port: {smtp_port}
@@ -152,20 +151,19 @@ pipeline:
   sources:
     - id: http_source
       type: http_server
+      to: [passthrough]
       config:
         bind: "127.0.0.1:{port}"
 
   transforms:
     - id: passthrough
-      inputs: [http_source]
-      outputs: [notify_telegram]
+      to: [notify_telegram]
       steps: []
 
   sinks:
     - id: notify_telegram
-      type: notify
+      type: notify::telegram
       config:
-        provider: telegram
         bot_token: "TEST_TOKEN"
         chat_id: "12345"
         api_base_url: "{}"
@@ -229,20 +227,19 @@ pipeline:
   sources:
     - id: http_source
       type: http_server
+      to: [passthrough]
       config:
         bind: "127.0.0.1:{port}"
 
   transforms:
     - id: passthrough
-      inputs: [http_source]
-      outputs: [notify_webhook]
+      to: [notify_webhook]
       steps: []
 
   sinks:
     - id: notify_webhook
-      type: notify
+      type: notify::webhook
       config:
-        provider: webhook
         url: "{}/notify"
         body: full
         message: "Alert: {{{{ $.message }}}}"
@@ -319,20 +316,19 @@ pipeline:
   sources:
     - id: http_source
       type: http_server
+      to: [passthrough]
       config:
         bind: "127.0.0.1:{port}"
 
   transforms:
     - id: passthrough
-      inputs: [http_source]
-      outputs: [notify_webhook]
+      to: [notify_webhook]
       steps: []
 
   sinks:
     - id: notify_webhook
-      type: notify
+      type: notify::webhook
       config:
-        provider: webhook
         url: "{}/notify"
         body: full
 "#,
@@ -396,20 +392,19 @@ pipeline:
   sources:
     - id: http_source
       type: http_server
+      to: [passthrough]
       config:
         bind: "127.0.0.1:{port}"
 
   transforms:
     - id: passthrough
-      inputs: [http_source]
-      outputs: [notify_webhook]
+      to: [notify_webhook]
       steps: []
 
   sinks:
     - id: notify_webhook
-      type: notify
+      type: notify::webhook
       config:
-        provider: webhook
         url: "{}/notify"
         body: full
 "#,
