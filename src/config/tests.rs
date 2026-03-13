@@ -499,6 +499,53 @@ pipeline: {}
 }
 
 #[test]
+fn test_system_api_enabled_default_false_when_omitted() {
+    let yaml = r#"
+system:
+  api:
+    port: 9001
+pipeline: {}
+"#;
+
+    let mut config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+
+    // Omitted field remains None right after deserialization.
+    assert_eq!(config.system.api.enabled, None);
+    // Effective behavior is still false even before normalize.
+    assert!(!config.system.api.enabled());
+
+    // Normalize makes intent explicit for deterministic serialization.
+    config.normalize().expect("Normalize should succeed");
+    assert_eq!(config.system.api.enabled, Some(false));
+    assert!(!config.system.api.enabled());
+    assert_eq!(config.system.api.port(), 9001);
+
+    let rendered = serde_yaml::to_string(&config).expect("Serialize config");
+    assert!(
+        rendered.contains("enabled: false"),
+        "Rendered YAML should include explicit enabled=false after normalize, got:\n{}",
+        rendered
+    );
+}
+
+#[test]
+fn test_system_api_enabled_true_preserved() {
+    let yaml = r#"
+system:
+  api:
+    enabled: true
+pipeline: {}
+"#;
+
+    let mut config = Config::from_yaml(yaml).expect("Failed to parse YAML");
+    assert_eq!(config.system.api.enabled, Some(true));
+
+    config.normalize().expect("Normalize should succeed");
+    assert_eq!(config.system.api.enabled, Some(true));
+    assert!(config.system.api.enabled());
+}
+
+#[test]
 fn test_from_dir_merge() {
     let dir = tempdir().unwrap();
     let path = dir.path();

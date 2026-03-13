@@ -195,6 +195,12 @@ impl Config {
 
     /// Normalize configuration.
     pub fn normalize(&mut self) -> Result<()> {
+        // Ensure system.api.enabled is a confirmed value when omitted.
+        // This keeps `config show` deterministic and makes intent explicit.
+        if self.system.api.enabled.is_none() {
+            self.system.api.enabled = Some(false);
+        }
+
         Ok(())
     }
 
@@ -706,6 +712,11 @@ impl SystemConfig {
         self.data_dir
             .clone()
             .unwrap_or_else(|| "./data".to_string())
+    }
+
+    /// SystemApiConfig
+    pub fn api(&self) -> &SystemApiConfig {
+        &self.api
     }
 }
 
