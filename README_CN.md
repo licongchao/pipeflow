@@ -50,6 +50,13 @@ cargo build --no-default-features
 
 ### 安装
 
+确保在 `Cargo.toml` 中为 tokio 开启 full features：
+
+```toml
+[dependencies]
+tokio = { version = "1.50.0", features = ["full"] }
+```
+
 ```bash
 cargo add pipeflow
 ```
@@ -60,30 +67,28 @@ cargo add pipeflow
 
 ```yaml
 system:
-  # 管理 API 配置 (可选，仅供内部使用)
-  # 默认绑定到 localhost。如需外部访问，请使用反向代理。
+  # Management API configuration (optional, internal use only)
+  # Binds to localhost by default. Use a reverse proxy for external access.
   api:
     enabled: true
     port: 8000
-    # bind: "127.0.0.1"  # 默认: 仅 localhost
-  # channel_size: Transform/Sink/Internal 通道默认缓冲 (默认: 256)
+    # bind: "127.0.0.1"  # Default: localhost only
+  # channel_size: default buffer size for transform/sink/internal channels (default: 256)
   channel_size: 1024
 
 pipeline:
   sources:
     - id: api_poller
       type: http_client
-      to: [pass_through]
       config:
-        urls:
-          - name: "default"
-            url: "https://httpbin.org/json"
+        url: "https://httpbin.org/json"
         interval: "10s"
-        # schedule: "0 0 * * *" # 每天 00:00 运行 (本地时间, 5 个字段; 秒默认为 0)
+        # schedule: "0 0 * * *" # Run daily at 00:00 (local time, 5 fields; seconds default to 0)
 
   transforms:
     - id: pass_through
-      to: [console]
+      inputs: [api_poller]
+      outputs: [console]
 
   sinks:
     - id: console
@@ -177,7 +182,7 @@ async fn main() -> Result<()> {
 
 ### 配置参考
 
-有关所有支持的 Source 和 Sink 的详细配置参数，请参阅- **[docs/configuration/INDEX_CN.md](docs/configuration/INDEX_CN.md)** - 完整配置参考。
+有关所有支持的 Source 和 Sink 的详细配置参数，请参阅 [docs/configuration/INDEX_CN.md](docs/configuration/INDEX_CN.md)。
 
 ## 通道缓冲区配置
 
@@ -220,6 +225,9 @@ pipeline:
 # 运行管道
 pipeflow run config.yaml
 
+# 运行并显示详细/调试输出
+pipeflow -v run config.yaml
+
 # 校验配置
 pipeflow config validate config.yaml
 
@@ -229,6 +237,10 @@ pipeflow config graph config.yaml
 # 显示合并 + 标准化后的配置
 pipeflow config show config.yaml --format yaml
 ```
+
+**全局参数:**
+
+- `-v, --verbose` - 启用 debug 日志
 
 注意:
 
@@ -249,7 +261,10 @@ pipeflow config show config.yaml --format yaml
 
 ## 文档
 
-详细设计文档请参阅 [docs/DESIGN_CN.md](docs/DESIGN_CN.md)。
+- **[docs/INDEX_CN.md](docs/INDEX_CN.md)** - 文档导航
+- **[docs/configuration/INDEX_CN.md](docs/configuration/INDEX_CN.md)** - 完整配置参考
+- **[docs/DESIGN_CN.md](docs/DESIGN_CN.md)** - 架构与设计决策
+- **[configs/examples/](configs/examples/)** - 可运行的示例配置
 
 ## 测试
 

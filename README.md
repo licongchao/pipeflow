@@ -52,6 +52,11 @@ configuration error explaining which feature is required.
 
 ### Installation
 
+Make sure you enable the full features of the tokio crate on Cargo.toml:
+```
+[dependencies]
+tokio = { version = "1.50.0", features = ["full"] }
+```
 ```bash
 cargo add pipeflow
 ```
@@ -76,15 +81,14 @@ pipeline:
     - id: api_poller
       type: http_client
       config:
-        urls:
-          - name: "default"
-            url: "https://httpbin.org/json"
+        url: "https://httpbin.org/json"
         interval: "10s"
         # schedule: "0 0 * * *" # Run daily at 00:00 (local time, 5 fields; seconds default to 0)
 
   transforms:
     - id: pass_through
-      to: [console]
+      inputs: [api_poller]
+      outputs: [console]
 
   sinks:
     - id: console
